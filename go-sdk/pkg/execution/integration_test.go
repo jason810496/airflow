@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"strings"
 	"testing"
@@ -469,6 +470,179 @@ func TestTaskRunnerArgBindingsMissingRequiredFields(t *testing.T) {
 			assert.False(t, ran, "the task body must not run on an incomplete binding spec")
 		})
 	}
+}
+
+func TestTaskRunnerArgBindingsMappedTaskNotImplemented(t *testing.T) {
+	cases := []struct {
+		name string // subtest name, defaults to what
+		what string
+		spec map[string]any
+	}{
+		{
+			what: `binding kind "sequence"`,
+			spec: map[string]any{"name": "country", "kind": "sequence", "task_id": "extract"},
+		},
+		{
+			what: `binding kind "param"`,
+			spec: map[string]any{"name": "country", "kind": "param"},
+		},
+		{
+			what: `binding kind "kwargs"`,
+			spec: map[string]any{"kind": "kwargs"},
+		},
+		{
+			what: "apply_map",
+			spec: map[string]any{
+				"name": "country", "kind": "literal", "value": "x", "apply_map": true,
+			},
+		},
+		{
+			what: "kwarg",
+			spec: map[string]any{
+				"name": "country", "kind": "literal", "value": "x", "kwarg": "country",
+			},
+		},
+		{
+			name: "kwarg_empty",
+			what: "kwarg",
+			spec: map[string]any{
+				"name": "country", "kind": "literal", "value": "x", "kwarg": "",
+			},
+		},
+		{
+			what: "from_default",
+			spec: map[string]any{
+				"name": "country", "kind": "xcom", "task_id": "extract", "from_default": true,
+			},
+		},
+		{
+			what: "fallback",
+			spec: map[string]any{
+				"name": "country", "kind": "literal", "value": "x",
+				"fallback": "y",
+			},
+		},
+		{
+			what: "spread",
+			spec: map[string]any{
+				"name": "**", "kind": "literal", "value": map[string]any{"country": "x"}, "spread": true,
+			},
+		},
+		{
+			name: "future_field_literal",
+			what: "future_field",
+			spec: map[string]any{
+				"name": "country", "kind": "literal", "value": "x", "future_field": 1,
+			},
+		},
+		{
+			name: "future_field_xcom",
+			what: "future_field",
+			spec: map[string]any{
+				"name": "country", "kind": "xcom", "task_id": "extract", "future_field": 1,
+			},
+		},
+	}
+	for _, tc := range cases {
+		name := tc.name
+		if name == "" {
+			name = tc.what
+		}
+		t.Run(name, func(t *testing.T) {
+			_, err := convertArgBindings(&genmodels.ArgBindings{tc.spec})
+			require.ErrorIs(t, err, errMappedTaskNotImplemented)
+			assert.Contains(t, err.Error(), tc.what)
+
+			ran := false
+			bundle := buildBundle(t, func(r testBundle) {
+				r.AddDag("test_dag").AddTaskWithName("transform",
+					func(actx contexttest.Context, country string) error {
+						ran = true
+						return nil
+					})
+			})
+
+			details := newStartupDetails("transform", tc.spec)
+			details.TIContext.ShouldRetry = true
+
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
+
+			// A retry would meet the same binding, so should_retry is ignored.
+			result := RunTask(context.Background(), bundle, details, comm, logger)
+			assertTaskState(t, result, genmodels.TaskStateStateFailed)
+			assert.False(t, ran, "the task body must not run on a binding it cannot honour")
+		})
+	}
+}
+
+func TestConvertArgBindingsMappedTaskErrorNamesTheBinding(t *testing.T) {
+	const tail = " needs mapped task support, which this version of the Go SDK does not have"
+	cases := []struct {
+		name string
+		spec map[string]any
+		want string
+	}{
+		{
+			name: "with a name",
+			spec: map[string]any{"name": "country", "kind": "param"},
+			want: `arg_bindings[0] ("country"): binding kind "param"` + tail,
+		},
+		{
+			name: "without a name",
+			spec: map[string]any{"kind": "kwargs"},
+			want: `arg_bindings[0]: binding kind "kwargs"` + tail,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := convertArgBindings(&genmodels.ArgBindings{tc.spec})
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+func TestConvertArgBindingsRefusesMappedBindingAheadOfRetryableError(t *testing.T) {
+	_, err := convertArgBindings(&genmodels.ArgBindings{
+		map[string]any{"kind": "literal", "value": "x"},
+		map[string]any{"name": "total", "kind": "param"},
+	})
+	require.ErrorIs(t, err, errMappedTaskNotImplemented)
+	assert.Contains(t, err.Error(), `binding kind "param"`)
+}
+
+func TestConvertArgBindingsReportsFirstUnboundKeyAlphabetically(t *testing.T) {
+	spec := map[string]any{
+		"name": "country", "kind": "literal", "value": "x", "spread": true, "kwarg": "country", "apply_map": true,
+	}
+	for range 20 {
+		_, err := convertArgBindings(&genmodels.ArgBindings{spec})
+		require.ErrorIs(t, err, errMappedTaskNotImplemented)
+		assert.Contains(t, err.Error(), "apply_map")
+	}
+}
+
+func TestConvertArgBindingsAcceptsDefaultValuedFields(t *testing.T) {
+	defaults := map[string]any{
+		"apply_map": false,
+		"kwarg":     nil,
+		"fallback":  nil,
+		"spread":    false,
+	}
+	withDefaults := func(spec map[string]any) map[string]any {
+		maps.Copy(spec, defaults)
+		return spec
+	}
+	specs := genmodels.ArgBindings{
+		withDefaults(map[string]any{"name": "country", "kind": "xcom", "task_id": "extract"}),
+		withDefaults(map[string]any{"name": "region", "kind": "literal", "value": "uk"}),
+	}
+
+	args, err := convertArgBindings(&specs)
+	require.NoError(t, err)
+	require.Len(t, args, 2)
+	assert.Equal(t, "extract", args[0].(binding.XComArg).TaskID)
+	assert.Equal(t, "uk", args[1].(binding.LiteralArg).Value)
 }
 
 func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {

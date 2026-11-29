@@ -19,9 +19,12 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
@@ -141,7 +144,9 @@ func RunTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
-		return failTask(details.TIContext.ShouldRetry, err)
+		// A retry would meet the same binding.
+		shouldRetry := details.TIContext.ShouldRetry && !errors.Is(err, errMappedTaskNotImplemented)
+		return failTask(shouldRetry, err)
 	}
 
 	return executeTask(ctx, task, args, details.TIContext.ShouldRetry, logger)
@@ -177,21 +182,30 @@ func convertArgBindings(specsPtr *genmodels.ArgBindings) ([]binding.Arg, error) 
 		return nil, nil
 	}
 	specs := *specsPtr
+	// Refusals no retry can fix come first, so an earlier retryable error cannot hide one.
+	for i, raw := range specs {
+		if m, ok := raw.(map[string]any); ok {
+			if err := checkMappedBinding(i, m); err != nil {
+				return nil, err
+			}
+		}
+	}
 	args := make([]binding.Arg, len(specs))
 	for i, raw := range specs {
 		m, ok := raw.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("arg_bindings[%d]: unexpected wire shape %T", i, raw)
 		}
-		name, ok := m["name"].(string)
-		if !ok || name == "" {
+		kind, _ := m["kind"].(string)
+		name, _ := m["name"].(string)
+		if name == "" {
 			return nil, fmt.Errorf("arg_bindings[%d]: missing or empty name", i)
 		}
 		valueSchema, err := argValueSchema(m["value_schema"])
 		if err != nil {
 			return nil, fmt.Errorf("arg_bindings[%d] (%q): %w", i, name, err)
 		}
-		switch kind, _ := m["kind"].(string); kind {
+		switch kind {
 		case "xcom":
 			taskID, ok := m["task_id"].(string)
 			if !ok || taskID == "" {
@@ -224,6 +238,57 @@ func convertArgBindings(specsPtr *genmodels.ArgBindings) ([]binding.Arg, error) 
 		}
 	}
 	return args, nil
+}
+
+func checkMappedBinding(i int, m map[string]any) error {
+	kind, _ := m["kind"].(string)
+	name, _ := m["name"].(string)
+	if mappedBindingKinds[kind] {
+		return newMappedTaskNotImplementedError(i, name, fmt.Sprintf("binding kind %q", kind))
+	}
+	if key := findUnboundBindingKey(kind, m); key != "" {
+		return newMappedTaskNotImplementedError(i, name, key)
+	}
+	return nil
+}
+
+// ADR-0016's kinds for mapped tasks; a "kwargs" binding carries no name.
+var mappedBindingKinds = map[string]bool{"sequence": true, "param": true, "kwargs": true}
+
+var errMappedTaskNotImplemented = errors.New(
+	"needs mapped task support, which this version of the Go SDK does not have",
+)
+
+func newMappedTaskNotImplementedError(i int, name, what string) error {
+	if name == "" {
+		return fmt.Errorf("arg_bindings[%d]: %s %w", i, what, errMappedTaskNotImplemented)
+	}
+	return fmt.Errorf("arg_bindings[%d] (%q): %s %w", i, name, what, errMappedTaskNotImplemented)
+}
+
+// Null and false are the schema defaults of the other fields and carry nothing, so they are skipped.
+var boundBindingKeys = map[string]map[string]bool{
+	"xcom": {"kind": true, "name": true, "task_id": true, "value_schema": true},
+	"literal": {
+		"kind":         true,
+		"name":         true,
+		"value":        true,
+		"value_schema": true,
+		"from_default": true,
+	},
+}
+
+func findUnboundBindingKey(kind string, m map[string]any) string {
+	bound, ok := boundBindingKeys[kind]
+	if !ok {
+		return ""
+	}
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		if v := m[key]; !bound[key] && v != nil && v != false {
+			return key
+		}
+	}
+	return ""
 }
 
 func argValueSchema(raw any) (*genmodels.ArgValueSchema, error) {
