@@ -141,6 +141,8 @@ internal object TaskRunner {
         return TaskResult.failure(request.tiContext.shouldRetry)
       }
     return try {
+      // Read for its refusals: the lazy property decodes only when a task reads its arguments.
+      client.argBindings
       val context = Context.from(request, taskDef, cancellation)
       if (instance is StoppableTask) cancellation?.hold(instance, context)
       val decider = taskDef.decider

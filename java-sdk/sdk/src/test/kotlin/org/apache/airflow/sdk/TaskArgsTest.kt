@@ -21,6 +21,7 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.execution.MappedTaskNotImplementedException
 import org.apache.airflow.sdk.internal.TaskArgs
 import org.apache.airflow.sdk.internal.TypeRef
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
@@ -161,6 +162,71 @@ internal class TaskArgsTest {
   }
 
   @Test
+  @DisplayName("Should bind arguments that carry default-valued fields")
+  fun shouldBindDefaultValuedFields() {
+    val defaults =
+      mapOf(
+        "apply_map" to false,
+        "kwarg" to null,
+        "fallback" to null,
+        "spread" to false,
+      )
+    val (args, transport) =
+      argsWith(
+        listOf(
+          mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream") + defaults,
+          mapOf("kind" to "literal", "name" to "y", "value" to "uk") + defaults,
+        ),
+        xcoms = mapOf("upstream" to 7L),
+      )
+
+    assertEquals(7L, args.get(0, java.lang.Long::class.java))
+    assertEquals("uk", args.get(1, String::class.java))
+    assertEquals(listOf("upstream" to null), transport.pulls)
+  }
+
+  @Test
+  @DisplayName("Should fail on a binding mapped tasks need, as not implemented yet")
+  fun shouldRejectMappedTaskBinding() {
+    val cases =
+      listOf(
+        "binding kind 'sequence'" to mapOf("kind" to "sequence", "name" to "x", "task_id" to "upstream"),
+        "binding kind 'param'" to mapOf("kind" to "param", "name" to "x"),
+        "binding kind 'kwargs'" to mapOf("kind" to "kwargs"),
+        "apply_map" to mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "apply_map" to true),
+        "apply_map" to mapOf("kind" to "literal", "name" to "x", "value" to 1L, "apply_map" to true),
+        "kwarg" to mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "kwarg" to "x"),
+        "fallback" to mapOf("kind" to "literal", "name" to "x", "value" to 1L, "fallback" to 2L),
+        "spread" to mapOf("kind" to "literal", "name" to "**", "value" to mapOf("x" to 1L), "spread" to true),
+        "kwarg" to mapOf("kind" to "literal", "name" to "x", "value" to 1L, "kwarg" to ""),
+        "future_field" to mapOf("kind" to "literal", "name" to "x", "value" to 1L, "future_field" to 1L),
+        "future_field" to mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "future_field" to 1L),
+      )
+    for ((what, binding) in cases) {
+      val error = assertThrows(MappedTaskNotImplementedException::class.java) { argsWith(listOf(binding)) }
+      val subject = binding["name"]?.let { "Argument '$it'" } ?: "Arguments"
+      assertEquals(
+        "$subject: $what needs mapped task support, which this version of the Java SDK does not have",
+        error.message,
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("Should name the first unbound key alphabetically")
+  fun shouldNameFirstUnboundKeyAlphabetically() {
+    val binding =
+      mapOf("kind" to "literal", "name" to "x", "value" to 1L, "spread" to true, "kwarg" to "x", "apply_map" to true)
+
+    val error = assertThrows(MappedTaskNotImplementedException::class.java) { argsWith(listOf(binding)) }
+
+    assertEquals(
+      "Argument 'x': apply_map needs mapped task support, which this version of the Java SDK does not have",
+      error.message,
+    )
+  }
+
+  @Test
   @DisplayName("Should fail on duplicate binding names")
   fun shouldRejectDuplicateBindingNames() {
     assertThrows(IllegalStateException::class.java) {
@@ -168,6 +234,20 @@ internal class TaskArgsTest {
         listOf(
           mapOf("kind" to "literal", "name" to "x", "value" to 1L),
           mapOf("kind" to "literal", "name" to "x", "value" to 2L),
+        ),
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("Should refuse a binding mapped tasks need ahead of a duplicate name")
+  fun shouldRefuseMappedBindingAheadOfDuplicateName() {
+    assertThrows(MappedTaskNotImplementedException::class.java) {
+      argsWith(
+        listOf(
+          mapOf("kind" to "literal", "name" to "x", "value" to 1L),
+          mapOf("kind" to "literal", "name" to "x", "value" to 2L),
+          mapOf("kind" to "param", "name" to "y"),
         ),
       )
     }

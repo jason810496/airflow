@@ -226,6 +226,18 @@ class TaskTest {
   }
 
   @Test
+  @DisplayName("Should fail without a retry when an argument needs mapped task support, even if should_retry is true")
+  fun shouldReturnFailedWithoutRetryWhenArgumentNeedsMappedTaskSupport() {
+    val details = startupDetails(taskId = "mapped")
+    details.tiContext?.shouldRetry = true
+    details.tiContext?.argBindings = listOf(mapOf("kind" to "param", "name" to "x"))
+    val result = runTask(bundleWith("mapped", SuccessTask::class.java), details, noOpClient(details))
+
+    Assertions.assertInstanceOf(TaskState::class.java, result)
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+  }
+
+  @Test
   @DisplayName("Should thread the task definition into the execution context")
   fun shouldThreadTaskDefIntoContext() {
     val result =
@@ -434,9 +446,9 @@ class TaskTest {
       it.sentryIntegration = ""
     }
 
-  private fun noOpClient() =
+  private fun noOpClient(details: StartupDetails = startupDetails(taskId = "unused")) =
     Client(
-      startupDetails(taskId = "unused"),
+      details,
       object : org.apache.airflow.sdk.execution.Client {
         override fun getConnection(id: String) = throw UnsupportedOperationException("not used in test")
 
