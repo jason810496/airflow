@@ -41,6 +41,7 @@ import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
+import { brandOperator, type OperatorContext } from "../../src/sdk/operator.js";
 import { getClient, getContext } from "../../src/sdk/task.js";
 
 /** The arguments `py_dag.bound`'s Python call site passes, as its handler
@@ -664,6 +665,49 @@ describe("coordinator runtime integration", () => {
           JSON.stringify(r["bound_args"]) === JSON.stringify(["region_code"]),
       ),
     ).toBe(true);
+  });
+
+  it("fails without a retry when an argument needs mapped task support", async () => {
+    // A retry would meet the same binding, so should_retry is ignored.
+    let ran = false;
+    bundle.register(
+      new TaskHandler("py_dag", "mapped", async () => {
+        ran = true;
+      }),
+    );
+
+    const result = await driveSupervisor(
+      makeStartupDetails("mapped", "py_dag", "r1", {
+        should_retry: true,
+        arg_bindings: [{ name: "totals", kind: "sequence", task_id: "make_totals" }],
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(ran).toBe(false);
+  });
+
+  it("fails an operator without a retry when an argument needs mapped task support", async () => {
+    let ran = false;
+    const op = brandOperator({
+      operatorName: "NoArgsOperator",
+      requiresTaskId: true,
+      async execute(ctx: OperatorContext) {
+        ran = true;
+        return ctx.succeed();
+      },
+    });
+    testDag.task("no_args", op)();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("no_args", undefined, undefined, {
+        should_retry: true,
+        arg_bindings: [{ name: "totals", kind: "sequence", task_id: "make_totals" }],
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(ran).toBe(false);
   });
 
   it("aborts the context signal on SIGTERM and reports a thrown task error", async () => {
@@ -1569,6 +1613,18 @@ describe("coordinator runtime integration", () => {
         });
       },
     );
+
+    it("fails without a retry when an argument needs mapped task support", async () => {
+      testDag.task("sign_off", approval({ subject: "Ship?" }))();
+
+      const result = await parkedWith("sign_off", {
+        should_retry: true,
+        arg_bindings: [{ name: "report", kind: "sequence", task_id: "build" }],
+      });
+
+      expect(requestsOf(result, "CreateHITLDetailPayload")).toEqual([]);
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
 
     it("fails without writing the request when its body function returns a number", async () => {
       testDag.task(

@@ -83,6 +83,15 @@ export interface ArgBindingDeps {
 }
 
 /**
+ * Fail without retry on a binding only mapped task support could bind.
+ *
+ * An operator task runs this before it starts, whether or not it reads its arguments.
+ */
+export function checkArgBindings(bindings: ArgBindings | undefined): void {
+  for (const binding of bindings ?? []) checkNotMapped(binding);
+}
+
+/**
  * Resolve `ti_context.arg_bindings` into the object a task handler receives.
  *
  * A binding this SDK cannot honour fails the task before the handler can write anything.
@@ -96,6 +105,10 @@ export async function resolveArgs(
   if (bindings == null || bindings.length === 0) return EMPTY_ARGS;
 
   // Checked in full before anything is pulled, leaving no half-resolved call behind.
+  // The refusals no retry can fix come first, so they win over an error a retry might fix.
+  checkArgBindings(bindings);
+  for (const binding of bindings) checkBindable(binding);
+
   const names: string[] = [];
   const byFold = new Map<string, string>();
   let pullsUpstream = false;
@@ -111,7 +124,6 @@ export async function resolveArgs(
     }
     byFold.set(fold, name);
     names.push(name);
-    checkBindable(binding);
     pullsUpstream ||= binding.kind === "xcom";
   }
 
@@ -137,6 +149,18 @@ function literalValue(value: unknown): JsonValue {
   return (value ?? null) as JsonValue;
 }
 
+/** Refuse a binding only mapped task support could bind. */
+function checkNotMapped(binding: TaskArgBinding): void {
+  const { name } = binding;
+  if (binding.kind === "xcom") return checkBoundKeys(binding, XCOM_KEYS);
+  if (binding.kind === "literal") return checkBoundKeys(binding, LITERAL_KEYS);
+  // A newer Airflow can add a kind the generated union does not have, so it is read back off the value.
+  const kind: unknown = (binding as { kind?: unknown }).kind;
+  if (typeof kind === "string" && MAPPED_KINDS.has(kind)) {
+    throw new MappedTaskNotImplementedError(name, `binding kind "${kind}"`);
+  }
+}
+
 /** Refuse a binding this SDK cannot honour, before any of them is resolved. */
 function checkBindable(binding: TaskArgBinding): void {
   const { name } = binding;
@@ -146,13 +170,42 @@ function checkBindable(binding: TaskArgBinding): void {
     return;
   }
   // Unreachable for the wire union as generated, so `binding` is `never` here.
-  // A newer Airflow can add a kind, and skipping it would silently leave the
-  // argument unbound, so the kind is read back off the value.
+  // Skipping a newer kind would silently leave the argument unbound.
   const kind: unknown = (binding as { kind?: unknown }).kind;
   throw new Error(
     `Task argument "${name}" has binding kind ${JSON.stringify(kind)}, which this version ` +
       "of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
   );
+}
+
+// ADR-0016's kinds for mapped tasks; a `kwargs` binding carries no name.
+const MAPPED_KINDS: ReadonlySet<string> = new Set(["sequence", "param", "kwargs"]);
+const XCOM_KEYS: ReadonlySet<string> = new Set(["kind", "name", "task_id", "value_schema"]);
+const LITERAL_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "name",
+  "value",
+  "value_schema",
+  "from_default",
+]);
+
+// Null and false are the schema defaults of the other fields and carry nothing, so they are skipped.
+function checkBoundKeys(binding: TaskArgBinding, bound: ReadonlySet<string>): void {
+  for (const [key, value] of Object.entries(binding).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (bound.has(key) || value == null || value === false) continue;
+    throw new MappedTaskNotImplementedError(binding.name, key);
+  }
+}
+
+/** Thrown for a binding that needs mapped task support, which no retry can supply. */
+export class MappedTaskNotImplementedError extends Error {
+  constructor(name: string | undefined, what: string) {
+    super(
+      `${name === undefined ? "Task arguments" : `Task argument "${name}"`}: ${what} needs ` +
+        "mapped task support, which this version of @apache-airflow/ts-sdk does not have",
+    );
+    this.name = "MappedTaskNotImplementedError";
+  }
 }
 
 /** Pull the upstream task's output this argument was called with. */

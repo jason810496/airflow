@@ -462,6 +462,79 @@ describe("resolveArgs", () => {
     );
   });
 
+  it("binds arguments that carry default-valued fields", async () => {
+    const defaults = {
+      apply_map: false,
+      kwarg: null,
+      fallback: null,
+      spread: false,
+    };
+    const { args } = await bind(
+      [xcom("totals", "make_totals", defaults), literal("region_code", "uk", defaults)],
+      { upstream: { make_totals: { found: true, value: 7 } } },
+    );
+    const { totals, regionCode } = args as { totals: number; regionCode: string };
+    expect({ totals, regionCode }).toEqual({ totals: 7, regionCode: "uk" });
+  });
+
+  it.each([
+    ['binding kind "sequence"', { name: "totals", kind: "sequence", task_id: "make_totals" }],
+    ['binding kind "param"', { name: "totals", kind: "param" }],
+    ['binding kind "kwargs"', { kind: "kwargs" }],
+    ["apply_map", literal("totals", 1, { apply_map: true })],
+    ["kwarg", literal("totals", 1, { kwarg: "totals" })],
+    ["kwarg", literal("totals", 1, { kwarg: "" })],
+    ["fallback", literal("totals", 1, { fallback: 2 })],
+    ["spread", literal("**", { totals: 1 }, { spread: true })],
+    ["future_field", xcom("totals", "make_totals", { future_field: 1 })],
+    ["future_field", literal("totals", 1, { future_field: 1 })],
+  ])("refuses %s as not implemented, before pulling anything", async (what, binding) => {
+    const { client, getXComEntry } = makeClient({ make_totals: { found: true, value: 1 } });
+    const { name } = binding as { name?: string };
+    await expect(
+      resolveArgs([binding] as ArgBindings, {
+        client,
+        signal: new AbortController().signal,
+        logs: makeLogs().logs,
+        argNames: NO_RENAMES,
+      }),
+    ).rejects.toThrowError(
+      `${name === undefined ? "Task arguments" : `Task argument "${name}"`}: ${what} needs mapped ` +
+        "task support, which this version of @apache-airflow/ts-sdk does not have",
+    );
+    expect(getXComEntry).not.toHaveBeenCalled();
+  });
+
+  it("refuses an argument mapped tasks need ahead of a name clash", async () => {
+    // A clash fails the task with a retry, which cannot help a mapped task.
+    await expect(
+      bind([
+        literal("region_code", "uk"),
+        literal("regionCode", "de"),
+        { name: "totals", kind: "param" },
+      ] as ArgBindings),
+    ).rejects.toThrowError(
+      'Task argument "totals": binding kind "param" needs mapped task support',
+    );
+  });
+
+  it("refuses an argument mapped tasks need ahead of an inexact integer", async () => {
+    await expect(
+      bind([
+        literal("count", Number.MAX_SAFE_INTEGER + 2, { value_schema: { format: "int64" } }),
+        { name: "totals", kind: "param" },
+      ] as ArgBindings),
+    ).rejects.toThrowError(
+      'Task argument "totals": binding kind "param" needs mapped task support',
+    );
+  });
+
+  it("names the first unbound key alphabetically", async () => {
+    await expect(
+      bind([literal("totals", 1, { spread: true, kwarg: "totals", apply_map: true })]),
+    ).rejects.toThrowError('Task argument "totals": apply_map needs mapped task support');
+  });
+
   describe("with explicit renames", () => {
     it("binds a name the Python side never used", async () => {
       const { args } = await bind([literal("run_label", "nightly")], {

@@ -36,7 +36,12 @@
 //        - DagFileParseRequest → respond with DagFileParsingResult, exit
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
 //
-import { resolveArgs, type BoundArgs } from "./arg-binding.js";
+import {
+  checkArgBindings,
+  MappedTaskNotImplementedError,
+  resolveArgs,
+  type BoundArgs,
+} from "./arg-binding.js";
 import { createCoordinatorClient, XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import { CommChannel } from "./comm-channel.js";
 import { LogChannel } from "./log-channel.js";
@@ -373,20 +378,21 @@ async function handleTask(
   // How an operator ends the task as a failure: log the reason, then report the task
   // as failed (or for retry, if it has retries left). Each operator gets this, and the
   // catch below uses it for any error an operator throws.
-  const fail = (message: string) => {
-    logs.error("Task failed", { task_id: ctx.taskId, error: message });
-    return buildFailureResponse(details, message);
+  const fail = (error: unknown) => {
+    logs.error("Task failed", { task_id: ctx.taskId, error: errorMessage(error) });
+    return buildFailureResponse(details, error);
   };
   try {
     switch (task.kind) {
       case "operator":
+        checkArgBindings(details.ti_context?.arg_bindings);
         return await runOperator(
           task.operator,
           buildOperatorContext({ details, dag: task.dag, ctx, client, logs, fail }),
         );
     }
   } catch (err) {
-    return fail(errorMessage(err));
+    return fail(err);
   }
 }
 
@@ -413,7 +419,7 @@ async function runHandler(
       task_id: ctx.taskId,
       error: message,
     });
-    return buildFailureResponse(details, message);
+    return buildFailureResponse(details, err);
   }
   // Startup-details fields already logged above (`Received task
   // startup details`); this line just marks the handler-call boundary.
@@ -448,7 +454,7 @@ async function runHandler(
       // call actually delivered.
       bound_args: bound.names,
     });
-    return buildFailureResponse(details, message);
+    return buildFailureResponse(details, err);
   }
 }
 
@@ -472,14 +478,15 @@ async function sendSupervisorResponse(
 
 function buildFailureResponse(
   details: StartupDetails,
-  message: string,
+  error: unknown,
 ): RuntimeRetryTask | RuntimeTaskState {
   const endDate = new Date().toISOString();
-  if (details.ti_context.should_retry) {
+  // A retry would meet the same binding.
+  if (details.ti_context.should_retry && !(error instanceof MappedTaskNotImplementedError)) {
     return {
       type: "RetryTask",
       end_date: endDate,
-      retry_reason: message.slice(0, 500),
+      retry_reason: errorMessage(error).slice(0, 500),
     };
   }
   return {
