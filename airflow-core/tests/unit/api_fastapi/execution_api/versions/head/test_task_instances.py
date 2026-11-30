@@ -1225,12 +1225,12 @@ class TestTIRunState:
         assert response.status_code == 500
         assert response.json()["detail"]["reason"] == "invalid_arg_bindings"
 
-    def test_ti_run_returns_no_arg_bindings_for_mapped_stub(self, client, dag_maker):
-        """Mapped stubs keep the legacy ignored-args behavior until per-map-index delivery lands."""
-        with dag_maker("test_mapped_stub_ignored_args", serialized=True):
+    def test_ti_run_returns_param_bindings_for_mapped_stub(self, client, dag_maker):
+        """A mapped stub gets its param entries as written, for the supervisor to resolve."""
+        with dag_maker("test_mapped_stub_bindings", serialized=True):
 
             @task.stub
-            def transform(country: str): ...
+            def transform(country: str, limit: int = 10, note: str | None = None): ...
 
             transform.expand(country=["uk", "fr"])
 
@@ -1241,7 +1241,103 @@ class TestTIRunState:
 
         response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
         assert response.status_code == 200
-        assert "arg_bindings" not in response.json()
+        assert response.json()["arg_bindings"] == [
+            {"name": "country", "kind": "param", "value_schema": {"type": "string"}},
+            {
+                "name": "limit",
+                "kind": "param",
+                "value_schema": {"type": "integer", "format": "int64"},
+                "default": 10,
+            },
+            {
+                "name": "note",
+                "kind": "param",
+                "value_schema": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "default": None,
+            },
+        ]
+
+    def test_ti_run_returns_sequence_binding_for_reduce(self, client, dag_maker):
+        with dag_maker("test_reduce_stub_bindings", serialized=True):
+
+            @task.stub
+            def transform(row: str): ...
+
+            @task.stub
+            def report(rows: list): ...
+
+            report(transform.expand(row=["a", "b"]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "report")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {
+                "name": "rows",
+                "kind": "sequence",
+                "value_schema": {"type": "array", "items": {}},
+                "task_id": "transform",
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        ("task_id", "expected"),
+        [
+            pytest.param("extract", True, id="expanded-over"),
+            pytest.param("transform", False, id="mapped"),
+            pytest.param("report", False, id="not-expanded-over"),
+        ],
+    )
+    def test_ti_run_tells_a_stub_whether_to_measure_its_return_value(
+        self, client, dag_maker, task_id, expected
+    ):
+        with dag_maker("test_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def extract(): ...
+
+            @task.stub
+            def transform(row: str): ...
+
+            @task.stub
+            def report(rows: list): ...
+
+            report(transform.expand(row=extract()))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == task_id)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is expected
+
+    def test_ti_run_leaves_needs_mapped_length_unset_for_a_python_task(self, client, dag_maker):
+        with dag_maker("test_python_needs_mapped_length", serialized=True):
+
+            @task
+            def extract():
+                return ["a"]
+
+            @task
+            def transform(row):
+                return row
+
+            transform.expand(row=extract())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "extract")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert "needs_mapped_length" not in response.json()
 
     @pytest.mark.parametrize(
         ("decorator", "expected"),
@@ -1300,6 +1396,35 @@ class TestTIRunState:
             get_arg_bindings_adapter().validate_python(
                 [{"name": "country", "kind": "template", "value": "x"}]
             )
+
+    def test_arg_bindings_adapter_accepts_a_kwargs_binding_without_a_name(self):
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+            KwargsArgBinding,
+            get_arg_bindings_adapter,
+        )
+
+        (binding,) = get_arg_bindings_adapter().validate_python([{"kind": "kwargs"}])
+        assert isinstance(binding, KwargsArgBinding)
+        assert "name" not in KwargsArgBinding.model_fields
+
+    @pytest.mark.parametrize(
+        ("entry", "expected"),
+        [
+            pytest.param({"name": "x", "kind": "param"}, {"name": "x", "kind": "param"}, id="no-default"),
+            pytest.param(
+                {"name": "x", "kind": "param", "default": None},
+                {"name": "x", "kind": "param", "default": None},
+                id="none-default",
+            ),
+        ],
+    )
+    def test_arg_bindings_adapter_keeps_the_presence_of_a_param_default(self, entry, expected):
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+
+        adapter = get_arg_bindings_adapter()
+        bindings = adapter.validate_python([entry])
+
+        assert adapter.dump_python(bindings, exclude_unset=True) == [expected]
 
     def test_arg_bindings_adapter_carries_value_schema_fragments_verbatim(self):
         """The fragment is free-form JSON schema: every keyword the provider generated must

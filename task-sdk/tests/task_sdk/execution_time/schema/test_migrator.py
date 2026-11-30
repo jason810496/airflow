@@ -647,6 +647,36 @@ class TestRealBundleArgBindingsDowngrade:
         else:
             assert "execution_timeout" not in context
 
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_needs_mapped_length_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.needs_mapped_length = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["needs_mapped_length"] is True
+        else:
+            assert "needs_mapped_length" not in context
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "totals", "kind": "sequence", "task_id": "transform"}, id="sequence"),
+            pytest.param({"name": "row", "kind": "param"}, id="param"),
+            pytest.param({"kind": "kwargs"}, id="kwargs"),
+        ],
+    )
+    def test_mapped_binding_kinds_are_not_sent_to_a_runtime_without_them(
+        self, real_migrator, startup_details, binding
+    ):
+        from airflow.sdk.api.datamodels._generated import TaskArgBinding
+
+        startup_details.ti_context.arg_bindings = [TaskArgBinding.model_validate(binding)]
+
+        out = real_migrator.downgrade(startup_details, "2027-02-28")
+        assert out.ti_context.arg_bindings[0].root.kind == binding["kind"]
+        with pytest.raises(ValidationError, match="does not match any of the expected tags"):
+            real_migrator.downgrade(startup_details, "2026-10-30")
+
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
         out = real_migrator.downgrade(startup_details, version)

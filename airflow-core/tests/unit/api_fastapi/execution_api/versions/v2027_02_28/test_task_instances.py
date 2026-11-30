@@ -20,7 +20,9 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
+from airflow.models.taskinstance import TaskInstance
 from airflow.sdk import task
 from airflow.utils.state import State
 
@@ -82,3 +84,97 @@ class TestExecutionTimeoutBackwardCompat:
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert response.json()["execution_timeout"] == 90.0
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_mapped_stub_arg_bindings_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    schemas = response.json()["components"]["schemas"]
+    assert ("ParamArgBinding" in schemas) == (version == "2027-02-28")
+    assert ("needs_mapped_length" in schemas["TIRunContext"]["properties"]) == (version == "2027-02-28")
+
+
+class TestMappedStubArgBindingsBackwardCompat:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    def test_old_version_keeps_ignoring_a_mapped_stubs_arguments(self, old_ver_client, dag_maker):
+        with dag_maker("test_mapped_stub_compat", serialized=True):
+
+            @task.stub
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        ti = next(t for t in dag_maker.create_dagrun().get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = old_ver_client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert "arg_bindings" not in response.json()
+        assert "needs_mapped_length" not in response.json()
+
+    def test_old_version_is_not_told_to_measure_the_return_value(self, old_ver_client, dag_maker):
+        with dag_maker("test_needs_mapped_length_compat", serialized=True):
+
+            @task.stub
+            def extract(): ...
+
+            @task.stub
+            def transform(row: str): ...
+
+            transform.expand(row=extract())
+
+        ti = next(t for t in dag_maker.create_dagrun().get_task_instances() if t.task_id == "extract")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = old_ver_client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert "needs_mapped_length" not in response.json()
+
+    def test_old_version_cannot_run_a_stub_reading_a_mapped_upstream(self, old_ver_client, dag_maker):
+        with dag_maker("test_reduce_stub_compat", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def report(values: list): ...
+
+            report(produce.expand(n=[1, 2]))
+
+        ti = next(t for t in dag_maker.create_dagrun().get_task_instances() if t.task_id == "report")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = old_ver_client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 422
+        assert response.json()["detail"]["reason"] == "arg_bindings_need_newer_client"
+        assert dag_maker.session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti.id)) == (
+            State.QUEUED
+        )
+
+    def test_old_version_still_runs_a_stub_with_legacy_bindings(self, old_ver_client, dag_maker):
+        with dag_maker("test_plain_stub_compat", serialized=True):
+
+            @task.stub
+            def transform(country: str): ...
+
+            transform("uk")
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = old_ver_client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "country", "kind": "literal", "value_schema": {"type": "string"}, "value": "uk"}
+        ]
+        assert "needs_mapped_length" not in response.json()

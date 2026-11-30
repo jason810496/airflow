@@ -26,6 +26,8 @@ New bodies in this version:
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
@@ -35,8 +37,15 @@ from cadwyn import (
     enum,
     schema,
 )
+from pydantic import Field, RootModel
 
-from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
+from airflow.sdk.api.datamodels._generated import (
+    LiteralArgBinding,
+    TIRunContext,
+    TISuccessStatePayload,
+    VariableResponse,
+    XComArgBinding,
+)
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import ErrorResponse, PutVariable
 
@@ -107,3 +116,25 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class TaskArgBinding(RootModel[XComArgBinding | LiteralArgBinding]):
+    """The ``TaskArgBinding`` union before this version, named alike so older schemas keep the definition name."""
+
+    root: Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")]
+
+
+class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``sequence``, ``param`` and ``kwargs`` binding kinds and ``needs_mapped_length``.
+
+    The supervisor-schema mirror of the execution API's ``AddMappedStubArgBindings``, named apart so
+    the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
+        schema(TIRunContext).field("needs_mapped_length").didnt_exist,
+    )

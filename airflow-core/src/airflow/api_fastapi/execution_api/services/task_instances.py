@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from airflow.serialization.definitions.mappedoperator import is_mapped
+
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
@@ -27,7 +29,11 @@ if TYPE_CHECKING:
     from airflow.serialization.serialized_objects import SerializedOperator
 
 
-_SENT_ARG_BINDING_KINDS = frozenset({"xcom", "literal"})
+_LEGACY_BINDING_KINDS = frozenset({"xcom", "literal"})
+
+
+class ArgBindingsNeedNewerClientError(ValueError):
+    """The stub task's arg bindings need a newer Execution API version than the client's."""
 
 
 def client_supports_arg_bindings() -> bool:
@@ -48,6 +54,14 @@ def client_supports_arg_bindings() -> bool:
     return AddArgBindingsToTIRunContext.is_applied
 
 
+def client_supports_mapped_arg_bindings() -> bool:
+    """Whether the request's negotiated API version can receive the bindings of a mapped stub task."""
+    # Imported locally for the same circular import as in client_supports_arg_bindings.
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddMappedStubArgBindings
+
+    return AddMappedStubArgBindings.is_applied
+
+
 def get_task(dag_bag: DBDagBag, ti: Any, *, session: Session) -> SerializedOperator | None:
     """Return the task of *ti* from its Dag version, or ``None`` if it cannot be found."""
     if ti.dag_version_id is None:
@@ -61,17 +75,27 @@ def get_arg_bindings(task: SerializedOperator) -> list | None:
     """
     Return the TaskFlow arg spec of *task* if it is a stub task.
 
-    A spec holding a kind the wire models do not carry yet, such as the ``param`` entries of a mapped
-    stub, resolves to ``None`` and keeps the legacy ignored-args behavior; per-map-index delivery
-    lands in a follow-up.
+    An older client keeps ignoring the arguments of a mapped stub, as it did before mapped stubs had
+    bindings.
+
+    :raises ArgBindingsNeedNewerClientError: for an unmapped stub whose bindings an older client cannot read.
     """
-    if not task.is_stub:
+    if not task.is_stub or (arg_bindings := task.arg_bindings) is None:
         return None
-    if (bindings := task.arg_bindings) and any(
-        entry.get("kind") not in _SENT_ARG_BINDING_KINDS for entry in bindings
+    if client_supports_mapped_arg_bindings() or all(
+        entry["kind"] in _LEGACY_BINDING_KINDS for entry in arg_bindings
     ):
+        return arg_bindings
+    if is_mapped(task):
         return None
-    return bindings
+    raise ArgBindingsNeedNewerClientError(
+        "The stub task's arguments need a client at Execution API version 2027-02-28 or later."
+    )
+
+
+def get_needs_mapped_length(task: SerializedOperator) -> bool:
+    """Whether a mapped task expands over the return value of *task*, which is not mapped itself."""
+    return not is_mapped(task) and any(task.iter_mapped_dependants())  # type: ignore[union-attr]
 
 
 def get_execution_timeout(task: SerializedOperator) -> float | None:

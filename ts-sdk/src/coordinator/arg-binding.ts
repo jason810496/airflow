@@ -33,10 +33,14 @@ import type { LogChannel } from "./log-channel.js";
 import type {
   ArgBindings,
   ArgValueSchema,
+  LiteralArgBinding,
   TaskArgBinding,
   XComArgBinding,
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
+
+/** The kinds this SDK binds; the rest of the wire union needs mapped task support. */
+type BindableArg = XComArgBinding | LiteralArgBinding;
 
 /** What Airflow stamps on an argument the Dag declared as a Python `int`. */
 const INT64_FORMAT = "int64";
@@ -107,12 +111,12 @@ export async function resolveArgs(
   // Checked in full before anything is pulled, leaving no half-resolved call behind.
   // The refusals no retry can fix come first, so they win over an error a retry might fix.
   checkArgBindings(bindings);
-  for (const binding of bindings) checkBindable(binding);
+  const bindable = bindings.map(checkBindable);
 
   const names: string[] = [];
   const byFold = new Map<string, string>();
   let pullsUpstream = false;
-  for (const binding of bindings) {
+  for (const binding of bindable) {
     const name = binding.name;
     const fold = foldArgName(name);
     const clash = byFold.get(fold);
@@ -131,7 +135,7 @@ export async function resolveArgs(
   // waits for one round-trip rather than four.
   const resolveAll = (): Promise<[string, JsonValue][]> =>
     Promise.all(
-      bindings.map(async (binding): Promise<[string, JsonValue]> => [
+      bindable.map(async (binding): Promise<[string, JsonValue]> => [
         binding.name,
         binding.kind === "xcom"
           ? await pullXComArg(binding, deps.client)
@@ -151,31 +155,34 @@ function literalValue(value: unknown): JsonValue {
 
 /** Refuse a binding only mapped task support could bind. */
 function checkNotMapped(binding: TaskArgBinding): void {
-  const { name } = binding;
   if (binding.kind === "xcom") return checkBoundKeys(binding, XCOM_KEYS);
   if (binding.kind === "literal") return checkBoundKeys(binding, LITERAL_KEYS);
   // A newer Airflow can add a kind the generated union does not have, so it is read back off the value.
   const kind: unknown = (binding as { kind?: unknown }).kind;
   if (typeof kind === "string" && MAPPED_KINDS.has(kind)) {
-    throw new MappedTaskNotImplementedError(name, `binding kind "${kind}"`);
+    throw new MappedTaskNotImplementedError(getBindingName(binding), `binding kind "${kind}"`);
   }
 }
 
 /** Refuse a binding this SDK cannot honour, before any of them is resolved. */
-function checkBindable(binding: TaskArgBinding): void {
-  const { name } = binding;
-  if (binding.kind === "xcom") return;
+function checkBindable(binding: TaskArgBinding): BindableArg {
+  if (binding.kind === "xcom") return binding;
   if (binding.kind === "literal") {
-    checkExactInteger(name, literalValue(binding.value), binding.value_schema);
-    return;
+    checkExactInteger(binding.name, literalValue(binding.value), binding.value_schema);
+    return binding;
   }
-  // Unreachable for the wire union as generated, so `binding` is `never` here.
-  // Skipping a newer kind would silently leave the argument unbound.
+  // Only a kind the SDK did not know reaches here, since checkNotMapped refused the mapped ones.
+  // Skipping it would silently leave the argument unbound.
   const kind: unknown = (binding as { kind?: unknown }).kind;
   throw new Error(
-    `Task argument "${name}" has binding kind ${JSON.stringify(kind)}, which this version ` +
-      "of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
+    `Task argument "${getBindingName(binding)}" has binding kind ${JSON.stringify(kind)}, which this ` +
+      "version of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
   );
+}
+
+/** A `kwargs` binding carries no name. */
+function getBindingName(binding: TaskArgBinding): string | undefined {
+  return "name" in binding ? binding.name : undefined;
 }
 
 // ADR-0016's kinds for mapped tasks; a `kwargs` binding carries no name.
@@ -193,7 +200,7 @@ const LITERAL_KEYS: ReadonlySet<string> = new Set([
 function checkBoundKeys(binding: TaskArgBinding, bound: ReadonlySet<string>): void {
   for (const [key, value] of Object.entries(binding).sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (bound.has(key) || value == null || value === false) continue;
-    throw new MappedTaskNotImplementedError(binding.name, key);
+    throw new MappedTaskNotImplementedError(getBindingName(binding), key);
   }
 }
 
