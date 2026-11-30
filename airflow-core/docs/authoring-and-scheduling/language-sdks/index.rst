@@ -653,7 +653,7 @@ release that shipped it. See the legend below the tables for what each mark mean
    * - ``mapped-tasks`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``asset-inlets-outlets`` (MAY †)
      - ✗
      - ✗
@@ -682,7 +682,7 @@ release that shipped it. See the legend below the tables for what each mark mean
    * - ``mapped-tasks`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``asset-inlets-outlets`` (MAY)
      - ✗
      - ✗

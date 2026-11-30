@@ -33,6 +33,7 @@ export {
 export type {
   ArgNameMap,
   DagSpec,
+  MappedTaskRef,
   Registerable,
   TaskClient,
   TaskContext,
@@ -42,4 +43,5 @@ export type {
   TaskRef,
   TaskSpec,
   TaskStateStore,
+  XComSequence,
 } from "../src/index.js";

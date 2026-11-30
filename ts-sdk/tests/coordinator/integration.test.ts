@@ -42,6 +42,8 @@ import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
 import { brandOperator, type OperatorContext } from "../../src/sdk/operator.js";
+import type { XComSequence } from "../../src/sdk/mapping.js";
+import { SkipError } from "../../src/sdk/skip.js";
 import { getClient, getContext } from "../../src/sdk/task.js";
 
 /** The arguments `py_dag.bound`'s Python call site passes, as its handler
@@ -667,19 +669,24 @@ describe("coordinator runtime integration", () => {
     ).toBe(true);
   });
 
-  it("fails without a retry when an argument needs mapped task support", async () => {
+  it.each([
+    ["a param the sidecar should have resolved", { name: "totals", kind: "param" }],
+    ["a kwargs entry the sidecar should have resolved", { kind: "kwargs" }],
+    ["a kind a newer Airflow added", { name: "totals", kind: "dataset" }],
+    ["a field a newer Airflow added", { name: "totals", kind: "literal", value: 1, extra: 1 }],
+  ])("fails without a retry for %s", async (_what, binding) => {
     // A retry would meet the same binding, so should_retry is ignored.
     let ran = false;
     bundle.register(
-      new TaskHandler("py_dag", "mapped", async () => {
+      new TaskHandler("py_dag", "unbindable", async () => {
         ran = true;
       }),
     );
 
     const result = await driveSupervisor(
-      makeStartupDetails("mapped", "py_dag", "r1", {
+      makeStartupDetails("unbindable", "py_dag", "r1", {
         should_retry: true,
-        arg_bindings: [{ name: "totals", kind: "sequence", task_id: "make_totals" }],
+        arg_bindings: [binding],
       }),
     );
 
@@ -687,7 +694,7 @@ describe("coordinator runtime integration", () => {
     expect(ran).toBe(false);
   });
 
-  it("fails an operator without a retry when an argument needs mapped task support", async () => {
+  it("fails an operator without a retry when an argument is one it cannot bind", async () => {
     let ran = false;
     const op = brandOperator({
       operatorName: "NoArgsOperator",
@@ -702,12 +709,365 @@ describe("coordinator runtime integration", () => {
     const result = await driveSupervisor(
       makeStartupDetails("no_args", undefined, undefined, {
         should_retry: true,
-        arg_bindings: [{ name: "totals", kind: "sequence", task_id: "make_totals" }],
+        arg_bindings: [{ kind: "kwargs" }],
       }),
     );
 
     expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
     expect(ran).toBe(false);
+  });
+
+  describe("a mapped task instance", () => {
+    /** The startup details of instance `mapIndex` of `taskId`. */
+    function makeInstance(
+      taskId: string,
+      mapIndex: number,
+      tiContext: Record<string, unknown> = {},
+      dagId = "test_dag",
+    ): unknown {
+      const details = makeStartupDetails(taskId, dagId, "r1", tiContext) as {
+        ti: Record<string, unknown>;
+      };
+      details.ti["map_index"] = mapIndex;
+      return details;
+    }
+
+    /** A Dag definition with `transform` mapped over `extract`'s output, whose rows are cleaned. */
+    function declareMapped() {
+      const clean = (row: string) => row.trim();
+      const extract = testDag.task("extract", async (): Promise<string[]> => [" uk", "fr "])();
+      const seen: unknown[] = [];
+      testDag
+        .task("transform", async (args: { region: string; row: string }) => {
+          seen.push({ ...args });
+          return args.row.length;
+        })
+        .partial({ region: "eu" })
+        .expand({ row: extract.map(clean) });
+      return { seen, clean };
+    }
+
+    const transformBindings = [
+      { name: "region", kind: "param" },
+      { name: "row", kind: "param" },
+    ];
+
+    it("sends its Dag to be resolved, and applies the map() callables to what comes back", async () => {
+      const { seen } = declareMapped();
+      const responder: Responder = (msgType) =>
+        msgType === "ResolveArgBindings"
+          ? {
+              body: {
+                type: "ArgBindingsResult",
+                bindings: [
+                  { name: "region", kind: "literal", value: "eu" },
+                  { name: "row", kind: "literal", value: " fr ", apply_map: true },
+                ],
+              },
+            }
+          : null;
+
+      const result = await driveSupervisor(
+        makeInstance("transform", 1, { arg_bindings: transformBindings, expanded_ti_count: 2 }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      // The callable is the Dag definition's own, applied to the element the sidecar picked.
+      expect(seen).toEqual([{ region: "eu", row: "fr" }]);
+      const [request] = requestsOf(result, "ResolveArgBindings");
+      const tasks = (request!["dag"] as { tasks: { __var: Record<string, unknown> }[] }).tasks;
+      expect(tasks.map(({ __var }) => __var["task_id"])).toEqual(["extract", "transform"]);
+      expect(tasks[1]!.__var).toMatchObject({ _is_mapped: true });
+    });
+
+    it("sends nothing to be resolved for a placeholder, which is not an instance", async () => {
+      declareMapped();
+
+      const result = await driveSupervisor(
+        makeInstance("transform", -1, {
+          arg_bindings: [{ name: "region", kind: "literal", value: "eu" }],
+        }),
+      );
+
+      expect(requestsOf(result, "ResolveArgBindings")).toEqual([]);
+    });
+
+    it("asks for any binding of a mapped instance, a sequence one included", async () => {
+      const extract = testDag.task("extract", async (): Promise<number[]> => [1, 2])();
+      const measure = testDag.task("measure", async (_: { n: number }) => 1).expand({ n: extract });
+      let seen: unknown = null;
+      testDag.task("report", async ({ sizes }: { sizes: XComSequence<number> }) => {
+        seen = await sizes.length();
+      })({ sizes: measure });
+      const responder: Responder = (msgType) => {
+        if (msgType === "ResolveArgBindings") {
+          return {
+            body: {
+              type: "ArgBindingsResult",
+              bindings: [{ name: "sizes", kind: "sequence", task_id: "measure" }],
+            },
+          };
+        }
+        if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 2 } };
+        return null;
+      };
+
+      const result = await driveSupervisor(
+        makeInstance("report", 0, {
+          arg_bindings: [{ name: "sizes", kind: "sequence", task_id: "measure" }],
+        }),
+        responder,
+      );
+
+      expect(requestsOf(result, "ResolveArgBindings")).toHaveLength(1);
+      expect(seen).toBe(2);
+      expect(requestsOf(result, "GetXComCount")).toEqual([
+        expect.objectContaining({ task_id: "measure", key: "return_value" }),
+      ]);
+    });
+
+    it("binds a sequence lazily, reading only what the handler asks for", async () => {
+      let seen: unknown = null;
+      bundle.register(
+        new TaskHandler("py_dag", "reduce", async ({ sizes }: { sizes: XComSequence<number> }) => {
+          seen = [await sizes.at(-1), await sizes.slice(0, 2)];
+        }),
+      );
+      const responder: Responder = (msgType, body) => {
+        if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 3 } };
+        if (msgType === "GetXComSequenceItem") {
+          return {
+            body: { type: "XComSequenceIndexResult", root: 10 + (body["offset"] as number) },
+          };
+        }
+        if (msgType === "GetXComSequenceSlice") {
+          return { body: { type: "XComSequenceSliceResult", root: [10, 11] } };
+        }
+        return null;
+      };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("reduce", "py_dag", "r1", {
+          arg_bindings: [{ name: "sizes", kind: "sequence", task_id: "transform" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen).toEqual([12, [10, 11]]);
+      expect(requestsOf(result, "GetXComSequenceItem")).toEqual([
+        expect.objectContaining({ task_id: "transform", offset: 2 }),
+      ]);
+      // A reduce of an unmapped instance is no instance to resolve.
+      expect(requestsOf(result, "ResolveArgBindings")).toEqual([]);
+    });
+
+    it("leaves a stub TaskHandler's instance to the sidecar, which resolved it already", async () => {
+      let seen: unknown = null;
+      bundle.register(
+        new TaskHandler("py_dag", "stub", async ({ row }: { row: string }) => {
+          seen = row;
+        }),
+      );
+
+      const result = await driveSupervisor(
+        makeInstance(
+          "stub",
+          1,
+          { arg_bindings: [{ name: "row", kind: "literal", value: "fr" }] },
+          "py_dag",
+        ),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen).toBe("fr");
+      expect(requestsOf(result, "ResolveArgBindings")).toEqual([]);
+    });
+
+    it.each([
+      ["skip", { retry: true }, { type: "TaskState", state: "skipped" }],
+      ["fail", { retry: true }, { type: "RetryTask" }],
+      ["fail", { retry: false }, { type: "TaskState", state: "failed" }],
+      ["fail_without_retry", { retry: true }, { type: "TaskState", state: "failed" }],
+    ])(
+      "ends the task as the sidecar's %s outcome says, when it %o",
+      async (outcome, { retry }, expected) => {
+        const { seen } = declareMapped();
+        const responder: Responder = (msgType) =>
+          msgType === "ResolveArgBindings"
+            ? { body: { type: "ArgBindingsFailed", outcome, error: "no such row" } }
+            : null;
+
+        const result = await driveSupervisor(
+          makeInstance("transform", 0, { arg_bindings: transformBindings, should_retry: retry }),
+          responder,
+        );
+
+        expect(result.firstResponse!.body).toMatchObject(expected);
+        expect(seen).toEqual([]);
+        expect(result.runtimeRequests.filter((r) => r.type === "SetXCom")).toHaveLength(0);
+      },
+    );
+
+    it("skips the instance when a map() callable throws SkipError", async () => {
+      const extract = testDag.task("extract", async (): Promise<string[]> => [""])();
+      let ran = false;
+      testDag
+        .task("transform", async (_: { row: string }) => {
+          ran = true;
+        })
+        .expand({
+          row: extract.map((row) => {
+            if (row === "") throw new SkipError("empty row");
+            return row;
+          }),
+        });
+      const responder: Responder = (msgType) =>
+        msgType === "ResolveArgBindings"
+          ? {
+              body: {
+                type: "ArgBindingsResult",
+                bindings: [{ name: "row", kind: "literal", value: "", apply_map: true }],
+              },
+            }
+          : null;
+
+      const result = await driveSupervisor(
+        makeInstance("transform", 0, { arg_bindings: [{ name: "row", kind: "param" }] }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "skipped" });
+      expect(ran).toBe(false);
+    });
+
+    it("skips the instance when its handler throws SkipError", async () => {
+      testDag.task("maybe", async () => {
+        throw new SkipError("nothing to do");
+      })();
+
+      const result = await driveSupervisor(makeStartupDetails("maybe"));
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "skipped" });
+    });
+
+    it("fails the instance, with the task's retries, when the supervisor answers with an error", async () => {
+      declareMapped();
+      const responder: Responder = (msgType) =>
+        msgType === "ResolveArgBindings"
+          ? { body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }
+          : null;
+
+      const result = await driveSupervisor(
+        makeInstance("transform", 0, { arg_bindings: transformBindings, should_retry: true }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "ResolveArgBindings failed: API_SERVER_ERROR",
+      });
+    });
+
+    it("fails the instance when the supervisor answers with neither of the two replies", async () => {
+      declareMapped();
+      const responder: Responder = (msgType) =>
+        msgType === "ResolveArgBindings" ? { body: { type: "OKResponse" } } : null;
+
+      const result = await driveSupervisor(
+        makeInstance("transform", 0, { arg_bindings: transformBindings }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("fails the instance on an outcome it does not know", async () => {
+      declareMapped();
+      const responder: Responder = (msgType) =>
+        msgType === "ResolveArgBindings"
+          ? { body: { type: "ArgBindingsFailed", outcome: "reschedule", error: "x" } }
+          : null;
+
+      const result = await driveSupervisor(
+        makeInstance("transform", 0, { arg_bindings: transformBindings, should_retry: true }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: expect.stringContaining('outcome "reschedule"'),
+      });
+    });
+
+    it("stops waiting for the sidecar when the task is terminated", async () => {
+      const { seen } = declareMapped();
+      const responder: Responder = (msgType) => {
+        if (msgType === "ResolveArgBindings") process.emit("SIGTERM");
+        return null;
+      };
+
+      const result = await driveSupervisor(
+        makeInstance("transform", 0, { arg_bindings: transformBindings, should_retry: true }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: expect.stringContaining("Aborted while resolving this task's arguments"),
+      });
+      expect(seen).toEqual([]);
+    });
+
+    it("sends the label its handler set with the final message", async () => {
+      testDag.task("label", async () => {
+        await getClient().setRenderedMapIndex("uk");
+        return 1;
+      })();
+
+      const result = await driveSupervisor(makeStartupDetails("label"));
+
+      expect(requestsOf(result, "SetRenderedMapIndex")).toEqual([
+        { type: "SetRenderedMapIndex", rendered_map_index: "uk" },
+      ]);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        rendered_map_index: "uk",
+      });
+    });
+
+    it("carries the label on a failure too, and sends none by default", async () => {
+      testDag.task("failing", async () => {
+        await getClient().setRenderedMapIndex("fr");
+        throw new Error("boom");
+      })();
+      testDag.task("plain", async () => 1)();
+
+      const failed = await driveSupervisor(makeStartupDetails("failing"));
+      const plain = await driveSupervisor(makeStartupDetails("plain"));
+
+      expect(failed.firstResponse!.body).toMatchObject({
+        state: "failed",
+        rendered_map_index: "fr",
+      });
+      expect(plain.firstResponse!.body).not.toHaveProperty("rendered_map_index");
+    });
+
+    it("tells its handler how many instances there are, and null when there is no expansion", async () => {
+      const counts: unknown[] = [];
+      testDag.task("count", async () => {
+        counts.push([getContext().mapIndex, getContext().expandedTiCount]);
+      })();
+
+      await driveSupervisor(makeInstance("count", 2, { expanded_ti_count: 5 }));
+      await driveSupervisor(makeStartupDetails("count"));
+
+      expect(counts).toEqual([
+        [2, 5],
+        [-1, null],
+      ]);
+    });
   });
 
   it("aborts the context signal on SIGTERM and reports a thrown task error", async () => {
@@ -1614,12 +1974,12 @@ describe("coordinator runtime integration", () => {
       },
     );
 
-    it("fails without a retry when an argument needs mapped task support", async () => {
+    it("fails without a retry when an argument is one it cannot bind", async () => {
       testDag.task("sign_off", approval({ subject: "Ship?" }))();
 
       const result = await parkedWith("sign_off", {
         should_retry: true,
-        arg_bindings: [{ name: "report", kind: "sequence", task_id: "build" }],
+        arg_bindings: [{ name: "report", kind: "param" }],
       });
 
       expect(requestsOf(result, "CreateHITLDetailPayload")).toEqual([]);

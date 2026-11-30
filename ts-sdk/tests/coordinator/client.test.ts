@@ -41,6 +41,7 @@ const FAKE_CTX: TaskContext = {
   runId: "r",
   tryNumber: 1,
   mapIndex: -1,
+  expandedTiCount: null,
   conf: {},
   signal: new AbortController().signal,
 };
@@ -739,5 +740,166 @@ describe("taskStateStore.clear", () => {
     await expect(c.taskStateStore.clear()).resolves.toBeUndefined();
 
     expect(sent[0]).toEqual({ type: "ClearTaskStateStore", ti_id: FAKE_TI_ID });
+  });
+});
+
+describe("a mapped task's reads", () => {
+  it("counts a producer's rows, in this run and under the return key", async () => {
+    const { client: c, sent } = recordingClient({ type: "XComCountResponse", len: 3 }, MAPPED_CTX);
+
+    expect(await c.getXComCount("measure")).toBe(3);
+    expect(sent[0]).toEqual({
+      type: "GetXComCount",
+      key: "return_value",
+      dag_id: "d",
+      run_id: "r",
+      task_id: "measure",
+    });
+  });
+
+  it("reads one row by offset", async () => {
+    const { client: c, sent } = recordingClient({
+      type: "XComSequenceIndexResult",
+      root: { n: 1 },
+    });
+
+    expect(await c.getXComSequenceItem("measure", 2)).toEqual({ n: 1 });
+    expect(sent[0]).toEqual({
+      type: "GetXComSequenceItem",
+      key: "return_value",
+      dag_id: "d",
+      run_id: "r",
+      task_id: "measure",
+      offset: 2,
+    });
+  });
+
+  it("reads a row that is null as null", async () => {
+    const { client: c } = recordingClient({ type: "XComSequenceIndexResult", root: null });
+
+    expect(await c.getXComSequenceItem("measure", 0)).toBeNull();
+  });
+
+  it("reads a slice of rows", async () => {
+    const { client: c, sent } = recordingClient({ type: "XComSequenceSliceResult", root: [1, 2] });
+
+    expect(await c.getXComSequenceSlice("measure", 1, null)).toEqual([1, 2]);
+    expect(sent[0]).toMatchObject({
+      type: "GetXComSequenceSlice",
+      task_id: "measure",
+      start: 1,
+      stop: null,
+      step: null,
+    });
+  });
+
+  it.each([
+    ["count", (c: ReturnType<typeof recordingClient>["client"]) => c.getXComCount("measure")],
+    ["item", (c: ReturnType<typeof recordingClient>["client"]) => c.getXComSequenceItem("m", 0)],
+    [
+      "slice",
+      (c: ReturnType<typeof recordingClient>["client"]) => c.getXComSequenceSlice("m", 0, 1),
+    ],
+  ])("throws, and never reads it as absence, when the %s read fails", async (_what, read) => {
+    const { client: c } = recordingClient({ type: "ErrorResponse", error: "XCOM_NOT_FOUND" });
+
+    await expect(read(c)).rejects.toThrow(/XCOM_NOT_FOUND/);
+  });
+
+  it("rejects a reply of the wrong type", async () => {
+    const { client: c } = recordingClient({ type: "XComResult", key: "k", value: 1 });
+
+    await expect(c.getXComCount("measure")).rejects.toThrow(
+      /unexpected response type "XComResult"/,
+    );
+  });
+});
+
+describe("resolveArgBindings", () => {
+  const dag = { dag_id: "d", tasks: [] };
+
+  it("sends the Dag, and returns the bindings the sidecar resolved", async () => {
+    const bindings = [{ name: "row", kind: "literal", value: "a", apply_map: true }];
+    const { client: c, sent } = recordingClient({ type: "ArgBindingsResult", bindings });
+
+    expect(await c.resolveArgBindings(dag)).toEqual({ resolved: true, bindings });
+    expect(sent[0]).toEqual({ type: "ResolveArgBindings", dag });
+  });
+
+  it.each(["skip", "fail", "fail_without_retry"] as const)(
+    "returns the %s outcome as an answer, not a failure of the request",
+    async (outcome) => {
+      const { client: c } = recordingClient({
+        type: "ArgBindingsFailed",
+        outcome,
+        error: "no row",
+      });
+
+      expect(await c.resolveArgBindings(dag)).toEqual({
+        resolved: false,
+        outcome,
+        error: "no row",
+      });
+    },
+  );
+
+  it("fails on an outcome it does not know, naming it", async () => {
+    const { client: c } = recordingClient({
+      type: "ArgBindingsFailed",
+      outcome: "retry",
+      error: "x",
+    });
+
+    await expect(c.resolveArgBindings(dag)).rejects.toThrow(
+      /unexpected response "ArgBindingsFailed" with outcome "retry"/,
+    );
+  });
+
+  it("fails on any other reply", async () => {
+    const { client: c } = recordingClient({ type: "OKResponse" });
+
+    await expect(c.resolveArgBindings(dag)).rejects.toThrow(/unexpected response "OKResponse"/);
+  });
+
+  it("fails on an error from the supervisor", async () => {
+    const { client: c } = recordingClient({ type: "ErrorResponse", error: "API_SERVER_ERROR" });
+
+    await expect(c.resolveArgBindings(dag)).rejects.toThrow(/API_SERVER_ERROR/);
+  });
+});
+
+describe("setRenderedMapIndex", () => {
+  it("sends the label, and remembers it for the final message", async () => {
+    const { client: c, sent } = recordingClient();
+    expect(c.getRenderedMapIndex()).toBeUndefined();
+
+    await c.setRenderedMapIndex("uk");
+
+    expect(sent[0]).toEqual({ type: "SetRenderedMapIndex", rendered_map_index: "uk" });
+    expect(c.getRenderedMapIndex()).toBe("uk");
+  });
+
+  it("keeps the last label", async () => {
+    const { client: c } = recordingClient();
+
+    await c.setRenderedMapIndex("uk");
+    await c.setRenderedMapIndex("fr");
+
+    expect(c.getRenderedMapIndex()).toBe("fr");
+  });
+
+  it("rejects an empty label, which the supervisor could not tell from none", async () => {
+    const { client: c, sent } = recordingClient();
+
+    await expect(c.setRenderedMapIndex("")).rejects.toThrow(/rendered map index must not be empty/);
+    expect(sent).toEqual([]);
+    expect(c.getRenderedMapIndex()).toBeUndefined();
+  });
+
+  it("does not remember a label the supervisor failed to take", async () => {
+    const { client: c } = recordingClient({ type: "ErrorResponse", error: "API_SERVER_ERROR" });
+
+    await expect(c.setRenderedMapIndex("uk")).rejects.toThrow(/API_SERVER_ERROR/);
+    expect(c.getRenderedMapIndex()).toBeUndefined();
   });
 });

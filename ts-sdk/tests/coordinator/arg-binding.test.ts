@@ -19,13 +19,22 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { foldArgName, resolveArgs, type BoundArgs } from "../../src/coordinator/arg-binding.js";
+import {
+  foldArgName,
+  resolveArgs,
+  UnsupportedBindingError,
+  type BoundArgs,
+  type InputBindings,
+  type MapOutcome,
+} from "../../src/coordinator/arg-binding.js";
 import type { CoordinatorClient, XComEntry } from "../../src/coordinator/client.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { ArgBindings } from "../../src/generated/supervisor.js";
 import { Bundle } from "../../src/sdk/bundle.js";
-import type { GetXComOpts } from "../../src/sdk/client-types.js";
+import type { GetXComOpts, JsonValue } from "../../src/sdk/client-types.js";
 import { Dag } from "../../src/sdk/dag.js";
+import type { XComSequence } from "../../src/sdk/mapping.js";
+import { SkipError } from "../../src/sdk/skip.js";
 
 function literal(name: string, value: unknown, extra: Record<string, unknown> = {}) {
   return { name, kind: "literal" as const, value, ...extra };
@@ -59,11 +68,12 @@ interface BindResult extends BoundArgs {
 }
 
 async function bind(
-  bindings: ArgBindings,
+  bindings: InputBindings,
   opts: {
     upstream?: Record<string, XComEntry>;
     signal?: AbortSignal;
     argNames?: Record<string, string>;
+    applyMap?: (name: string, value: JsonValue) => Promise<MapOutcome>;
   } = {},
 ): Promise<BindResult> {
   const { logs, warning } = makeLogs();
@@ -74,8 +84,23 @@ async function bind(
     signal,
     logs,
     argNames: new Map(Object.entries(opts.argNames ?? {})),
+    ...(opts.applyMap === undefined ? {} : { applyMap: opts.applyMap }),
   });
   return { ...bound, warning, pulls };
+}
+
+/** What a runtime's `map()` callables answer: each name's own function of the value. */
+function mapWith(
+  callables: Record<string, (value: never) => unknown>,
+): (name: string, value: JsonValue) => Promise<MapOutcome> {
+  return vi.fn(async (name: string, value: JsonValue): Promise<MapOutcome> => {
+    try {
+      return { skipped: false, value: callables[name]!(value as never) as JsonValue };
+    } catch (err) {
+      if (err instanceof SkipError) return { skipped: true, value: null };
+      throw err;
+    }
+  });
 }
 
 describe("a native task's bound arguments", () => {
@@ -453,13 +478,17 @@ describe("resolveArgs", () => {
     expect((args as { count: number }).count).toBe(Number.MAX_SAFE_INTEGER);
   });
 
-  it("refuses a binding kind from a newer Airflow", async () => {
+  it("refuses a binding kind from a newer Airflow, without a retry", async () => {
     // Skipping it would leave the argument unbound, and an unbound argument
     // destructures to `undefined` and corrupts the task's output.
     const unknownKind = [{ name: "totals", kind: "dataset" }] as unknown as ArgBindings;
-    await expect(bind(unknownKind)).rejects.toThrowError(
-      /has binding kind "dataset", which this version of @apache-airflow\/ts-sdk cannot bind/,
+    const failure = bind(unknownKind);
+
+    await expect(failure).rejects.toThrowError(
+      'Task argument "totals": binding kind "dataset", which this version of ' +
+        "@apache-airflow/ts-sdk cannot bind",
     );
+    await expect(failure).rejects.toBeInstanceOf(UnsupportedBindingError);
   });
 
   it("binds arguments that carry default-valued fields", async () => {
@@ -478,61 +507,352 @@ describe("resolveArgs", () => {
   });
 
   it.each([
-    ['binding kind "sequence"', { name: "totals", kind: "sequence", task_id: "make_totals" }],
-    ['binding kind "param"', { name: "totals", kind: "param" }],
-    ['binding kind "kwargs"', { kind: "kwargs" }],
-    ["apply_map", literal("totals", 1, { apply_map: true })],
-    ["kwarg", literal("totals", 1, { kwarg: "totals" })],
-    ["kwarg", literal("totals", 1, { kwarg: "" })],
-    ["fallback", literal("totals", 1, { fallback: 2 })],
-    ["spread", literal("**", { totals: 1 }, { spread: true })],
-    ["future_field", xcom("totals", "make_totals", { future_field: 1 })],
-    ["future_field", literal("totals", 1, { future_field: 1 })],
-  ])("refuses %s as not implemented, before pulling anything", async (what, binding) => {
+    [
+      'binding kind "param"',
+      { name: "totals", kind: "param" },
+      'Task argument "totals": binding kind "param", which the supervisor\'s Python sidecar resolves',
+    ],
+    [
+      'binding kind "kwargs"',
+      { kind: "kwargs" },
+      'Task arguments: binding kind "kwargs", which the supervisor\'s Python sidecar resolves',
+    ],
+    [
+      "a field an xcom does not have",
+      xcom("totals", "make_totals", { future_field: 1 }),
+      'Task argument "totals": field "future_field", which this version',
+    ],
+    [
+      "a field a literal does not have",
+      literal("totals", 1, { future_field: 1 }),
+      'Task argument "totals": field "future_field", which this version',
+    ],
+    [
+      "a field a sequence does not have",
+      { name: "totals", kind: "sequence", task_id: "make_totals", future_field: 1 },
+      'Task argument "totals": field "future_field", which this version',
+    ],
+    [
+      "a map() with no callables to run",
+      literal("totals", 1, { apply_map: true }),
+      'Task argument "totals": it has map() callables, but this task has none to run',
+    ],
+  ])("refuses %s without a retry, before pulling anything", async (_what, binding, message) => {
     const { client, getXComEntry } = makeClient({ make_totals: { found: true, value: 1 } });
-    const { name } = binding as { name?: string };
-    await expect(
-      resolveArgs([binding] as ArgBindings, {
-        client,
-        signal: new AbortController().signal,
-        logs: makeLogs().logs,
-        argNames: NO_RENAMES,
-      }),
-    ).rejects.toThrowError(
-      `${name === undefined ? "Task arguments" : `Task argument "${name}"`}: ${what} needs mapped ` +
-        "task support, which this version of @apache-airflow/ts-sdk does not have",
-    );
+    const failure = resolveArgs([binding] as ArgBindings, {
+      client,
+      signal: new AbortController().signal,
+      logs: makeLogs().logs,
+      argNames: NO_RENAMES,
+    });
+
+    await expect(failure).rejects.toThrowError(message);
+    await expect(failure).rejects.toBeInstanceOf(UnsupportedBindingError);
     expect(getXComEntry).not.toHaveBeenCalled();
   });
 
-  it("refuses an argument mapped tasks need ahead of a name clash", async () => {
-    // A clash fails the task with a retry, which cannot help a mapped task.
-    await expect(
-      bind([
-        literal("region_code", "uk"),
-        literal("regionCode", "de"),
-        { name: "totals", kind: "param" },
-      ] as ArgBindings),
-    ).rejects.toThrowError(
-      'Task argument "totals": binding kind "param" needs mapped task support',
+  it("ignores a field a newer Airflow sends at its default", async () => {
+    const { args } = await bind([literal("totals", 1, { future_field: null, other_field: false })]);
+    expect((args as { totals: number }).totals).toBe(1);
+  });
+
+  it("refuses what no retry can fix ahead of a name clash", async () => {
+    // A clash fails the task with a retry, which cannot help an argument nothing binds.
+    const failure = bind([
+      literal("region_code", "uk"),
+      literal("regionCode", "de"),
+      { name: "totals", kind: "param" },
+    ] as ArgBindings);
+
+    await expect(failure).rejects.toBeInstanceOf(UnsupportedBindingError);
+  });
+
+  it("refuses what no retry can fix ahead of an inexact integer", async () => {
+    const failure = bind([
+      literal("count", Number.MAX_SAFE_INTEGER + 2, { value_schema: { format: "int64" } }),
+      { name: "totals", kind: "param" },
+    ] as ArgBindings);
+
+    await expect(failure).rejects.toBeInstanceOf(UnsupportedBindingError);
+  });
+
+  it("names the first unknown field alphabetically", async () => {
+    await expect(bind([literal("totals", 1, { zeta: 1, alpha: 1 })])).rejects.toThrowError(
+      'Task argument "totals": field "alpha"',
     );
   });
 
-  it("refuses an argument mapped tasks need ahead of an inexact integer", async () => {
-    await expect(
-      bind([
-        literal("count", Number.MAX_SAFE_INTEGER + 2, { value_schema: { format: "int64" } }),
-        { name: "totals", kind: "param" },
-      ] as ArgBindings),
-    ).rejects.toThrowError(
-      'Task argument "totals": binding kind "param" needs mapped task support',
-    );
+  describe("a sequence binding", () => {
+    const sequence = { name: "totals", kind: "sequence" as const, task_id: "make_totals" };
+
+    function makeSequenceClient(rows: number[]) {
+      const getXComCount = vi.fn(async () => rows.length);
+      const getXComSequenceItem = vi.fn(async (_taskId: string, offset: number) => rows[offset]!);
+      const getXComSequenceSlice = vi.fn(
+        async (_taskId: string, start: number | null, stop: number | null) =>
+          rows.slice(start ?? undefined, stop ?? undefined),
+      );
+      const client = {
+        getXComCount,
+        getXComSequenceItem,
+        getXComSequenceSlice,
+        getXComEntry: vi.fn(),
+      } as unknown as CoordinatorClient;
+      return { client, getXComCount, getXComSequenceItem, getXComSequenceSlice };
+    }
+
+    async function bindSequence(rows: number[]) {
+      const fake = makeSequenceClient(rows);
+      const bound = await resolveArgs([sequence], {
+        client: fake.client,
+        signal: new AbortController().signal,
+        logs: makeLogs().logs,
+        argNames: NO_RENAMES,
+      });
+      return { ...fake, totals: (bound.args as { totals: XComSequence<number> }).totals };
+    }
+
+    it("reads nothing until the handler asks", async () => {
+      const { totals, getXComCount, getXComSequenceItem, getXComSequenceSlice } =
+        await bindSequence([4, 5, 6]);
+
+      expect(getXComCount).not.toHaveBeenCalled();
+      expect(getXComSequenceItem).not.toHaveBeenCalled();
+      expect(getXComSequenceSlice).not.toHaveBeenCalled();
+
+      expect(await totals.length()).toBe(3);
+      expect(await totals.length()).toBe(3);
+      expect(getXComCount).toHaveBeenCalledTimes(1);
+      expect(getXComCount).toHaveBeenCalledWith("make_totals");
+    });
+
+    it("reads one element, counting a negative index from the end", async () => {
+      const { totals, getXComSequenceItem } = await bindSequence([4, 5, 6]);
+
+      expect(await totals.at(1)).toBe(5);
+      expect(await totals.at(-1)).toBe(6);
+      expect(getXComSequenceItem.mock.calls).toEqual([
+        ["make_totals", 1],
+        ["make_totals", 2],
+      ]);
+    });
+
+    it("fails an index outside the sequence, and one that is no integer", async () => {
+      const { totals } = await bindSequence([4, 5, 6]);
+
+      await expect(totals.at(3)).rejects.toThrowError(RangeError);
+      await expect(totals.at(-4)).rejects.toThrowError(RangeError);
+      await expect(totals.at(1.5)).rejects.toThrowError(TypeError);
+    });
+
+    it("reads a slice in one request", async () => {
+      const { totals, getXComSequenceSlice } = await bindSequence([4, 5, 6]);
+
+      expect(await totals.slice(1)).toEqual([5, 6]);
+      expect(await totals.slice(0, 2)).toEqual([4, 5]);
+      expect(getXComSequenceSlice.mock.calls).toEqual([
+        ["make_totals", 1, null],
+        ["make_totals", 0, 2],
+      ]);
+    });
+
+    it("reads each element when iterated", async () => {
+      const { totals } = await bindSequence([4, 5, 6]);
+
+      const seen: number[] = [];
+      for await (const total of totals) seen.push(total);
+
+      expect(seen).toEqual([4, 5, 6]);
+    });
+
+    it("needs no pull of its own, and mixes with a literal", async () => {
+      const { getXComEntry, pulls } = makeClient();
+      const bound = await resolveArgs([sequence, literal("region_code", "uk")] as ArgBindings, {
+        client: { ...makeSequenceClient([]).client, getXComEntry } as CoordinatorClient,
+        signal: new AbortController().signal,
+        logs: makeLogs().logs,
+        argNames: NO_RENAMES,
+      });
+
+      expect(Object.keys(bound.args)).toEqual(["totals", "region_code"]);
+      expect(pulls).toEqual([]);
+    });
   });
 
-  it("names the first unbound key alphabetically", async () => {
-    await expect(
-      bind([literal("totals", 1, { spread: true, kwarg: "totals", apply_map: true })]),
-    ).rejects.toThrowError('Task argument "totals": apply_map needs mapped task support');
+  describe("a map() the runtime applies", () => {
+    it("runs the argument's callables on its element, once", async () => {
+      const applyMap = mapWith({ path: (value: string) => value.trim() });
+
+      const { args } = await bind([literal("path", "  a.csv ", { apply_map: true })], { applyMap });
+
+      expect((args as { path: string }).path).toBe("a.csv");
+      expect(applyMap).toHaveBeenCalledTimes(1);
+      expect(applyMap).toHaveBeenCalledWith("path", "  a.csv ");
+    });
+
+    it("gives each argument its own callables", async () => {
+      const applyMap = mapWith({
+        path: (value: string) => value.toUpperCase(),
+        bucket: (value: string) => `s3://${value}`,
+      });
+
+      const { args } = await bind(
+        [
+          literal("path", "a", { apply_map: true }),
+          literal("bucket", "raw", { apply_map: true }),
+          literal("region", "eu"),
+        ],
+        { applyMap },
+      );
+
+      expect({ ...(args as object) }).toEqual({ path: "A", bucket: "s3://raw", region: "eu" });
+    });
+
+    it("skips the instance when a callable does", async () => {
+      const applyMap = mapWith({
+        path: () => {
+          throw new SkipError("empty row");
+        },
+      });
+
+      await expect(
+        bind([literal("path", "", { apply_map: true })], { applyMap }),
+      ).rejects.toBeInstanceOf(SkipError);
+    });
+
+    it("fails the instance, with the task's retries, when a callable throws", async () => {
+      const applyMap = mapWith({
+        path: () => {
+          throw new Error("bad row");
+        },
+      });
+
+      const failure = bind([literal("path", "x", { apply_map: true })], { applyMap });
+
+      await expect(failure).rejects.toThrowError("bad row");
+      await expect(failure).rejects.not.toBeInstanceOf(UnsupportedBindingError);
+    });
+  });
+
+  describe("an expandKwargs() element", () => {
+    const element = { path: "a.csv", bucket: "raw" };
+    const taking = (name: string, extra: Record<string, unknown> = {}) =>
+      literal(name, element, { apply_map: true, kwarg: name, ...extra });
+
+    it("is built once by the callables, then each argument takes its key", async () => {
+      const applyMap = mapWith({ path: (value: typeof element) => ({ ...value, path: "A.CSV" }) });
+
+      const { args } = await bind([taking("path"), taking("bucket")], { applyMap });
+
+      expect({ ...(args as object) }).toEqual({ path: "A.CSV", bucket: "raw" });
+      expect(applyMap).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives a key it lacks its fallback, even when the fallback is null", async () => {
+      const { args } = await bind(
+        [
+          literal("path", { path: "a" }, { kwarg: "path" }),
+          literal("limit", { path: "a" }, { kwarg: "limit", fallback: null }),
+          literal("min", { path: "a" }, { kwarg: "min", fallback: 5 }),
+        ],
+        {},
+      );
+
+      expect({ ...(args as object) }).toEqual({ path: "a", limit: null, min: 5 });
+    });
+
+    it("fails a key it lacks when nothing gives a fallback", async () => {
+      await expect(
+        bind([
+          literal("path", { path: "a" }, { kwarg: "path" }),
+          literal("limit", { path: "a" }, { kwarg: "limit" }),
+        ]),
+      ).rejects.toThrowError(
+        'Task argument "limit" has no value: this instance\'s expandKwargs() element has no key "limit"',
+      );
+    });
+
+    it("takes the key of a value the sidecar picked, with no callables to run", async () => {
+      const { args } = await bind([
+        literal("path", element, { kwarg: "path" }),
+        literal("bucket", element, { kwarg: "bucket" }),
+      ]);
+
+      expect({ ...(args as object) }).toEqual({ path: "a.csv", bucket: "raw" });
+    });
+
+    it("fails the instance on a key no argument takes", async () => {
+      await expect(
+        bind([
+          literal("path", { path: "a", extra: 1 }, { kwarg: "path" }),
+          literal("bucket", { path: "a", extra: 1 }, { kwarg: "bucket", fallback: "raw" }),
+        ]),
+      ).rejects.toThrowError(/has the key "extra", which is not an argument of this task/);
+    });
+
+    it("checks a key after the callables built the element", async () => {
+      const applyMap = mapWith({ path: () => ({ path: "a", surprise: true }) });
+
+      await expect(
+        bind([literal("path", "row", { apply_map: true, kwarg: "path" })], { applyMap }),
+      ).rejects.toThrowError(/has the key "surprise"/);
+    });
+
+    it("fails an element that is not an object, when no fallback covers its keys", async () => {
+      await expect(
+        bind([literal("path", "not an object", { kwarg: "path" })]),
+      ).rejects.toThrowError(/has no value/);
+    });
+  });
+
+  describe("a spread element", () => {
+    const spread = (value: unknown, extra: Record<string, unknown> = {}) =>
+      literal("**", value, { spread: true, ...extra });
+
+    it("fills the handler's arguments beside the partial ones", async () => {
+      const { args, names } = await bind([
+        literal("bucket", "raw"),
+        spread({ path: "a.csv", min: 3 }),
+      ]);
+
+      expect(names).toEqual(["bucket", "path", "min"]);
+      expect({ ...(args as object) }).toEqual({ bucket: "raw", path: "a.csv", min: 3 });
+    });
+
+    it("runs the callables of its expandKwargs() once", async () => {
+      const applyMap = mapWith({ "**": (value: string) => ({ path: value }) });
+
+      const { args } = await bind([spread("a.csv", { apply_map: true })], { applyMap });
+
+      expect((args as { path: string }).path).toBe("a.csv");
+      expect(applyMap).toHaveBeenCalledWith("**", "a.csv");
+    });
+
+    it("fails the instance on a key partial() also sets, whatever order they come in", async () => {
+      await expect(bind([literal("bucket", "raw"), spread({ bucket: "eu" })])).rejects.toThrowError(
+        'sets "bucket", which partial() already sets',
+      );
+      await expect(bind([spread({ bucket: "eu" }), literal("bucket", "raw")])).rejects.toThrowError(
+        'sets "bucket", which partial() already sets',
+      );
+    });
+
+    it("fails the instance on an element that is not an object", async () => {
+      await expect(bind([spread([1, 2])])).rejects.toThrowError(/is an array, not an object/);
+      await expect(bind([spread(null)])).rejects.toThrowError(/is null, not an object/);
+    });
+
+    it("lets a key fold to an argument's name only once", async () => {
+      await expect(
+        bind([literal("region_code", "uk"), spread({ regionCode: "de" })]),
+      ).rejects.toThrowError(/both fold to "regioncode"/);
+    });
+
+    it("passes on a key the handler may not take", async () => {
+      const { names } = await bind([spread({ unknown: 1 })]);
+
+      expect(names).toEqual(["unknown"]);
+    });
   });
 
   describe("with explicit renames", () => {

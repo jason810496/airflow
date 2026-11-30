@@ -24,6 +24,7 @@ export { TaskHandler } from "./sdk/task-handler.js";
 export { withArgNames } from "./sdk/arg-names.js";
 export { getClient, getContext } from "./sdk/task.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
+export { SkipError } from "./sdk/skip.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
 export { SUPERVISOR_API_VERSION } from "./coordinator/index.js";
 export type { ArgNameMap } from "./sdk/arg-names.js";
@@ -31,6 +32,7 @@ export type { Registerable } from "./sdk/bundle.js";
 export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/trigger-dag-run.js";
 export type {
   Branch,
+  BranchTarget,
   Condition,
   ConditionElse,
   DeciderArgs,
@@ -41,10 +43,24 @@ export type {
   TaskGroupRef,
   TaskInput,
   TaskInputs,
+  ExpandInputs,
+  ExpandSource,
+  KwargsSource,
+  MappableTaskFactory,
+  PartialTask,
   TaskOptions,
   TaskRef,
   TaskSpec,
 } from "./sdk/dag.js";
+export type {
+  ConcatSource,
+  MapCallable,
+  MappedTaskRef,
+  MapSource,
+  XComSequence,
+  ZipOptions,
+  ZipSource,
+} from "./sdk/mapping.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
   ConnectionResult,

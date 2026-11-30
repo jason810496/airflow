@@ -36,6 +36,13 @@ import type {
   DeleteVariable,
   GetXCom,
   SetXCom,
+  GetXComCount,
+  GetXComSequenceItem,
+  GetXComSequenceSlice,
+  ResolveArgBindings,
+  ArgBindingsFailed,
+  ArgBindingsResult,
+  SetRenderedMapIndex,
   GetConnection,
   SkipDownstreamTasks,
   TriggerDagRun,
@@ -97,6 +104,20 @@ function fromWireConnection(body: WireConnectionResult): ConnectionResult {
   };
 }
 
+/**
+ * What the supervisor answers `ResolveArgBindings` with: the bindings, or why it could not resolve
+ * them and how the task ends (ADR-0016, *A Dag definition*).
+ */
+export type ResolvedArgBindings =
+  | { readonly resolved: true; readonly bindings: ArgBindingsResult["bindings"] }
+  | {
+      readonly resolved: false;
+      readonly outcome: ArgBindingsFailed["outcome"];
+      readonly error: string;
+    };
+
+const ARG_BINDINGS_OUTCOMES: ReadonlySet<unknown> = new Set(["skip", "fail", "fail_without_retry"]);
+
 /** The outcome of an XCom pull, keeping an absent row distinct from a stored null. */
 export interface XComEntry {
   readonly found: boolean;
@@ -119,6 +140,24 @@ export interface CoordinatorClient extends TaskClient {
    * output fails the task, while one that pushed null binds null.
    */
   getXComEntry(opts: GetXComOpts): Promise<XComEntry>;
+
+  /** How many rows a mapped task's output has: the length of the sequence a reduce reads. */
+  getXComCount(taskId: string): Promise<number>;
+  /** Row `offset` of a mapped task's output, in map-index order. */
+  getXComSequenceItem(taskId: string, offset: number): Promise<JsonValue>;
+  /** Rows `start` up to `stop` of a mapped task's output, in map-index order. */
+  getXComSequenceSlice(
+    taskId: string,
+    start: number | null,
+    stop: number | null,
+  ): Promise<JsonValue[]>;
+  /**
+   * Have the supervisor's Python sidecar resolve a Dag definition's arguments at this map index,
+   * from `dag`, the Dag serialized as the runtime writes it for the Dag processor.
+   */
+  resolveArgBindings(dag: { [k: string]: JsonValue }): Promise<ResolvedArgBindings>;
+  /** The label `setRenderedMapIndex` last set, which the task's final message must carry. */
+  getRenderedMapIndex(): string | undefined;
 
   /** Mark direct downstream tasks of the running task as skipped; none is a no-op. */
   skipDownstreamTasks(taskIds: readonly string[]): Promise<void>;
@@ -322,6 +361,7 @@ export function createCoordinatorClient(
     },
   };
 
+  let renderedMapIndex: string | undefined;
   const client: CoordinatorClient = {
     // ---- Variables ----
 
@@ -413,6 +453,98 @@ export function createCoordinatorClient(
       };
       await rpc("SetXCom", null, msg, () => undefined, "throw");
     },
+
+    async getXComCount(taskId: string): Promise<number> {
+      const msg: GetXComCount = { type: "GetXComCount", ...resolveXComTarget({ taskId }, ctx) };
+      const len = await rpc(
+        "GetXComCount",
+        "XComCountResponse",
+        msg,
+        (body) => body!.len as number,
+        "throw",
+      );
+      return len ?? 0;
+    },
+
+    async getXComSequenceItem(taskId: string, offset: number): Promise<JsonValue> {
+      const msg: GetXComSequenceItem = {
+        type: "GetXComSequenceItem",
+        ...resolveXComTarget({ taskId }, ctx),
+        offset,
+      };
+      const value = await rpc(
+        "GetXComSequenceItem",
+        "XComSequenceIndexResult",
+        msg,
+        (body) => (body!.root ?? null) as JsonValue,
+        "throw",
+      );
+      return value ?? null;
+    },
+
+    async getXComSequenceSlice(
+      taskId: string,
+      start: number | null,
+      stop: number | null,
+    ): Promise<JsonValue[]> {
+      const msg: GetXComSequenceSlice = {
+        type: "GetXComSequenceSlice",
+        ...resolveXComTarget({ taskId }, ctx),
+        start,
+        stop,
+        step: null,
+      };
+      const rows = await rpc(
+        "GetXComSequenceSlice",
+        "XComSequenceSliceResult",
+        msg,
+        (body) => (body!.root ?? []) as JsonValue[],
+        "throw",
+      );
+      return rows ?? [];
+    },
+
+    async resolveArgBindings(dag: { [k: string]: JsonValue }): Promise<ResolvedArgBindings> {
+      const msg: ResolveArgBindings = { type: "ResolveArgBindings", dag };
+      // Either body is an answer, so the type is told apart here and not by `rpc`.
+      const answer = await rpc(
+        "ResolveArgBindings",
+        null,
+        msg,
+        (body): ResolvedArgBindings => {
+          if (body?.type === "ArgBindingsResult") {
+            return {
+              resolved: true,
+              bindings: (body["bindings"] ?? []) as ArgBindingsResult["bindings"],
+            };
+          }
+          if (body?.type === "ArgBindingsFailed" && ARG_BINDINGS_OUTCOMES.has(body["outcome"])) {
+            return {
+              resolved: false,
+              outcome: body["outcome"] as ArgBindingsFailed["outcome"],
+              error: String(body["error"]),
+            };
+          }
+          throw new Error(
+            `ResolveArgBindings: unexpected response ${JSON.stringify(body?.type)}` +
+              (body?.type === "ArgBindingsFailed"
+                ? ` with outcome ${JSON.stringify(body["outcome"])}`
+                : ""),
+          );
+        },
+        "throw",
+      );
+      return answer!;
+    },
+
+    async setRenderedMapIndex(label: string): Promise<void> {
+      assertKey(label, "rendered map index");
+      const msg: SetRenderedMapIndex = { type: "SetRenderedMapIndex", rendered_map_index: label };
+      await rpc("SetRenderedMapIndex", null, msg, () => undefined, "throw");
+      renderedMapIndex = label;
+    },
+
+    getRenderedMapIndex: () => renderedMapIndex,
 
     // ---- Control flow ----
 

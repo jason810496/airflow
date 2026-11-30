@@ -326,6 +326,78 @@ Pass ``{ prefixGroupId: false }`` to keep the ids declared in a group as written
 does in Python; they then have to be unique across the Dag. A group id is made of letters, digits, dashes and
 underscores, and is at most 200 characters.
 
+Mapping tasks
+~~~~~~~~~~~~~
+
+``expand`` runs a task once for each element it is given, as ``expand()`` does in Python. It is a method of the
+task factory, and it is the task's one call:
+
+.. code-block:: typescript
+
+    const listFiles = dag.task("list_files", async (): Promise<string[]> => [" a.csv", "bb.csv "]);
+    const measure = dag.task(
+      "measure",
+      async ({ path, bucket }: { path: string; bucket: string }) => path.length + bucket.length,
+    );
+
+    const sizes = measure.partial({ bucket: "raw" }).expand({ path: listFiles() });
+
+``partial`` sets the arguments every instance shares. Each key of ``expand`` is one of the handler's own
+arguments, so the handler is the same one an unmapped task would use. The compiler checks that every required
+argument comes from ``partial`` or ``expand``, and that none comes from both.
+
+``expand`` takes a list, an upstream task's reference, or a record, which gives one ``[key, value]`` pair per
+instance. Several keys make a cross product, with the last key varying fastest. ``expandKwargs`` takes a list of
+objects, or a reference whose value is one, and gives each instance one object. The object fills the handler's
+arguments, so a key it leaves out takes the handler's own default.
+
+.. code-block:: typescript
+
+    const sized = dag.task("sized", async ({ path, min = 5 }: { path: string; min?: number }) => path.length >= min);
+
+    sized.expandKwargs([{ path: "a.csv" }, { path: "bb.csv", min: 10 }]);
+
+``map``, ``zip`` and ``concat`` are methods of a reference whose value has elements: a task that returns an
+array or a record, or a mapped task. They build the source ``expand`` takes:
+
+.. code-block:: typescript
+
+    const trim = (path: string) => path.trim();
+
+    measure.expand({ path: listFiles().map(trim) });
+    measure.expand({ path: listFiles().zip(listSizes(), { padding: null }) });
+    measure.expand({ path: listFiles().concat(listOtherFiles()) });
+
+A ``map`` callable is a synchronous function of one element. It runs in the task's own process, and it skips
+its instance by throwing ``SkipError``. A ``zip`` is as long as its shortest source, or its longest when it has
+``padding``, a JSON value that stands in for the missing items. ``map`` is always the last call, and a ``zip``
+cannot go inside another ``zip``. A ``map``, ``zip`` or ``concat`` result is only for ``expand`` and
+``expandKwargs``; it cannot be a plain input.
+
+The reference ``expand`` returns is a *mapped task*. It can be expanded over again, which gives one instance
+for each of its instances that returned a value. Given to an argument typed ``XComSequence<T>``, it is a reduce
+that reads every instance's result in map-index order:
+
+.. code-block:: typescript
+
+    const summarize = dag.task("summarize", async ({ sizes }: { sizes: XComSequence<number> }) => ({
+      count: await sizes.length(),
+      last: await sizes.at(-1),
+    }));
+
+    summarize({ sizes });
+
+An ``XComSequence`` reads on demand: ``length()``, ``at(i)``, ``slice(start, stop)`` and ``for await``. It is
+valid only inside the handler call that received it.
+
+A handler reads ``getContext().expandedTiCount`` for how many instances its expansion has, or ``null`` when it
+is not mapped. ``getClient().setRenderedMapIndex(label)`` labels the current instance in the UI, as
+``map_index_template`` does in Python.
+
+A task that expands over another task's output cannot use ``triggerRule: "always"``, as in Python, because the
+task would run with nothing to expand over. A task group, ``triggerDagRun`` and ``dag.if`` or ``dag.switch`` take
+no ``expand``.
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -537,6 +609,30 @@ are checked against the handler's argument type, so ``{ labl: "run_label" }`` is
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the
   call did not pass, use ``getClient().getXCom``.
 
+Mapped stub tasks
+~~~~~~~~~~~~~~~~~
+
+A mapped stub task of a Python Dag calls its handler once for each instance, with that instance's arguments. The
+Python Dag does all the mapping, so the handler is written as for an unmapped task:
+
+.. code-block:: python
+
+    @task.stub(queue="typescript")
+    def load(path: str, bucket: str = "raw"): ...
+
+
+    load.partial(bucket="eu").expand(path=listing().map(strip))
+
+.. code-block:: typescript
+
+    bundle.register(
+      new TaskHandler("etl", "load", async ({ path, bucket }: { path: string; bucket: string }) => `${bucket}/${path}`),
+    );
+
+Airflow's Python side runs the ``map()`` callables, so they are Python functions, and the handler receives their
+results. An argument that is a mapped task's whole output arrives as an ``XComSequence``. A ``map()`` callable
+that raises ``AirflowSkipException`` skips its instance before the handler starts.
+
 Writing tasks
 -------------
 
@@ -552,7 +648,8 @@ Two functions give it what it needs while it runs:
      - Returns
    * - ``getContext()``
      - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
-       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``conf`` (the Dag run's
+       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``expandedTiCount`` (``null`` for an
+       unmapped task), ``conf`` (the Dag run's
        conf, ``{}`` when the run has none), and ``signal``, an ``AbortSignal`` that fires when Airflow stops the task.
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
        ``getContext<T>()`` types ``conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
@@ -889,8 +986,8 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, dynamic task
-  mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
+* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, mapped task
+  groups and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
   its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.

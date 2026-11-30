@@ -37,12 +37,20 @@
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
 //
 import {
+  abortable,
   checkArgBindings,
-  MappedTaskNotImplementedError,
   resolveArgs,
+  UnsupportedBindingError,
   type BoundArgs,
+  type InputBindings,
+  type MapOutcome,
 } from "./arg-binding.js";
-import { createCoordinatorClient, XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
+import {
+  createCoordinatorClient,
+  XCOM_RETURN_KEY,
+  type CoordinatorClient,
+  type ResolvedArgBindings,
+} from "./client.js";
 import { CommChannel } from "./comm-channel.js";
 import { LogChannel } from "./log-channel.js";
 import {
@@ -60,8 +68,15 @@ import {
   type StartupDetails,
 } from "./protocol.js";
 import { getArgNames } from "../sdk/arg-names.js";
-import { bundleDags, bundleDagTaskIds, getBundleTask, type Bundle } from "../sdk/bundle.js";
-import { finalizeDag } from "../sdk/dag.js";
+import {
+  bundleDags,
+  bundleDagTaskIds,
+  getBundleTask,
+  type Bundle,
+  type BundleTask,
+} from "../sdk/bundle.js";
+import { finalizeDag, getDagTaskMapCallables, type Dag } from "../sdk/dag.js";
+import { SkipError } from "../sdk/skip.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
@@ -371,8 +386,21 @@ async function handleTask(
 
   const ctx = buildContext(details, signal);
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
+  const outcome = await runTask(task, details, ctx, client, logs);
+  // The supervisor reports the label the final message carries, so a label set earlier would be cleared.
+  const label = client.getRenderedMapIndex();
+  return label === undefined ? outcome : { ...outcome, rendered_map_index: label };
+}
+
+async function runTask(
+  task: BundleTask,
+  details: StartupDetails,
+  ctx: TaskContext,
+  client: CoordinatorClient,
+  logs: LogChannel,
+): Promise<OperatorOutcome> {
   if (task.kind === "handler") {
-    return runHandler(details, task.fn, ctx, client, logs);
+    return runHandler(details, task.fn, ctx, client, logs, task.dag);
   }
 
   // How an operator ends the task as a failure: log the reason, then report the task
@@ -396,6 +424,50 @@ async function handleTask(
   }
 }
 
+/**
+ * The bindings to bind (ADR-0016, runtime step 2). A mapped instance of a Dag definition has its
+ * arguments resolved by the supervisor's Python sidecar, from the Dag this runtime sends. Any other
+ * task binds what it was given: an instance of a Python Dag with stub TaskHandler arrives resolved.
+ */
+async function getArgBindings(
+  details: StartupDetails,
+  dag: Dag | undefined,
+  client: CoordinatorClient,
+  signal: AbortSignal,
+): Promise<ResolvedArgBindings | { readonly resolved: true; readonly bindings: InputBindings }> {
+  const bindings = details.ti_context?.arg_bindings;
+  if (dag === undefined || (details.ti.map_index ?? -1) < 0 || !bindings?.length) {
+    return { resolved: true, bindings };
+  }
+  // Resolution reads only the tasks and task groups, not where the file is.
+  finalizeDag(dag);
+  const serialized = serializeDag(dag, "", ".") as { [k: string]: JsonValue };
+  // Resolving can take a while, and a task that is terminated meanwhile has nothing else to stop it.
+  return abortable(() => client.resolveArgBindings(serialized), signal);
+}
+
+/** How a Dag definition's `map()` callables run (ADR-0016, decision 6): its own, found by the argument's name. */
+function buildApplyMap(dag: Dag | undefined, taskId: string) {
+  if (dag === undefined) return undefined;
+  return async (name: string, value: JsonValue): Promise<MapOutcome> => {
+    const callables = getDagTaskMapCallables(dag, taskId, name);
+    if (callables === undefined) {
+      throw new UnsupportedBindingError(
+        name === "**" ? undefined : name,
+        "it has map() callables, but the Dag declares none for it",
+      );
+    }
+    try {
+      let mapped: unknown = value;
+      for (const fn of callables) mapped = (fn as (element: unknown) => unknown)(mapped);
+      return { skipped: false, value: mapped as JsonValue };
+    } catch (err) {
+      if (err instanceof SkipError) return { skipped: true, value: null };
+      throw err;
+    }
+  };
+}
+
 /** Run the author's handler: bind its arguments, call it, push what it returns. */
 async function runHandler(
   details: StartupDetails,
@@ -403,16 +475,22 @@ async function runHandler(
   ctx: TaskContext,
   client: CoordinatorClient,
   logs: LogChannel,
+  dag: Dag | undefined,
 ): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
+  const applyMap = buildApplyMap(dag, details.ti.task_id);
   let bound: BoundArgs;
   try {
-    bound = await resolveArgs(details.ti_context?.arg_bindings, {
+    const answer = await getArgBindings(details, dag, client, ctx.signal);
+    if (!answer.resolved) return endForFailedArgs(details, ctx, logs, answer);
+    bound = await resolveArgs(answer.bindings, {
       client,
       signal: ctx.signal,
       logs,
       argNames: getArgNames(handler),
+      ...(applyMap === undefined ? {} : { applyMap }),
     });
   } catch (err) {
+    if (err instanceof SkipError) return skipResponse(logs, ctx, err.message);
     // Before the handler ran, so nothing it might have written is at stake.
     const message = errorMessage(err);
     logs.error("Cannot bind this task's call arguments", {
@@ -444,6 +522,7 @@ async function runHandler(
     };
     return response;
   } catch (err) {
+    if (err instanceof SkipError) return skipResponse(logs, ctx, err.message);
     const message = errorMessage(err);
     logs.error("Task failed", {
       task_id: ctx.taskId,
@@ -456,6 +535,33 @@ async function runHandler(
     });
     return buildFailureResponse(details, err);
   }
+}
+
+function skipResponse(logs: LogChannel, ctx: TaskContext, reason: string): RuntimeTaskState {
+  logs.info("Task skipped", { task_id: ctx.taskId, reason });
+  return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
+}
+
+/** End the task as the sidecar's `outcome` says, for the arguments it could not resolve. */
+function endForFailedArgs(
+  details: StartupDetails,
+  ctx: TaskContext,
+  logs: LogChannel,
+  failed: Extract<ResolvedArgBindings, { resolved: false }>,
+): RuntimeRetryTask | RuntimeTaskState {
+  if (failed.outcome === "skip") return skipResponse(logs, ctx, failed.error);
+  logs.error("Cannot resolve this task's call arguments", {
+    task_id: ctx.taskId,
+    outcome: failed.outcome,
+    error: failed.error,
+  });
+  // A retry resolves the same Dag, so only a plain failure follows the task's retries.
+  return buildFailureResponse(
+    details,
+    failed.outcome === "fail_without_retry"
+      ? new UnsupportedBindingError(undefined, failed.error)
+      : new Error(failed.error),
+  );
 }
 
 async function sendSupervisorResponse(
@@ -482,7 +588,7 @@ function buildFailureResponse(
 ): RuntimeRetryTask | RuntimeTaskState {
   const endDate = new Date().toISOString();
   // A retry would meet the same binding.
-  if (details.ti_context.should_retry && !(error instanceof MappedTaskNotImplementedError)) {
+  if (details.ti_context.should_retry && !(error instanceof UnsupportedBindingError)) {
     return {
       type: "RetryTask",
       end_date: endDate,
@@ -517,6 +623,7 @@ function buildContext(details: StartupDetails, signal: AbortSignal): TaskContext
     runId: details.ti.run_id,
     tryNumber: details.ti.try_number,
     mapIndex: details.ti.map_index ?? -1,
+    expandedTiCount: details.ti_context.expanded_ti_count ?? null,
     conf: (details.ti_context.dag_run?.conf ?? {}) as TaskContext["conf"],
     signal,
   };

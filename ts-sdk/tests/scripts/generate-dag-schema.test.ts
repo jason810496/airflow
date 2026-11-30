@@ -118,9 +118,15 @@ describe("task field selection", () => {
     ["an object ref", "executor_config"],
     ["an anyOf", "render_template_as_native_obj"],
     ["an excluded Python-only concern", "is_setup"],
+    ["a Jinja template only Python renders", "map_index_template"],
   ])("skips %s", (_label, schemaKey) => {
     const keys = selectTaskFields(readSchema()).map((field) => field.key);
     expect(keys).not.toContain(schemaKey);
+  });
+
+  it("names setRenderedMapIndex as what replaces the map index template", () => {
+    expect(EXCLUDED_TASK_FIELDS).toHaveProperty("map_index_template");
+    expect(EXCLUDED_TASK_FIELDS.map_index_template).toMatch(/setRenderedMapIndex/);
   });
 
   it("fails when an exclusion no longer matches an eligible schema key", () => {

@@ -17,8 +17,17 @@
  * under the License.
  */
 
-import { describe, expect, it } from "vitest";
-import { asMsgFromSupervisor } from "../../src/coordinator/protocol.js";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  asMsgFromSupervisor,
+  type ArgBindingsFailed,
+  type ArgBindingsResult,
+  type GetXComCount,
+  type GetXComSequenceItem,
+  type GetXComSequenceSlice,
+  type ResolveArgBindings,
+  type SetRenderedMapIndex,
+} from "../../src/coordinator/protocol.js";
 import { parseArgs, startCoordinator } from "../../src/coordinator/runtime.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 
@@ -62,6 +71,31 @@ describe("protocol decode", () => {
     expect(() => asMsgFromSupervisor({ type: "WeirdMsg" })).toThrow(
       /Unsupported supervisor message type/,
     );
+  });
+});
+
+describe("the messages task mapping sends and receives", () => {
+  it("names the three ways the sidecar can fail to resolve a task's arguments", () => {
+    expectTypeOf<ArgBindingsFailed["outcome"]>().toEqualTypeOf<
+      "skip" | "fail" | "fail_without_retry"
+    >();
+    expectTypeOf<ArgBindingsResult["bindings"][number]["kind"]>().toEqualTypeOf<
+      "literal" | "sequence"
+    >();
+  });
+
+  it("types the requests a runtime sends for a mapped task", () => {
+    expectTypeOf<ResolveArgBindings>().toHaveProperty("dag").toBeObject();
+    expectTypeOf<SetRenderedMapIndex["rendered_map_index"]>().toEqualTypeOf<string>();
+    expectTypeOf<GetXComCount["task_id"]>().toEqualTypeOf<string>();
+    expectTypeOf<GetXComSequenceItem["offset"]>().toEqualTypeOf<number>();
+    expectTypeOf<GetXComSequenceSlice["step"]>().toEqualTypeOf<number | null>();
+  });
+
+  it("does not take them as a first frame", () => {
+    for (const type of ["ArgBindingsResult", "ArgBindingsFailed", "ResolveArgBindings"]) {
+      expect(() => asMsgFromSupervisor({ type })).toThrow(/Unsupported supervisor message type/);
+    }
   });
 });
 

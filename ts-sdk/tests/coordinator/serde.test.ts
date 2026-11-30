@@ -33,6 +33,7 @@ import {
   type TaskRef,
   type TaskSpec,
 } from "../../src/sdk/dag.js";
+import type { XComSequence } from "../../src/sdk/mapping.js";
 
 type Json = Record<string, unknown>;
 type WiredArgs = Record<string, TaskRef>;
@@ -286,6 +287,163 @@ describe("serializeDag", () => {
 
     it("leaves the key out for a task called with no arguments", () => {
       expect(taskVar(serializeWith({}))).not.toHaveProperty("_arg_bindings");
+    });
+
+    it("binds a mapped task's whole output as a sequence, which the runtime reads lazily", () => {
+      const dag = new Dag("d");
+      const measure = dag.task("measure", async (_: { path: string }) => 1);
+      const sizes = measure.expand({ path: ["a", "b"] });
+      const summarize = dag.task("summarize", async (_: { sizes: XComSequence<number> }) => 1);
+      summarize({ sizes });
+
+      expect(
+        taskMap(serializeDag(dag, "", ".") as Json).get("summarize")!["_arg_bindings"],
+      ).toEqual([{ name: "sizes", kind: "sequence", task_id: "measure" }]);
+    });
+  });
+
+  describe("mapped tasks", () => {
+    function mappedTask(build: (dag: Dag) => void, taskId = "measure"): Json {
+      const dag = new Dag("d");
+      build(dag);
+      return taskMap(serializeDag(dag, "", ".") as Json).get(taskId)!;
+    }
+
+    it("writes a param per argument, partial keys first, and no default or value_schema", () => {
+      const task = mappedTask((dag) => {
+        const measure = dag.task(
+          "measure",
+          async (_: { path: string; bucket: string; scale?: number }) => 1,
+        );
+        measure.partial({ scale: 2, bucket: "raw" }).expand({ path: ["a", "b"] });
+      });
+
+      expect(task["_arg_bindings"]).toEqual([
+        { name: "scale", kind: "param" },
+        { name: "bucket", kind: "param" },
+        { name: "path", kind: "param" },
+      ]);
+    });
+
+    it("writes a kwargs entry last, with no name, for expandKwargs", () => {
+      const task = mappedTask((dag) => {
+        const measure = dag.task("measure", async (_: { path: string; bucket: string }) => 1);
+        measure.partial({ bucket: "raw" }).expandKwargs([{ path: "a" }, { path: "b" }]);
+      });
+
+      expect(task["_arg_bindings"]).toEqual([
+        { name: "bucket", kind: "param" },
+        { kind: "kwargs" },
+      ]);
+      expect(task["_disallow_kwargs_override"]).toBe(true);
+    });
+
+    it("does not disallow overriding for expand, whose keys are checked when it is called", () => {
+      const task = mappedTask((dag) => {
+        dag.task("measure", async (_: { path: string }) => 1).expand({ path: ["a"] });
+      });
+
+      expect(task["_disallow_kwargs_override"]).toBe(false);
+    });
+
+    it("writes the partial values as Python writes op_kwargs, an upstream as an xcomref", () => {
+      const task = mappedTask((dag) => {
+        const config = dag.task("config", async () => ({ region: "eu" }))();
+        const measure = dag.task(
+          "measure",
+          async (_: { path: string; options: { a: number }; config: unknown }) => 1,
+        );
+        measure.partial({ options: { a: 1 }, config }).expand({ path: ["a"] });
+      });
+
+      expect(task["partial_kwargs"]).toMatchObject({
+        op_kwargs: {
+          __type: "dict",
+          __var: {
+            options: { __type: "dict", __var: { a: 1 } },
+            config: { __type: "xcomref", __var: { task_id: "config", key: "return_value" } },
+          },
+        },
+        op_args: [],
+      });
+    });
+
+    it("wraps only the outermost argument in an xcomref", () => {
+      const task = mappedTask((dag) => {
+        const left = dag.task("left", async (): Promise<string[]> => [])();
+        const right = dag.task("right", async (): Promise<string[]> => [])();
+        const measure = dag.task("measure", async (_: { path: [string, string] }) => 1);
+        measure.expand({ path: left.zip(right, { padding: "" }) });
+      });
+
+      expect(task["op_kwargs_expand_input"]).toEqual({
+        type: "dict-of-lists",
+        value: {
+          __type: "dict",
+          __var: {
+            path: {
+              __type: "xcomref",
+              __var: {
+                type: "zip",
+                args: [
+                  { task_id: "left", key: "return_value" },
+                  { task_id: "right", key: "return_value" },
+                ],
+                fillvalue: "",
+              },
+            },
+          },
+        },
+      });
+    });
+
+    it("writes the source of a map callable and no function", () => {
+      const clean = (path: string) => path.trim();
+      const task = mappedTask((dag) => {
+        const files = dag.task("files", async (): Promise<string[]> => [])();
+        const measure = dag.task("measure", async (_: { path: string }) => 1);
+        measure.expand({ path: files.map(clean) });
+      });
+
+      const expandInput = JSON.stringify(task["op_kwargs_expand_input"]);
+      expect(expandInput).toContain(JSON.stringify([clean.toString()]));
+    });
+
+    it("writes a literal record and a list in the order JavaScript holds them", () => {
+      const task = mappedTask((dag) => {
+        const measure = dag.task("measure", async (_: { entry: [string, number] }) => 1);
+        // JavaScript puts integer-like keys first, so "2" comes before "b" whatever the call said.
+        measure.expand({ entry: { b: 1, "2": 2, a: 3 } });
+      });
+
+      const value = (task["op_kwargs_expand_input"] as Json)["value"] as Json;
+      const entry = ((value["__var"] as Json)["entry"] as Json)["__var"] as Json;
+      expect(Object.keys(entry)).toEqual(["2", "b", "a"]);
+    });
+
+    it("rejects a literal element JSON cannot carry, naming the argument", () => {
+      const dag = new Dag("d");
+      const measure = dag.task("measure", async (_: { path: string }) => 1);
+      measure.expand({ path: [new Date(0)] as never });
+
+      expect(() => serializeDag(dag, "", ".")).toThrowError(
+        /expand\(\) input "path" of task "measure" of Dag "d" holds a Date/,
+      );
+    });
+
+    it("links the upstream of every source and of a partial value as an edge", () => {
+      const dag = new Dag("d");
+      const left = dag.task("left", async (): Promise<string[]> => [])();
+      const right = dag.task("right", async (): Promise<string[]> => [])();
+      const config = dag.task("config", async () => 1)();
+      const measure = dag.task("measure", async (_: { path: string; config: number }) => 1);
+      measure.partial({ config }).expand({ path: left.concat(right) });
+
+      const tasks = taskMap(serializeDag(dag, "", ".") as Json);
+
+      for (const upstream of ["left", "right", "config"]) {
+        expect(tasks.get(upstream)!["downstream_task_ids"]).toEqual(["measure"]);
+      }
     });
   });
 
