@@ -17,16 +17,18 @@
  * under the License.
  */
 
-// The bundle entry point: one bundle, three Dags, both authoring modes.
+// The bundle entry point: one bundle, both authoring modes.
 //
-// The two Dags in `dags/` are declared in Python with `@task.stub` tasks routed to the Node
-// coordinator, so this side only supplies their task bodies. The third, in `native.ts`, is
-// declared in TypeScript outright — graph, schedule and all. `dynamic.ts` adds a native Dag for
-// each entry of a YAML file next to the bundle.
+// The Dags in `dags/` are declared in Python with `@task.stub` tasks routed to the Node
+// coordinator, so this side only supplies their task bodies. The ones in `native.ts` and
+// `mapping.ts` are declared in TypeScript outright: graph, schedule and all. `dynamic.ts` adds a
+// native Dag for each entry of a YAML file next to the bundle.
 
 import { Bundle, getClient, getContext, NEVER_EXPIRE, TaskHandler } from "@apache-airflow/ts-sdk";
 
 import { loadDynamicDags } from "./dynamic.js";
+import { mappingStubHandlers } from "./mapping-stubs.js";
+import { dag as mappingDag } from "./mapping.js";
 import { dag as nativeDag } from "./native.js";
 import { buildSummaryMessage, report, summarize } from "./taskflow.js";
 
@@ -121,5 +123,7 @@ bundle.register(
   new TaskHandler("typescript_taskflow_example", "summarize", summarize),
   new TaskHandler("typescript_taskflow_example", "report", report),
   new TaskHandler("typescript_taskflow_example", "build_message", buildSummaryMessage),
+  mappingDag,
+  ...mappingStubHandlers,
 );
 await bundle.serve();

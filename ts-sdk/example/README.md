@@ -67,17 +67,19 @@ The workers and the Dag processor need Node.js 22 or later on `PATH`.
 
 These Dags are declared entirely in TypeScript:
 
-| Dag                         | Source               | Shows                                                                                  |
-| --------------------------- | -------------------- | -------------------------------------------------------------------------------------- |
-| `typescript_native_example` | `src/native.ts`      | Task inputs, a task group, `dag.if`, `dag.switch`, and `triggerDagRun`                 |
-| `ts_hitl_*`                 | `src/hitl.ts`        | One Dag per human-in-the-loop feature, such as approvals, options, timeouts, and forms |
-| `ts_hitl_ai_approval`       | `src/ai-approval.ts` | An agent that asks a person to review its tool call before it acts                     |
+| Dag                          | Source               | Shows                                                                                  |
+| ---------------------------- | -------------------- | -------------------------------------------------------------------------------------- |
+| `typescript_native_example`  | `src/native.ts`      | Task inputs, a task group, `dag.if`, `dag.switch`, and `triggerDagRun`                 |
+| `typescript_mapping_example` | `src/mapping.ts`     | `expand`, `expandKwargs`, `partial`, `map`, `zip`, `concat`, and a reduce              |
+| `ts_hitl_*`                  | `src/hitl.ts`        | One Dag per human-in-the-loop feature, such as approvals, options, timeouts, and forms |
+| `ts_hitl_ai_approval`        | `src/ai-approval.ts` | An agent that asks a person to review its tool call before it acts                     |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
 
 ```bash
 airflow dags trigger typescript_native_example
+airflow dags trigger typescript_mapping_example
 ```
 
 Answer the human-in-the-loop requests on the **Required Actions** page.
@@ -86,12 +88,13 @@ Answer the human-in-the-loop requests on the **Required Actions** page.
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
 
-| Dag                           | Source                                                   | Shows                                                        |
-| ----------------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
-| `typescript_example`          | `dags/typescript_example.py`, `src/main.ts`              | Variables, Connections, XComs, and the task state store      |
-| `typescript_taskflow_example` | `dags/typescript_taskflow_example.py`, `src/taskflow.ts` | TaskFlow arguments passed from Python to TypeScript handlers |
+| Dag                               | Source                                                            | Shows                                                                                     |
+| --------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `typescript_example`              | `dags/typescript_example.py`, `src/main.ts`                       | Variables, Connections, XComs, and the task state store                                   |
+| `typescript_taskflow_example`     | `dags/typescript_taskflow_example.py`, `src/taskflow.ts`          | TaskFlow arguments passed from Python to TypeScript handlers                              |
+| `typescript_mapping_stub_example` | `dags/typescript_mapping_stub_example.py`, `src/mapping-stubs.ts` | Mapped stub tasks: `map()`, `zip()`, `expand_kwargs()`, a mapped task group, and a reduce |
 
-Copy both files in `dags/` into your Airflow Dags folder, and create the Variable and Connection
+Copy the files in `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
 
 ```bash
@@ -106,4 +109,5 @@ airflow connections add typescript_example_http \
 ```bash
 airflow dags trigger typescript_example
 airflow dags trigger typescript_taskflow_example
+airflow dags trigger typescript_mapping_stub_example
 ```
