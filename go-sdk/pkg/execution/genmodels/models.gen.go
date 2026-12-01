@@ -20,6 +20,35 @@ package genmodels
 
 type ArgBindings []TaskArgBinding
 
+// The Python sidecar could not resolve a mapped task's arguments, and what to do
+// about it.
+type ArgBindingsFailed struct {
+	// Error corresponds to the JSON schema field "error".
+	Error string `msgpack:"error"`
+
+	// Outcome corresponds to the JSON schema field "outcome".
+	Outcome ArgBindingsFailedOutcome `msgpack:"outcome"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+type ArgBindingsFailedOutcome string
+
+const ArgBindingsFailedOutcomeFail ArgBindingsFailedOutcome = "fail"
+const ArgBindingsFailedOutcomeFailWithoutRetry ArgBindingsFailedOutcome = "fail_without_retry"
+const ArgBindingsFailedOutcomeSkip ArgBindingsFailedOutcome = "skip"
+
+// A mapped task's arguments at this map index, as the Python sidecar resolved
+// them.
+type ArgBindingsResult struct {
+	// Bindings corresponds to the JSON schema field "bindings".
+	Bindings []interface{} `msgpack:"bindings"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 type ArgValueSchema map[string]JsonValue
 
 // Schema for AssetAliasModel used in AssetEventDagRunReference.
@@ -345,6 +374,8 @@ type DRCount struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+type Dag map[string]JsonValue
 
 // A Class with information about the success/failure DAG callback to be executed.
 type DagCallbackRequest struct {
@@ -1571,6 +1602,46 @@ type ResendLoggingFD struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+// Have the Python sidecar resolve a Dag definition's task arguments at this map
+// index.
+type ResolveArgBindings struct {
+	// Dag corresponds to the JSON schema field "dag".
+	Dag Dag `msgpack:"dag"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// A task argument at one map index, with what the runtime still has to do to it.
+type ResolvedLiteralArgBinding struct {
+	// ApplyMap corresponds to the JSON schema field "apply_map".
+	ApplyMap bool `msgpack:"apply_map,omitempty"`
+
+	// Fallback corresponds to the JSON schema field "fallback".
+	Fallback interface{} `msgpack:"fallback,omitempty"`
+
+	// FromDefault corresponds to the JSON schema field "from_default".
+	FromDefault interface{} `msgpack:"from_default,omitempty"`
+
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `msgpack:"kind"`
+
+	// Kwarg corresponds to the JSON schema field "kwarg".
+	Kwarg interface{} `msgpack:"kwarg,omitempty"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `msgpack:"name"`
+
+	// Spread corresponds to the JSON schema field "spread".
+	Spread bool `msgpack:"spread,omitempty"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value interface{} `msgpack:"value,omitempty"`
+
+	// ValueSchema corresponds to the JSON schema field "value_schema".
+	ValueSchema *ArgValueSchema `msgpack:"value_schema,omitempty"`
+}
+
 // Update a task instance state to up_for_retry.
 type RetryTask struct {
 	// EndDate corresponds to the JSON schema field "end_date".
@@ -1933,12 +2004,16 @@ type VersionData map[string]interface{}
 type TaskInstanceState string
 
 const TaskInstanceStateRemoved TaskInstanceState = "removed"
+
 const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
 const TaskInstanceStateQueued TaskInstanceState = "queued"
+
 const TaskInstanceStateRunning TaskInstanceState = "running"
 const TaskInstanceStateSuccess TaskInstanceState = "success"
 const TaskInstanceStateRestarting TaskInstanceState = "restarting"
 const TaskInstanceStateFailed TaskInstanceState = "failed"
+
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
 
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
@@ -1949,12 +2024,11 @@ type VariableResponse struct {
 	Value string `msgpack:"value"`
 }
 
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 
 type TaskOutlets []AssetProfile
 
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"

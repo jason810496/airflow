@@ -22,11 +22,16 @@ New bodies in this version:
 
 - ``HITLDetailResponseResult``: the supervisor's reply when a running task reads its own
   Human-in-the-loop response.
+- ``ResolveArgBindings``: a Dag definition's runtime sends its serialized Dag to have the arguments of
+  a mapped task resolved.
+- ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
+- ``ArgBindingsFailed``: the supervisor's reply to ``ResolveArgBindings`` when they cannot be resolved,
+  with how to end the task.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from cadwyn import (
     RequestInfo,
@@ -138,3 +143,8 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
         schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
         schema(TIRunContext).field("needs_mapped_length").didnt_exist,
     )
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """Whether *binding* is of a kind this version added."""
+    return binding["kind"] not in ("xcom", "literal")

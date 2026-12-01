@@ -447,6 +447,54 @@ class TestGetSchemaVersionMigrator:
         assert get_schema_version_migrator()._supervisor_version == bundle.versions[0].value
 
 
+class TestMappedStubArgBindingsChange:
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "totals", "kind": "sequence", "task_id": "transform"}, id="sequence"),
+            pytest.param({"name": "row", "kind": "param"}, id="param"),
+            pytest.param({"kind": "kwargs"}, id="kwargs"),
+        ],
+    )
+    def test_is_mapped_arg_binding(self, binding):
+        from airflow.sdk.execution_time.schema.versions.v2027_02_28 import is_mapped_arg_binding
+
+        assert is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            pytest.param({"name": "row", "kind": "xcom", "task_id": "extract"}, id="xcom"),
+            pytest.param({"name": "row", "kind": "literal", "value": 1}, id="literal"),
+        ],
+    )
+    def test_the_kinds_before_this_version_are_not_mapped_arg_bindings(self, binding):
+        from airflow.sdk.execution_time.schema.versions.v2027_02_28 import is_mapped_arg_binding
+
+        assert not is_mapped_arg_binding(binding)
+
+    @pytest.mark.parametrize(
+        ("version", "expected"), [("2026-10-30", False), ("2027-02-28", True)], ids=["before", "from"]
+    )
+    def test_has_change(self, version, expected):
+        from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+            AddMappedStubArgBindingsToSupervisorTIRunContext,
+        )
+
+        migrator = get_schema_version_migrator()
+        assert migrator.has_change(version, AddMappedStubArgBindingsToSupervisorTIRunContext) is expected
+
+    def test_has_change_rejects_a_version_the_bundle_lacks(self):
+        from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+            AddMappedStubArgBindingsToSupervisorTIRunContext,
+        )
+
+        with pytest.raises(ValueError, match="not found in supervisor schema bundle"):
+            get_schema_version_migrator().has_change(
+                "2999-01-01", AddMappedStubArgBindingsToSupervisorTIRunContext
+            )
+
+
 class TestResolveBodyClass:
     """All branches of :func:`resolve_body_class` with the mock registry."""
 

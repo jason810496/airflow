@@ -3,6 +3,73 @@
   "api_version": "2027-02-28",
   "description": "Apache Airflow SDK Supervisor Schema",
   "$defs": {
+    "ArgBindingsFailed": {
+      "description": "The Python sidecar could not resolve a mapped task's arguments, and what to do about it.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsFailed",
+          "default": "ArgBindingsFailed",
+          "title": "Type",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "skip",
+            "fail",
+            "fail_without_retry"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "error": {
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "error"
+      ],
+      "title": "ArgBindingsFailed",
+      "type": "object"
+    },
+    "ArgBindingsResult": {
+      "description": "A mapped task's arguments at this map index, as the Python sidecar resolved them.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsResult",
+          "default": "ArgBindingsResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "bindings": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "literal": "#/$defs/ResolvedLiteralArgBinding",
+                "sequence": "#/$defs/XComSequenceArgBinding"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ResolvedLiteralArgBinding"
+              },
+              {
+                "$ref": "#/$defs/XComSequenceArgBinding"
+              }
+            ]
+          },
+          "title": "Bindings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "bindings"
+      ],
+      "title": "ArgBindingsResult",
+      "type": "object"
+    },
     "AssetAliasReferenceAssetEventDagRun": {
       "additionalProperties": false,
       "description": "Schema for AssetAliasModel used in AssetEventDagRunReference.",
@@ -3778,6 +3845,116 @@
         }
       },
       "title": "ResendLoggingFD",
+      "type": "object"
+    },
+    "ResolveArgBindings": {
+      "description": "Have the Python sidecar resolve a Dag definition's task arguments at this map index.",
+      "properties": {
+        "type": {
+          "const": "ResolveArgBindings",
+          "default": "ResolveArgBindings",
+          "title": "Type",
+          "type": "string"
+        },
+        "dag": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Dag",
+          "type": "object"
+        }
+      },
+      "required": [
+        "dag"
+      ],
+      "title": "ResolveArgBindings",
+      "type": "object"
+    },
+    "ResolvedLiteralArgBinding": {
+      "description": "A task argument at one map index, with what the runtime still has to do to it.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "literal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "from_default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": false,
+          "title": "From Default"
+        },
+        "apply_map": {
+          "default": false,
+          "title": "Apply Map",
+          "type": "boolean"
+        },
+        "kwarg": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kwarg"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "spread": {
+          "default": false,
+          "title": "Spread",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "ResolvedLiteralArgBinding",
       "type": "object"
     },
     "RetryTask": {
