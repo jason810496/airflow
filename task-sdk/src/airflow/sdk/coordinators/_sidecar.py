@@ -34,22 +34,35 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol, TypeAlias
 from uuid import UUID
 
 import attrs
 import structlog
 from pydantic import BaseModel, Field, TypeAdapter
 
+from airflow.sdk.coordinators._stub_mapping import ResolveTaskArgs, ResolveTaskArgsHandler
 from airflow.sdk.coordinators._xcom_backend import XComBackendCall, XComBackendHandler, XComBackendResult
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
     CommsDecoder,
     ConnectionResult,
     ErrorResponse,
     GetConnection,
+    GetTICount,
     GetVariable,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
     MaskSecret,
+    TICount,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.supervisor import (
     ResponseSent,
@@ -103,15 +116,37 @@ class SidecarHandler(Protocol):
         """Return the reply for a ``call`` that failed with ``error``, or that was never answered."""
 
 
-SIDECAR_HANDLERS: tuple[type[SidecarHandler], ...] = (XComBackendHandler,)
+SIDECAR_HANDLERS: tuple[type[SidecarHandler], ...] = (XComBackendHandler, ResolveTaskArgsHandler)
 
 # Written out, since mypy cannot read a union built at run time. A test checks them against SIDECAR_HANDLERS.
+SidecarReply: TypeAlias = XComBackendResult | ArgBindingsResult | ArgBindingsFailed
+"""What the sidecar answers a call with."""
+
 _ToSidecar = Annotated[
-    XComBackendCall | SidecarExit | ConnectionResult | VariableResult | ErrorResponse,
+    XComBackendCall
+    | ResolveTaskArgs
+    | SidecarExit
+    | ConnectionResult
+    | VariableResult
+    | XComResult
+    | XComCountResponse
+    | XComSequenceIndexResult
+    | XComSequenceSliceResult
+    | TICount
+    | ErrorResponse,
     Field(discriminator="type"),
 ]
 _FromSidecar = Annotated[
-    AwaitSidecarCall | XComBackendResult | GetConnection | GetVariable | MaskSecret,
+    AwaitSidecarCall
+    | SidecarReply
+    | GetConnection
+    | GetVariable
+    | MaskSecret
+    | GetXCom
+    | GetXComCount
+    | GetXComSequenceItem
+    | GetXComSequenceSlice
+    | GetTICount,
     Field(discriminator="type"),
 ]
 

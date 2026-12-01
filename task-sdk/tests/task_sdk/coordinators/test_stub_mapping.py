@@ -1,0 +1,676 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""How the sidecar resolves a Python Dag's mapped stub task: when, from what, and how it fails."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest import mock
+
+import pytest
+from pydantic import BaseModel
+from uuid6 import uuid7
+
+from airflow.executors.workloads import BundleInfo as WorkloadBundleInfo
+from airflow.executors.workloads.task import TaskInstanceDTO
+from airflow.sdk import DAG, BaseOperator, task, task_group
+from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstance
+from airflow.sdk.coordinators._stub_mapping import (
+    ArgResolutionError,
+    BindingsMismatchError,
+    ResolveTaskArgs,
+    resolve_python_dag_bindings,
+    resolve_task_args,
+    should_resolve_bindings,
+)
+from airflow.sdk.exceptions import AirflowSkipException
+from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
+    GetTICount,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    TICount,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+)
+from airflow.sdk.serde import (
+    _extra_allowed,
+    _get_patterns,
+    _get_regexp_patterns,
+    _match_glob,
+    _match_regexp,
+    serialize,
+)
+
+from tests_common.test_utils.config import conf_vars
+
+_LITERAL = {"name": "a", "kind": "literal", "value": 1}
+_PARAM = {"name": "path", "kind": "param"}
+
+
+def _ti(task_id: str, map_index: int) -> TaskInstance:
+    return TaskInstance(
+        id=uuid7(),
+        task_id=task_id,
+        dag_id="d",
+        run_id="r",
+        try_number=1,
+        dag_version_id=uuid7(),
+        map_index=map_index,
+    )
+
+
+def _bindings(*entries: dict) -> list[TaskArgBinding]:
+    return [TaskArgBinding.model_validate(entry) for entry in entries]
+
+
+@pytest.mark.parametrize(
+    ("entries", "map_index", "expected"),
+    [
+        pytest.param([_PARAM], 0, True, id="param"),
+        pytest.param([_LITERAL], 0, True, id="only-literals"),
+        pytest.param([_LITERAL], -1, False, id="not-mapped"),
+        pytest.param(None, 0, False, id="no-bindings"),
+        pytest.param([], 0, False, id="empty-bindings"),
+    ],
+)
+def test_should_resolve_bindings(entries, map_index, expected):
+    arg_bindings = None if entries is None else _bindings(*entries)
+
+    assert should_resolve_bindings(_ti("t", map_index), arg_bindings) is expected
+
+
+def _responder(mock_supervisor_comms, mapped=None, **xcoms):
+    """
+    Answer the XCom requests of resolving: ``xcoms`` by task id, and ``mapped`` as a mapped task's rows.
+
+    A request for one map index of a mapped task gets its row, as the server answers it.
+    """
+    mapped = mapped or {}
+
+    def respond(msg):
+        match msg:
+            case GetXCom(task_id=task_id, map_index=int(index)) if task_id in mapped and index >= 0:
+                return XComResult(key=msg.key, value=mapped[task_id][index])
+            case GetXCom(task_id=task_id) if task_id in xcoms:
+                return XComResult(key=msg.key, value=xcoms[task_id])
+            case GetXComCount(task_id=task_id) if task_id in mapped:
+                return XComCountResponse(len=len(mapped[task_id]))
+            case GetXComSequenceItem(task_id=task_id, offset=offset) if task_id in mapped:
+                return XComSequenceIndexResult(root=mapped[task_id][offset])
+            case GetTICount():
+                return TICount(count=2)
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = respond
+
+
+def _skip(path):
+    if path == "skip":
+        raise AirflowSkipException("nothing to load")
+    return path.upper()
+
+
+def _resolve(make_ti_context, operator, map_index: int, entries: list[dict]):
+    ti_context = make_ti_context(dag_id="d", run_id="r").model_copy(
+        update={"arg_bindings": _bindings(*entries), "expanded_ti_count": 2}
+    )
+    return resolve_python_dag_bindings(_ti(operator.task_id, map_index), ti_context, operator)
+
+
+@pytest.fixture
+def rows(mock_supervisor_comms):
+    _responder(mock_supervisor_comms, rows=["a.csv", "skip"])
+
+
+def _expand_over_mapped_rows():
+    with DAG("d"):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def load(path): ...
+
+        return load.expand(path=rows().map(_skip)).operator
+
+
+def test_the_python_map_callables_run_while_resolving(rows, make_ti_context):
+    assert _resolve(make_ti_context, _expand_over_mapped_rows(), 0, [_PARAM]) == [
+        {"name": "path", "kind": "literal", "value": "A.CSV"}
+    ]
+
+
+def test_a_skip_from_a_map_callable_reaches_the_caller(rows, make_ti_context):
+    with pytest.raises(AirflowSkipException, match="nothing to load"):
+        _resolve(make_ti_context, _expand_over_mapped_rows(), 1, [_PARAM])
+
+
+def test_bindings_for_other_parameters_are_a_mismatch(rows, make_ti_context):
+    with pytest.raises(BindingsMismatchError, match=r"\['other'\] do not match the \['path'\]"):
+        _resolve(make_ti_context, _expand_over_mapped_rows(), 0, [{"name": "other", "kind": "param"}])
+
+
+def test_a_partial_template_stays_literal(make_ti_context):
+    with DAG("d"):
+
+        @task
+        def load(path, pattern): ...
+
+        operator = load.partial(pattern="{{ ds }}/*.csv").expand(path=["a.csv", "b.csv"]).operator
+
+    resolved = _resolve(make_ti_context, operator, 1, [_PARAM, {"name": "pattern", "kind": "param"}])
+
+    assert resolved == [
+        {"name": "path", "kind": "literal", "value": "b.csv"},
+        {"name": "pattern", "kind": "literal", "value": "{{ ds }}/*.csv"},
+    ]
+
+
+def test_a_mapped_producer_given_to_partial_is_a_sequence(make_ti_context):
+    with DAG("d"):
+
+        @task
+        def producer(x):
+            return x
+
+        @task
+        def load(path, totals): ...
+
+        operator = load.partial(totals=producer.expand(x=[1, 2])).expand(path=["a.csv", "b.csv"]).operator
+
+    resolved = _resolve(
+        make_ti_context,
+        operator,
+        0,
+        [_PARAM, {"name": "totals", "kind": "param", "value_schema": {"type": "array"}}],
+    )
+
+    assert resolved == [
+        {"name": "path", "kind": "literal", "value": "a.csv"},
+        {"name": "totals", "kind": "sequence", "task_id": "producer", "value_schema": {"type": "array"}},
+    ]
+
+
+def _expand_kwargs(**options):
+    with DAG("d"):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def load(path, bucket, minimum=0): ...
+
+        return load.partial(bucket="raw").expand_kwargs(rows(), **options).operator
+
+
+_PATH, _BUCKET = {"name": "path", "kind": "param"}, {"name": "bucket", "kind": "param"}
+_MINIMUM = {"name": "minimum", "kind": "param", "default": 0}
+
+
+def test_expand_kwargs_takes_each_parameter_from_the_dict_or_its_fallback(
+    mock_supervisor_comms, make_ti_context
+):
+    _responder(mock_supervisor_comms, rows=[{"path": "a.csv"}, {"path": "b.csv", "minimum": 10}])
+    operator = _expand_kwargs()
+
+    first = _resolve(make_ti_context, operator, 0, [_PATH, _BUCKET, _MINIMUM])
+    second = _resolve(make_ti_context, operator, 1, [_PATH, _BUCKET, _MINIMUM])
+
+    assert first == [
+        {"name": "path", "kind": "literal", "value": "a.csv"},
+        {"name": "bucket", "kind": "literal", "value": "raw"},
+        {"name": "minimum", "kind": "literal", "value": 0, "from_default": True},
+    ]
+    assert second[2] == {"name": "minimum", "kind": "literal", "value": 10}
+
+
+@pytest.mark.parametrize(
+    ("item", "options", "error"),
+    [
+        pytest.param(
+            {"path": "a.csv", "other": 1}, {}, "unexpected keyword argument 'other'", id="unknown-key"
+        ),
+        pytest.param(
+            {"path": "a.csv", "bucket": "x"}, {}, "mapping already partial argument: bucket", id="partial"
+        ),
+    ],
+)
+def test_expand_kwargs_fails_a_dict_that_python_rejects(
+    mock_supervisor_comms, make_ti_context, item, options, error
+):
+    _responder(mock_supervisor_comms, rows=[item])
+
+    with pytest.raises(TypeError, match=error):
+        _resolve(make_ti_context, _expand_kwargs(**options), 0, [_PATH, _BUCKET, _MINIMUM])
+
+
+def test_expand_kwargs_without_strict_replaces_a_partial_value(mock_supervisor_comms, make_ti_context):
+    _responder(mock_supervisor_comms, rows=[{"path": "a.csv", "bucket": "other"}])
+
+    resolved = _resolve(make_ti_context, _expand_kwargs(strict=False), 0, [_PATH, _BUCKET, _MINIMUM])
+
+    assert resolved[1] == {"name": "bucket", "kind": "literal", "value": "other"}
+
+
+def test_a_parameter_with_no_value_fails(mock_supervisor_comms, make_ti_context):
+    _responder(mock_supervisor_comms, rows=[{}])
+    with DAG("d"):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def load(path): ...
+
+        operator = load.expand_kwargs(rows()).operator
+
+    with pytest.raises(ArgResolutionError, match="'path' has no value at this map index"):
+        _resolve(make_ti_context, operator, 0, [_PATH])
+
+
+def test_a_value_that_is_not_json_fails(make_ti_context):
+    with DAG("d"):
+
+        @task
+        def load(path): ...
+
+        operator = load.expand(path=[{1, 2}]).operator
+
+    with pytest.raises(ArgResolutionError, match="'path' is not JSON-serializable"):
+        _resolve(make_ti_context, operator, 0, [_PATH])
+
+
+def _request(make_ti_context, entries: list[dict], map_index: int = 0) -> ResolveTaskArgs:
+    ti_context = make_ti_context(dag_id="d", run_id="r").model_copy(
+        update={"arg_bindings": _bindings(*entries), "expanded_ti_count": 2}
+    )
+    return ResolveTaskArgs(
+        ti=_ti("load", map_index),
+        ti_context=ti_context,
+        bundle_info=BundleInfo(name="dags"),
+        dag_rel_path="mapped.py",
+    )
+
+
+class TestResolveTaskArgs:
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param({}, id="no-source"),
+            pytest.param({"bundle_info": BundleInfo(name="dags")}, id="bundle-without-file"),
+            pytest.param({"dag_rel_path": "mapped.py"}, id="file-without-bundle"),
+            pytest.param(
+                {"bundle_info": BundleInfo(name="dags"), "dag_rel_path": "mapped.py", "dag": {}},
+                id="both-sources",
+            ),
+        ],
+    )
+    def test_names_exactly_one_place_to_take_the_task_from(self, make_ti_context, fields):
+        valid = _request(make_ti_context, [_PARAM])
+
+        with pytest.raises(ValueError, match="bundle_info and dag_rel_path|either the Dag file"):
+            ResolveTaskArgs(ti=valid.ti, ti_context=valid.ti_context, **fields)
+
+    def test_takes_the_models_of_the_executors_workload(self, make_ti_context):
+        valid = _request(make_ti_context, [_PARAM])
+
+        request = ResolveTaskArgs(
+            ti=TaskInstanceDTO(**valid.ti.model_dump(), pool_slots=1, priority_weight=1),
+            ti_context=valid.ti_context,
+            bundle_info=WorkloadBundleInfo(name="dags", version="v1"),
+            dag_rel_path="mapped.py",
+        )
+
+        assert request.ti == valid.ti
+        assert request.bundle_info == BundleInfo(name="dags", version="v1")
+
+    def test_takes_a_serialized_dag(self, make_ti_context):
+        valid = _request(make_ti_context, [_PARAM])
+
+        request = ResolveTaskArgs(ti=valid.ti, ti_context=valid.ti_context, dag={"tasks": []})
+
+        assert request.dag == {"tasks": []}
+
+
+@pytest.mark.parametrize(
+    ("map_index", "entries", "reply"),
+    [
+        pytest.param(
+            0,
+            [_PARAM],
+            ArgBindingsResult.model_validate(
+                {
+                    "bindings": [{"name": "path", "kind": "literal", "value": "A.CSV"}],
+                }
+            ),
+            id="resolved",
+        ),
+        pytest.param(
+            1,
+            [_PARAM],
+            ArgBindingsFailed(outcome="skip", error="nothing to load"),
+            id="skip",
+        ),
+        pytest.param(
+            0,
+            [{"name": "other", "kind": "param"}],
+            ArgBindingsFailed(
+                outcome="fail_without_retry",
+                error="The task's stored arguments ['other'] do not match the ['path'] its Dag declares",
+            ),
+            id="mismatch",
+        ),
+    ],
+)
+@mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
+def test_the_reply_tells_how_the_task_ends(mock_load, rows, make_ti_context, map_index, entries, reply):
+    mock_load.return_value = _expand_over_mapped_rows()
+
+    assert resolve_task_args(_request(make_ti_context, entries, map_index)) == reply
+
+    mock_load.assert_called_once_with(BundleInfo(name="dags"), "mapped.py", "d", "load")
+
+
+@mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
+def test_any_other_error_fails_the_task_with_retries(mock_load, make_ti_context):
+    mock_load.side_effect = LookupError("Dag 'd' is not in 'mapped.py'")
+
+    reply = resolve_task_args(_request(make_ti_context, [_PARAM]))
+
+    assert reply == ArgBindingsFailed(outcome="fail", error="LookupError: Dag 'd' is not in 'mapped.py'")
+
+
+class _PathRow(BaseModel):
+    path: str
+
+
+class _RowsOperator(BaseOperator):
+    deserialization_allowed_class_fields = ("output_type",)
+
+    def __init__(self, *, output_type=str, **kwargs):
+        super().__init__(**kwargs)
+        self.output_type = output_type
+
+
+def _row_path(row: _PathRow) -> str:
+    return row.path
+
+
+@pytest.fixture
+def only_sdk_classes_are_allowed():
+    """Stop the test conftest allowing the test classes, so only a registered class can be deserialized."""
+    snapshot = set(_extra_allowed)
+    with conf_vars({("core", "allowed_deserialization_classes"): "airflow.sdk.*"}):
+        _clear_allow_list_caches()
+        try:
+            yield
+        finally:
+            _extra_allowed.clear()
+            _extra_allowed.update(snapshot)
+    _clear_allow_list_caches()
+
+
+def _clear_allow_list_caches():
+    for cached in (_get_patterns, _get_regexp_patterns, _match_glob, _match_regexp):
+        cached.cache_clear()
+
+
+@pytest.mark.usefixtures("only_sdk_classes_are_allowed")
+@mock.patch("airflow.sdk.execution_time.task_runner.initialize_ti_bundle", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+def test_a_structured_upstream_output_is_read_as_a_python_task_reads_it(
+    mock_bag, mock_bundle, mock_supervisor_comms, make_ti_context
+):
+    with DAG("d") as dag:
+        rows = _RowsOperator(task_id="rows", output_type=_PathRow)
+
+        @task
+        def load(path): ...
+
+        load.expand(path=rows.output.map(_row_path))
+    mock_bundle.return_value.path = Path("/bundles/dags")
+    mock_bag.return_value.dags = {"d": dag}
+    _responder(mock_supervisor_comms, rows=serialize([_PathRow(path="a.csv"), _PathRow(path="b.csv")]))
+
+    reply = resolve_task_args(_request(make_ti_context, [_PARAM], 1))
+
+    assert reply == ArgBindingsResult.model_validate(
+        {"bindings": [{"name": "path", "kind": "literal", "value": "b.csv"}]}
+    )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda ti_context: ArgBindingsResult(bindings=[]), id="result"),
+        pytest.param(lambda ti_context: ArgBindingsFailed(outcome="fail", error="boom"), id="failed"),
+        pytest.param(
+            lambda ti_context: ResolveTaskArgs(ti=_ti("load", 0), ti_context=ti_context, dag={}),
+            id="request",
+        ),
+    ],
+)
+def test_a_message_keeps_its_type_when_the_unset_are_left_out(build, make_ti_context):
+    message = build(make_ti_context(dag_id="d", run_id="r"))
+
+    assert message.model_dump(exclude_unset=True)["type"] == type(message).__name__
+
+
+def test_the_result_keeps_a_fallback_of_null_apart_from_no_fallback():
+    result = ArgBindingsResult.model_validate(
+        {
+            "bindings": [
+                {"name": "a", "kind": "literal", "value": 1, "kwarg": "a", "fallback": None},
+                {"name": "b", "kind": "literal", "value": 2, "kwarg": "b"},
+            ],
+        }
+    )
+
+    with_null, without = result.model_dump()["bindings"]
+    assert with_null == {"name": "a", "kind": "literal", "value": 1, "kwarg": "a", "fallback": None}
+    assert without == {"name": "b", "kind": "literal", "value": 2, "kwarg": "b"}
+
+
+def _cross_product():
+    with DAG("d"):
+
+        @task
+        def load(a, b, scale=2): ...
+
+        return load.expand(a=["x", "y"], b=[1, 2]).operator
+
+
+def _over_a_mapped_producer():
+    with DAG("d"):
+
+        @task
+        def produce(n):
+            return n
+
+        @task
+        def load(a): ...
+
+        return load.expand(a=produce.expand(n=[1, 2])).operator
+
+
+def _over_zip_and_concat():
+    with DAG("d"):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def other():
+            return []
+
+        @task
+        def load(pair, joined): ...
+
+        first, second = rows(), other()
+        return load.expand(pair=first.zip(second), joined=first.concat(second)).operator
+
+
+def _over_a_dict():
+    with DAG("d"):
+
+        @task
+        def rows():
+            return {}
+
+        @task
+        def load(entry): ...
+
+        return load.expand(entry=rows()).operator
+
+
+def _entries(*names: str, **defaults) -> list[dict]:
+    return [
+        {"name": name, "kind": "param", **({"default": defaults[name]} if name in defaults else {})}
+        for name in names
+    ]
+
+
+@pytest.mark.parametrize(
+    ("make_task", "entries", "map_index", "expected"),
+    [
+        pytest.param(
+            _cross_product,
+            _entries("a", "b", "scale", scale=2),
+            3,
+            [
+                {"name": "a", "kind": "literal", "value": "y"},
+                {"name": "b", "kind": "literal", "value": 2},
+                {"name": "scale", "kind": "literal", "value": 2, "from_default": True},
+            ],
+            id="cross-product-with-a-default",
+        ),
+        pytest.param(
+            _over_a_mapped_producer,
+            _entries("a"),
+            1,
+            [{"name": "a", "kind": "literal", "value": 20}],
+            id="mapped-upstream",
+        ),
+        pytest.param(
+            _over_zip_and_concat,
+            _entries("pair", "joined"),
+            1,
+            [
+                {"name": "pair", "kind": "literal", "value": ["a", "p"]},
+                {"name": "joined", "kind": "literal", "value": "b"},
+            ],
+            id="zip-and-concat",
+        ),
+        pytest.param(
+            _over_a_dict,
+            _entries("entry"),
+            1,
+            [{"name": "entry", "kind": "literal", "value": ["k2", "v2"]}],
+            id="dict-pairs",
+        ),
+    ],
+)
+def test_each_authoring_form_resolves_to_its_value_at_the_map_index(
+    mock_supervisor_comms, make_ti_context, make_task, entries, map_index, expected
+):
+    _responder(
+        mock_supervisor_comms,
+        mapped={"produce": [10, 20]},
+        rows={"k1": "v1", "k2": "v2"} if make_task is _over_a_dict else ["a", "b"],
+        other=["p", "q"],
+    )
+
+    assert _resolve(make_ti_context, make_task(), map_index, entries) == expected
+
+
+def _group_member(same_group: bool):
+    """The ``load`` task of a mapped task group, whose argument is the group's or its sibling's."""
+    with DAG("d") as dag:
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def make(x):
+            return x
+
+        @task
+        def load(x, scale=3): ...
+
+        @task_group
+        def group(x):
+            made = make(x)
+            load(made if same_group else x)
+
+        group.expand(x=rows())
+    return dag.task_dict["group.load"]
+
+
+@pytest.mark.parametrize(
+    ("same_group", "entry", "expected"),
+    [
+        pytest.param(
+            True,
+            {"name": "x", "kind": "sequence", "task_id": "group.make"},
+            {"name": "x", "kind": "literal", "value": ["b"]},
+            id="same-group-upstream",
+        ),
+        pytest.param(
+            False,
+            {"name": "x", "kind": "param", "group_arg": {"group_id": "group", "key": "x"}},
+            {"name": "x", "kind": "literal", "value": ["b"]},
+            id="group-argument",
+        ),
+    ],
+)
+def test_a_task_group_member_resolves_as_a_python_task_does(
+    mock_supervisor_comms, make_ti_context, same_group, entry, expected
+):
+    _responder(mock_supervisor_comms, mapped={"group.make": [["a"], ["b"]]}, rows=[["a"], ["b"]])
+    operator = _group_member(same_group)
+    scale = {"name": "scale", "kind": "literal", "value": 3, "from_default": True}
+
+    assert _resolve(make_ti_context, operator, 1, [entry, scale]) == [expected, scale]
+
+
+def test_a_reduce_stays_a_sequence_that_fetches_nothing(mock_supervisor_comms, make_ti_context):
+    with DAG("d") as dag:
+
+        @task
+        def produce(n):
+            return n
+
+        @task
+        def report(totals): ...
+
+        report(produce.expand(n=[1, 2]))
+    entry = {"name": "totals", "kind": "sequence", "task_id": "produce"}
+
+    resolved = _resolve(make_ti_context, dag.task_dict["report"], 0, [entry])
+
+    assert resolved == [entry]
+    mock_supervisor_comms.send.assert_not_called()

@@ -49,8 +49,9 @@ import structlog
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.api.client import ServerResponseError
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstanceState
+from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstanceState
 from airflow.sdk.bases.xcom import (
+    BaseXCom,
     XComCoordinate,
     build_loop_error,
     build_own_coordinate,
@@ -60,7 +61,8 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
+from airflow.sdk.coordinators._sidecar import PythonSidecar, SidecarReply, send_unless_exited
+from airflow.sdk.coordinators._stub_mapping import ResolveTaskArgs, should_resolve_bindings
 from airflow.sdk.coordinators._xcom_backend import (
     LoadManyXCom,
     LoadXCom,
@@ -68,18 +70,29 @@ from airflow.sdk.coordinators._xcom_backend import (
     StoreXCom,
     XComBackendCall,
     XComBackendError,
+    XComBackendResult,
     runs_in_sidecar,
 )
-from airflow.sdk.exceptions import AirflowConfigException, ErrorType
+from airflow.sdk.definitions.mappedoperator import is_mappable_value
+from airflow.sdk.exceptions import (
+    AirflowConfigException,
+    ErrorType,
+    UnmappableXComTypePushed,
+    XComForMappingNotPushed,
+)
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
     DeleteXCom,
     ErrorResponse,
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    ResolveArgBindings,
     RetryTask,
     SetXCom,
+    SucceedTask,
     TaskState,
     XComResult,
     XComSequenceIndexResult,
@@ -96,6 +109,7 @@ from airflow.sdk.execution_time.request_handlers import (
 )
 from airflow.sdk.execution_time.schema import get_schema_version_migrator
 from airflow.sdk.execution_time.supervisor import (
+    KILLED_TASK_CLEANUP_TIME,
     MIN_HEARTBEAT_INTERVAL,
     SERVER_TERMINATED,
     ActivitySubprocess,
@@ -120,8 +134,7 @@ if TYPE_CHECKING:
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
-    from airflow.sdk.bases.xcom import BaseXCom, _OwnTaskInstance
-    from airflow.sdk.coordinators._xcom_backend import XComBackendResult
+    from airflow.sdk.bases.xcom import _OwnTaskInstance
     from airflow.sdk.execution_time.comms import SetTaskStateStore
     from airflow.sdk.execution_time.supervisor import RequestResult
 
@@ -496,6 +509,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     _comm_server: socket.socket
     _logs_server: socket.socket
     _default_execution_timeout: float | None = None
+    # A Dag definition's runtime has its own Dag, and sends it to have its arguments resolved.
+    _is_native_dag: bool = False
 
     @classmethod
     def start(  # type: ignore[override]
@@ -511,6 +526,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         subprocess_logs_to_stdout: bool = False,
         startup_timeout: float = 10.0,
         default_execution_timeout: float | None = None,
+        is_native_dag: bool = False,
         **kwargs,
     ) -> Self:
         process_log = logger or structlog.get_logger(logger_name="task").bind()
@@ -562,6 +578,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                     subprocess_schema_version=subprocess_schema_version,
                     subprocess_logs_to_stdout=subprocess_logs_to_stdout,
                     default_execution_timeout=default_execution_timeout,
+                    is_native_dag=is_native_dag,
                     # The supervisor signals the group; must agree with process_group=0 above.
                     new_process_group=True,
                     comm_server=comm_server,
@@ -601,6 +618,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         bundle_info,
         sentry_integration: str,
     ) -> None:
+        # The sidecar imports the Dag file from them to resolve a Python Dag's mapped stub task.
+        self._dag_rel_path = os.fspath(dag_rel_path)
+        self._bundle_info = bundle_info
         super()._on_child_started(
             ti=ti,
             dag_rel_path=dag_rel_path,
@@ -612,6 +632,13 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._arm_execution_timeout()
 
     _sidecar: PythonSidecar | None = attrs.field(default=None, init=False)
+    _dag_rel_path: str | None = attrs.field(default=None, init=False)
+    _bundle_info: BundleInfo | None = attrs.field(default=None, init=False)
+    # What the runtime started with; the sidecar resolves a Dag definition's arguments from it.
+    _ti_context: TIRunContext | None = attrs.field(default=None, init=False)
+    # Set when a mapped task expands over this task's return value, which the supervisor then measures.
+    _needs_mapped_length: bool = attrs.field(default=False, init=False)
+    _pushed_mapped_length: bool = attrs.field(default=False, init=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -620,7 +647,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         Like ``XCom.delete``, this reads, deletes, then purges each XCom. A failure fails this try, as it
         does for a Python task.
 
-        Also fills in the worker's default ``execution_timeout`` when the task sets none.
+        Also fills in the worker's default ``execution_timeout`` when the task sets none, and has the Python
+        sidecar resolve the arguments of a Python Dag's mapped stub task, which differ per map index.
         """
         # ti_context.execution_timeout is what the API server read from the serialized Dag. A task that
         # sets none gets the worker's default, as a Python task does when the worker parses its Dag.
@@ -665,21 +693,113 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 self.process_log.exception("Failed to clear XCom; not running the task", key=key)
                 self._fail_before_start(ti_context, f"Failed to clear XCom {key!r}: {e}")
                 return None
+        self._needs_mapped_length = bool(ti_context.needs_mapped_length)
         # The supervisor has already deleted the listed XComs, so it sends the runtime an empty list.
         # If a runtime also deletes these XComs itself, the empty list keeps the runtime from deleting
         # them a second time.
-        return ti_context.model_copy(
-            update={"xcom_keys_to_clear": [], "execution_timeout": execution_timeout}
+        update: dict[str, Any] = {
+            "xcom_keys_to_clear": [],
+            "execution_timeout": execution_timeout,
+            "needs_mapped_length": None,
+        }
+        if not self._is_native_dag and should_resolve_bindings(ti, ti_context.arg_bindings):
+            if (arg_bindings := self._resolve_arg_bindings(ti, ti_context)) is None:
+                return None
+            update["arg_bindings"] = arg_bindings
+        prepared = ti_context.model_copy(update=update)
+        if self._runtime_lacks_mapped_arg_bindings(prepared):
+            reason = (
+                "The task's arguments need a runtime at supervisor schema version 2027-02-28 or later, "
+                f"but it is at {self._subprocess_schema_version}; upgrade its SDK"
+            )
+            self.process_log.error(reason)
+            self._fail_before_start(prepared, reason, retry=False)
+            return None
+        self._ti_context = prepared
+        return prepared
+
+    def _resolve_arg_bindings(
+        self, ti: TaskInstance, ti_context: TIRunContext
+    ) -> list[TaskArgBinding] | None:
+        """
+        Have the Python sidecar import the Dag file and resolve the task's arguments at this map index.
+
+        The ``execution_timeout`` bounds the wait, as it bounds the task. Returns None, having stopped the
+        task, when they cannot be resolved or a ``map()`` callable skipped the instance.
+        """
+        try:
+            call = ResolveTaskArgs(
+                ti=ti,
+                ti_context=ti_context,
+                bundle_info=self._bundle_info,
+                dag_rel_path=self._dag_rel_path,
+            )
+            reply = self._run_resolve_task_args(call, timeout=self._execution_timeout_seconds)
+            if isinstance(reply, ArgBindingsFailed):
+                self._end_before_start(ti_context, reply)
+                return None
+            if not isinstance(reply, ArgBindingsResult):
+                raise TypeError(f"The sidecar answered {type(reply).__name__} with no arguments")
+            return [
+                TaskArgBinding.model_validate(binding.model_dump(mode="json", exclude_unset=True))
+                for binding in reply.bindings
+            ]
+        except _TaskStoppedError as e:
+            if self._terminal_state != SERVER_TERMINATED:
+                self.process_log.error(
+                    "Stopped resolving the task's arguments; the task process has exited",
+                    exit_code=self._exit_code,
+                    error=e.error,
+                )
+            self.kill(signal.SIGKILL)
+        except Exception as e:
+            self.process_log.exception("Failed to resolve the task's arguments; not running the task")
+            self._fail_before_start(ti_context, f"Failed to resolve the task's arguments: {e}")
+        return None
+
+    def _end_before_start(self, ti_context: TIRunContext, failed: ArgBindingsFailed) -> None:
+        """End a task that has not started as the sidecar says: skipped, or failed with or without retries."""
+        reason = f"Failed to resolve the task's arguments: {failed.error}"
+        match failed.outcome:
+            case "skip":
+                self.process_log.info("A map() callable skipped the task", reason=failed.error)
+                self._pending_terminal_state_msg = TaskState(
+                    state=TaskInstanceState.SKIPPED, end_date=datetime.now(tz=UTC)
+                )
+                self.kill(signal.SIGKILL)
+            case "fail_without_retry":
+                self.process_log.error(reason)
+                self._fail_before_start(ti_context, reason, retry=False)
+            case _:
+                self.process_log.error(reason)
+                self._fail_before_start(ti_context, reason)
+
+    def _runtime_lacks_mapped_arg_bindings(self, ti_context: TIRunContext) -> bool:
+        """Whether *ti_context* has bindings of a kind that the runtime's supervisor schema version lacks."""
+        if (version := self._subprocess_schema_version) is None or not ti_context.arg_bindings:
+            return False
+        # Imported here, like the migrator's own cadwyn import, so a Python-only worker never pays for it.
+        from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+            AddMappedStubArgBindingsToSupervisorTIRunContext,
+            is_mapped_arg_binding,
         )
 
-    def _fail_before_start(self, ti_context: TIRunContext, reason: str) -> None:
-        end_date = datetime.now(tz=UTC)
+        if get_schema_version_migrator().has_change(
+            version, AddMappedStubArgBindingsToSupervisorTIRunContext
+        ):
+            return False
+        return any(
+            is_mapped_arg_binding(binding.model_dump(mode="json")) for binding in ti_context.arg_bindings
+        )
+
+    def _fail_before_start(self, ti_context: TIRunContext, reason: str, *, retry: bool | None = None) -> None:
+        """Fail a task that has not started and stop its runtime, retrying if *retry*, by default if it can."""
+        if retry is None:
+            retry = bool(ti_context.should_retry)
         # wait() sends this outcome to the server after the runtime process exits, the same
         # way it sends an outcome that the runtime itself reported.
-        self._pending_terminal_state_msg = (
-            RetryTask(end_date=end_date, retry_reason=reason)
-            if ti_context.should_retry
-            else TaskState(state=TaskInstanceState.FAILED, end_date=end_date, retry_reason=reason)
+        self._pending_terminal_state_msg = _build_failed_state(
+            reason, retry=retry, end_date=datetime.now(tz=UTC)
         )
         self.kill(signal.SIGKILL)
 
@@ -758,22 +878,53 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
         :raises XComBackendError: when the call fails or is not answered in time.
         """
-        answer: list[XComBackendResult] = []
-        self._start_sidecar_call(call, answer.append)
-        deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
-        # The task has not started, so it has no requests to read.
-        while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
-            self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
-            self._send_heartbeat_if_needed()
-        error = answer[0].error if answer else "The Python sidecar did not answer in time"
-        if not answer:
-            # The process is still running the call.
-            self._stop_sidecar()
+        reply = self._await_sidecar_reply(call, deadline=time.monotonic() + _SIDECAR_CALL_TIMEOUT)
+        error = "The Python sidecar did not answer in time" if reply is None else _get_reply_error(reply)
         if self._is_stopped():
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(error)
         if error is not None:
             raise XComBackendError(error)
+
+    def _run_resolve_task_args(self, call: ResolveTaskArgs, *, timeout: float | None) -> SidecarReply:
+        """
+        Run ``call`` and wait for its reply, for a caller with no request loop to return to.
+
+        Resolving can import a Dag file, so the 60 s limit of a backend call does not apply. The
+        ``timeout`` of the task bounds it, as it bounds the task. None or zero means no timeout.
+
+        :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
+        :raises XComBackendError: when the sidecar does not answer in time.
+        """
+        deadline = None
+        if timeout:
+            # The same bound the supervisor enforces on the task, so resolving does not outlast it.
+            deadline = time.monotonic() + max(timeout, 0.0) + KILLED_TASK_CLEANUP_TIME
+        reply = self._await_sidecar_reply(call, deadline=deadline)
+        error = "The Python sidecar did not answer in time" if reply is None else _get_reply_error(reply)
+        if self._is_stopped():
+            raise _TaskStoppedError(error)
+        if reply is None:
+            raise XComBackendError(cast("str", error))
+        return reply
+
+    def _await_sidecar_reply(self, call: BaseModel, *, deadline: float | None) -> SidecarReply | None:
+        """Send ``call`` to the sidecar and wait for its reply, until the task stops or the monotonic ``deadline``."""
+        answer: list[SidecarReply] = []
+        self._start_sidecar_call(call, answer.append)
+        # The task has not started, so it has no requests to read.
+        while not answer and not self._is_stopped():
+            wait: float = MIN_HEARTBEAT_INTERVAL
+            if deadline is not None:
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                wait = min(remaining, wait)
+            self._service_subprocess(max_wait_time=wait)
+            self._send_heartbeat_if_needed()
+        if not answer:
+            # The process is still running the call.
+            self._stop_sidecar()
+        return answer[0] if answer else None
 
     def _is_stopped(self) -> bool:
         # kill() can fail to stop the process, so a server stop counts on its own.
@@ -782,6 +933,16 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _handle_set_xcom(
         self, msg: SetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
+        if self._is_mapped_over(msg):
+            if not is_mappable_value(msg.value):
+                unmappable = UnmappableXComTypePushed(msg.value)
+                self.send_msg(
+                    None, request_id=req_id, error=_build_request_error(unmappable, ErrorType.GENERIC_ERROR)
+                )
+                return ResponseSent.ALREADY_SENT
+            # Measured before the XCom backend stores the value, so nothing measures a storage path.
+            msg = msg.model_copy(update={"mapped_length": len(msg.value)})
+            self._pushed_mapped_length = True
         xcom = _get_xcom_backend()
         if not (is_stored_through_backend(msg.key) and not _is_extra_link(msg.key) and runs_in_sidecar(xcom)):
             return handle_set_xcom(self.client, msg)
@@ -884,10 +1045,91 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             return result, PurgeXCom(key=msg.key, row=row.value)
         return result, None
 
+    def _is_mapped_over(self, msg: SetXCom) -> bool:
+        """Whether *msg* pushes this task's return value, which a mapped task expands over."""
+        ti = cast("_OwnTaskInstance", self.ti)
+        return (
+            self._needs_mapped_length
+            and msg.key == BaseXCom.XCOM_RETURN_KEY
+            and is_own_xcom(ti, msg.dag_id, msg.run_id, msg.task_id, msg.resolved_map_index)
+        )
+
+    def _handle_finished_task(
+        self, msg: SucceedTask, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult:
+        if not self._needs_mapped_length or self._pushed_mapped_length:
+            return super()._handle_finished_task(msg, log, req_id)
+        self._task_end_time_monotonic = time.monotonic()
+        self._rendered_map_index = msg.rendered_map_index
+        # A Python task fails the same way, or its mapped downstream fails with no reason given.
+        self._send_terminal_state_msg(
+            _build_failed_state(
+                str(XComForMappingNotPushed()),
+                retry=self._should_retry,
+                end_date=msg.end_date or datetime.now(tz=UTC),
+            )
+        )
+        return None, {}
+
+    def _handle_resolve_arg_bindings(
+        self, msg: ResolveArgBindings, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult | ResponseSent:
+        """Have the Python sidecar resolve a Dag definition's task arguments from the Dag its runtime sent."""
+        ti = cast("TaskInstance", self.ti)
+        ti_context = self._ti_context
+        if (
+            not self._is_native_dag
+            or ti_context is None
+            or not ti_context.arg_bindings
+            or ti.map_index is None
+            or ti.map_index < 0
+        ):
+            # Only a Dag definition's mapped instance resolves its arguments, and asking again cannot change that.
+            failed = ArgBindingsFailed(
+                outcome="fail_without_retry",
+                error="Only a mapped instance of a Dag definition with arguments to resolve can ask for them",
+            )
+            return failed, {}
+        return self._call_resolve_task_args(
+            ResolveTaskArgs(ti=ti, ti_context=ti_context, dag=msg.dag), req_id
+        )
+
+    def _call_resolve_task_args(self, call: ResolveTaskArgs, req_id: int) -> ResponseSent:
+        """
+        Answer request ``req_id`` with what the sidecar replies to ``call``, once it does.
+
+        The request loop keeps servicing the task, so its heartbeats continue and the task's
+        ``execution_timeout``, armed when the runtime started, bounds the wait. A sidecar that does not
+        start or exits before it answers is a ``fail`` that follows the task's retries.
+        """
+
+        def answer(reply: SidecarReply) -> None:
+            if not send_unless_exited(self, reply, req_id, exclude_unset=True):
+                self.process_log.warning(
+                    "The runtime exited before its request was answered", request_id=req_id
+                )
+
+        def failed(error: str) -> ArgBindingsFailed:
+            return ArgBindingsFailed(outcome="fail", error=error)
+
+        def finish(reply: SidecarReply) -> None:
+            if isinstance(reply, XComBackendResult):
+                reply = failed(reply.error or "The sidecar answered with no arguments")
+            answer(reply)
+
+        try:
+            self._start_sidecar_call(call, finish)
+        except Exception as e:
+            self.process_log.exception("Failed to start the sidecar that resolves the task's arguments")
+            answer(failed(f"{type(e).__name__}: {e}"))
+        return ResponseSent.ALREADY_SENT
+
     _request_handlers: ClassVar[dict[type[BaseModel], RequestHandler[Any]]] = {
         **ActivitySubprocess._request_handlers,
         **dict(
             [
+                register_request_method(SucceedTask, _handle_finished_task),
+                register_request_method(ResolveArgBindings, _handle_resolve_arg_bindings),
                 register_request_method(DeleteXCom, _handle_delete_xcom),
                 register_request_method(GetXCom, _handle_get_xcom),
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
@@ -898,12 +1140,26 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     }
 
 
-def _build_request_error(exc: Exception) -> ErrorResponse:
-    """Report ``exc`` to the runtime as an XCom backend failure, unless the API server rejected the request."""
+def _build_failed_state(reason: str, *, retry: bool, end_date: datetime) -> RetryTask | TaskState:
+    """Get the state that ends a task with *reason*: a retry if *retry*, else FAILED."""
+    if retry:
+        return RetryTask(end_date=end_date, retry_reason=reason)
+    return TaskState(state=TaskInstanceState.FAILED, end_date=end_date, retry_reason=reason)
+
+
+def _get_reply_error(reply: SidecarReply) -> str | None:
+    """Get the error a sidecar reply carries, which an answer with bindings does not."""
+    return None if isinstance(reply, ArgBindingsResult) else reply.error
+
+
+def _build_request_error(
+    exc: Exception, error_type: ErrorType = ErrorType.XCOM_BACKEND_ERROR
+) -> ErrorResponse:
+    """Report ``exc`` to the runtime as a failure of ``error_type``, unless the API server rejected the request."""
     if isinstance(exc, ServerResponseError):
         return ErrorResponse.from_server_error(exc)
     return ErrorResponse(
-        error=ErrorType.XCOM_BACKEND_ERROR,
+        error=error_type,
         detail={"status_code": None, "message": str(exc), "exception_type": type(exc).__name__},
     )
 
@@ -1267,6 +1523,7 @@ class SubprocessCoordinator(BaseCoordinator):
                 subprocess_schema_version=subprocess_schema_version,
                 startup_timeout=self.task_startup_timeout,
                 default_execution_timeout=default_execution_timeout,
+                is_native_dag=is_native,
             )
             exit_code = process.wait()
             return self.ExecutionResult(exit_code, process.final_state)

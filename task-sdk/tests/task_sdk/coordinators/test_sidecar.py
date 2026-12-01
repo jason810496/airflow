@@ -33,20 +33,23 @@ from pydantic import BaseModel
 from task_sdk import make_client
 from uuid6 import uuid7
 
-from airflow.sdk import Connection
+from airflow.sdk import DAG, Connection, task
 from airflow.sdk.api.client import Client
+from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstance
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._sidecar import (
     SIDECAR_HANDLERS,
     AwaitSidecarCall,
     PythonSidecar,
     SidecarExit,
+    SidecarReply,
     _FromSidecar,
     _serve_calls,
     _ToSidecar,
     answer_call,
     run_sidecar,
 )
+from airflow.sdk.coordinators._stub_mapping import ResolveTaskArgs
 from airflow.sdk.coordinators._xcom_backend import (
     LoadXCom,
     PurgeXCom,
@@ -55,13 +58,25 @@ from airflow.sdk.coordinators._xcom_backend import (
     XComBackendResult,
 )
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
     CommsDecoder,
     ConnectionResult,
     ErrorResponse,
     GetConnection,
+    GetTICount,
     GetVariable,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
     MaskSecret,
+    TICount,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.supervisor import ProcessTracker, WatchedSubprocess
 
@@ -141,7 +156,16 @@ def test_decoder_unions_match_the_handlers():
     replies = {reply for handler in SIDECAR_HANDLERS for reply in handler.replies}
     requests = {request for handler in SIDECAR_HANDLERS for request in handler.requests}
     # What the supervisor answers each request with, besides ErrorResponse. MaskSecret is not answered.
-    answers = {GetConnection: {ConnectionResult}, GetVariable: {VariableResult}, MaskSecret: set()}
+    answers = {
+        GetConnection: {ConnectionResult},
+        GetVariable: {VariableResult},
+        MaskSecret: set(),
+        GetXCom: {XComResult},
+        GetXComCount: {XComCountResponse},
+        GetXComSequenceItem: {XComSequenceIndexResult},
+        GetXComSequenceSlice: {XComSequenceSliceResult},
+        GetTICount: {TICount},
+    }
 
     assert len(calls) == len(set(calls)), "A call type is taken by more than one handler"
     assert _get_union_members(_ToSidecar) == {
@@ -151,6 +175,7 @@ def test_decoder_unions_match_the_handlers():
         *(answer for request in requests for answer in answers[request]),
     }
     assert _get_union_members(_FromSidecar) == {AwaitSidecarCall, *replies, *requests}
+    assert set(get_args(SidecarReply)) == replies
 
 
 @pytest.mark.parametrize(
@@ -227,6 +252,10 @@ def _decode_sent_call(stdin: socket.socket) -> dict:
     """Decode the body of the frame most recently sent to the Python sidecar's ``stdin`` mock."""
     frame = cast("MagicMock", stdin).sendall.call_args.args[0]
     return msgspec.msgpack.decode(frame[4:])[1]
+
+
+def _on_result(reply: SidecarReply) -> None:
+    """Stand in for the ``finish`` callback of a call, which the tests give a spec."""
 
 
 class TestPythonSidecar:
@@ -475,3 +504,209 @@ class TestPythonSidecarSendCall:
 
         assert cast("MagicMock", backend.stdin).sendall.call_count == 0
         on_result.assert_not_called()
+
+
+class _LoadingXCom(BaseXCom):
+    """Keeps a reference in the row, as an offloading backend does, and loads the value from it."""
+
+    @classmethod
+    def load_value(cls, stored):
+        return {"ref://nums": [10, 20]}[stored]
+
+
+def _mapped_task():
+    with DAG("d"):
+
+        @task
+        def nums():
+            return []
+
+        @task
+        def show(x): ...
+
+        return show.expand(x=nums().map(lambda n: n + 1)).operator
+
+
+def _make_request(entries: list[dict], map_index: int = 1) -> ResolveTaskArgs:
+    from airflow.sdk.api.datamodels._generated import DagRun, TIRunContext
+
+    ti = TaskInstance(
+        id=uuid7(),
+        task_id="show",
+        dag_id="d",
+        run_id="r",
+        try_number=1,
+        dag_version_id=uuid7(),
+        map_index=map_index,
+    )
+    ti_context = TIRunContext(
+        dag_run=DagRun.model_validate(
+            {
+                "dag_id": "d",
+                "run_id": "r",
+                "logical_date": "2024-12-01T01:00:00Z",
+                "data_interval_start": "2024-12-01T00:00:00Z",
+                "data_interval_end": "2024-12-01T01:00:00Z",
+                "run_after": "2024-12-01T01:00:00Z",
+                "start_date": "2024-12-01T01:00:00Z",
+                "clear_number": 0,
+                "run_type": "manual",
+                "state": "running",
+                "conf": None,
+                "consumed_asset_events": [],
+                "end_date": None,
+                "partition_key": None,
+            }
+        ),
+        max_tries=0,
+        arg_bindings=[TaskArgBinding.model_validate(entry) for entry in entries],
+        expanded_ti_count=2,
+    )
+    return ResolveTaskArgs(
+        ti=ti,
+        ti_context=ti_context,
+        bundle_info=BundleInfo(name="dags"),
+        dag_rel_path="mapped.py",
+    )
+
+
+class TestResolveTaskArgsInTheSidecar:
+    """The sidecar imports a Python Dag's task and resolves its arguments, as a Python task resolves itself."""
+
+    @pytest.fixture
+    def requests(self) -> list[str]:
+        return []
+
+    @pytest.fixture
+    def results(self) -> list[Any]:
+        return []
+
+    @pytest.fixture
+    def sidecar(self, requests):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(f"{request.method} {request.url.path}")
+            if request.url.path == "/xcoms/d/r/nums/return_value":
+                return httpx2.Response(200, json={"key": "return_value", "value": "ref://nums"})
+            return httpx2.Response(404, json={"detail": "not found"})
+
+        # The sidecar forks with the patches in place, so it loads this task and backend.
+        with (
+            patch("airflow.sdk.execution_time.xcom.XCom", _LoadingXCom),
+            # The task runner binds the backend when it is imported, and pulls XComs through it.
+            patch("airflow.sdk.execution_time.task_runner.XCom", _LoadingXCom),
+            patch(
+                "airflow.sdk.coordinators._sidecar.task_process_uses_exec",
+                autospec=True,
+                return_value=False,
+            ),
+            patch(
+                "airflow.sdk.execution_time.task_runner.load_dag_task",
+                autospec=True,
+                return_value=_mapped_task(),
+            ),
+        ):
+            proc = PythonSidecar.start(
+                id=uuid7(),
+                client=make_client(transport=httpx2.MockTransport(handle_request)),
+                logger=structlog.get_logger(logger_name="task"),
+                selector=selectors.DefaultSelector(),
+            )
+        yield proc
+        proc.stop()
+        proc.selector.close()
+
+    def test_resolves_the_element_of_this_map_index(self, sidecar, results, requests):
+        reply = _run_call(sidecar, results, _make_request([{"name": "x", "kind": "param"}]))
+
+        assert reply == ArgBindingsResult.model_validate(
+            {"bindings": [{"name": "x", "kind": "literal", "value": 21}]}
+        )
+        # The supervisor answered the read with the stored row, and the sidecar loaded it itself.
+        assert requests == ["GET /xcoms/d/r/nums/return_value"]
+
+    def test_says_how_a_task_that_cannot_be_resolved_ends(self, sidecar, results):
+        reply = _run_call(sidecar, results, _make_request([{"name": "other", "kind": "param"}]))
+
+        assert isinstance(reply, ArgBindingsFailed)
+        assert reply.outcome == "fail_without_retry"
+
+    def test_fails_the_task_with_retries_when_the_sidecar_exits_while_resolving(self, sidecar, results):
+        os.kill(sidecar.pid, signal.SIGKILL)
+
+        reply = _run_call(sidecar, results, _make_request([{"name": "x", "kind": "param"}]))
+
+        assert reply == ArgBindingsFailed(
+            outcome="fail",
+            error="The Python sidecar exited before it answered",
+        )
+
+
+class TestResolveTaskArgsSentToTheSidecar:
+    """Deterministic, non-forking tests for how ``send_call`` treats a request to resolve arguments."""
+
+    @pytest.fixture
+    def on_result(self):
+        return create_autospec(_on_result)
+
+    @pytest.fixture
+    def sidecar(self):
+        proc = PythonSidecar(
+            id=uuid7(),
+            pid=12345,
+            process=MagicMock(spec=ProcessTracker),
+            process_log=structlog.get_logger(logger_name="task"),
+            stdin=MagicMock(spec=socket.socket),
+            client=create_autospec(Client, instance=True),
+        )
+        proc._open_sockets[proc.stdin] = "requests"
+        yield proc
+        proc.selector.close()
+
+    def test_sends_only_the_fields_that_were_set(self, sidecar, on_result):
+        """A parameter's ``default`` means something by its presence alone, ``null`` included."""
+        request = _make_request(
+            [{"name": "a", "kind": "param"}, {"name": "b", "kind": "param", "default": None}]
+        )
+        sidecar._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
+
+        sidecar.send_call(request, on_result)
+
+        body = _decode_sent_call(sidecar.stdin)
+        assert body["type"] == "ResolveTaskArgs"
+        assert body["ti_context"]["arg_bindings"] == [
+            {"name": "a", "kind": "param"},
+            {"name": "b", "kind": "param", "default": None},
+        ]
+
+    def test_a_call_that_waits_fails_with_retries_when_the_process_exits(self, sidecar, on_result):
+        sidecar.send_call(_make_request([{"name": "x", "kind": "param"}]), on_result)
+
+        sidecar._on_socket_closed(sidecar.stdin)
+
+        on_result.assert_called_once_with(
+            ArgBindingsFailed(
+                outcome="fail",
+                error="The Python sidecar exited before it answered",
+            )
+        )
+
+    def test_a_stopped_sidecar_fails_the_request_it_never_answered(self, sidecar, on_result):
+        sidecar.send_call(_make_request([{"name": "x", "kind": "param"}]), on_result)
+        sidecar._open_sockets.clear()
+        sidecar._exit_code = 0
+
+        sidecar.stop()
+
+        on_result.assert_called_once_with(
+            ArgBindingsFailed(outcome="fail", error="The Python sidecar was stopped")
+        )
+
+    def test_the_replies_of_a_request_reach_the_caller(self, sidecar, on_result):
+        log = structlog.get_logger(logger_name="task")
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+        sidecar.send_call(_make_request([{"name": "x", "kind": "param"}]), on_result)
+        reply = ArgBindingsFailed(outcome="skip", error="nothing to load")
+
+        sidecar._handle_result(reply, log, req_id=2)
+
+        on_result.assert_called_once_with(reply)
