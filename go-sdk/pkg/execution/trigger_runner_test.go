@@ -47,6 +47,8 @@ type triggerSupervisor struct {
 	triggerErr string
 	// states are the answers to GetDagRunState in turn. The last one repeats.
 	states []string
+	// logs records the errors that the runtime logs.
+	logs errorLogs
 }
 
 func (s *triggerSupervisor) answer(req map[string]any) (body, errBody map[string]any) {
@@ -162,7 +164,7 @@ func runTriggerTask(
 	if adjust != nil {
 		adjust(details)
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(&supervisor.logs)
 	return RunTask(context.Background(), b, details, supervisor.comm(t), logger)
 }
 
@@ -317,7 +319,7 @@ func TestTriggerDagRunErrorRetries(t *testing.T) {
 	supervisor := &triggerSupervisor{triggerErr: "API_SERVER_ERROR"}
 
 	result := runTriggerTask(t, bundle.TriggerSpec{DagID: "downstream"}, supervisor, shouldRetry)
-	assertRetryTask(t, result, "API_SERVER_ERROR")
+	assertRetryTask(t, result, &supervisor.logs, "API_SERVER_ERROR")
 
 	result = runTriggerTask(t, bundle.TriggerSpec{DagID: "downstream"}, supervisor, nil)
 	assertTaskState(t, result, genmodels.TaskStateStateFailed)
@@ -328,7 +330,12 @@ func TestTriggerDagRunFailsWhenTheDagIsPaused(t *testing.T) {
 	spec := bundle.TriggerSpec{DagID: "downstream", FailWhenDagIsPaused: true}
 
 	paused := &triggerSupervisor{paused: true}
-	assertRetryTask(t, runTriggerTask(t, spec, paused, shouldRetry), "Dag downstream is paused")
+	assertRetryTask(
+		t,
+		runTriggerTask(t, spec, paused, shouldRetry),
+		&paused.logs,
+		"Dag downstream is paused",
+	)
 	assert.Equal(t, []string{"GetDag"}, paused.types(), "nothing is triggered")
 
 	running := &triggerSupervisor{}
@@ -362,7 +369,7 @@ func TestTriggerDagRunPollFailsOnAFailedState(t *testing.T) {
 
 	result := runTriggerTask(t, spec, supervisor, shouldRetry)
 
-	assertRetryTask(t, result, "downstream failed with failed state failed")
+	assertRetryTask(t, result, &supervisor.logs, "downstream failed with failed state failed")
 	assert.Equal(t, []time.Duration{poke, poke}, *slept)
 
 	supervisor = &triggerSupervisor{states: []string{"failed"}}
@@ -528,7 +535,7 @@ func TestTriggerDagRunRejectsAnInvalidSetting(t *testing.T) {
 
 	result := runTriggerTask(t, bundle.TriggerSpec{DagID: "downstream"}, supervisor, shouldRetry)
 
-	assertRetryTask(t, result, defaultDeferrableEnv)
+	assertRetryTask(t, result, &supervisor.logs, defaultDeferrableEnv)
 }
 
 func TestTriggerDagRunResume(t *testing.T) {
@@ -619,7 +626,7 @@ func TestTriggerDagRunResume(t *testing.T) {
 			if tc.wantRetry == "" {
 				assertSucceedTask(t, result)
 			} else {
-				assertRetryTask(t, result, tc.wantRetry)
+				assertRetryTask(t, result, &supervisor.logs, tc.wantRetry)
 			}
 			assert.Empty(t, supervisor.types(), "a resumed task triggers nothing")
 		})

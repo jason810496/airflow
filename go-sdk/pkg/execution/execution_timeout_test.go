@@ -105,9 +105,11 @@ func TestServeFailsWithoutRunningOnExecutionTimeoutEndToEnd(t *testing.T) {
 
 				assert.False(t, ran, "the task must not run")
 				assert.Empty(t, requests)
+				_, err = resolveExecutionTimeout(tt.fromContext)
+				assert.ErrorContains(t, err, tt.wantReason)
 				if shouldRetry {
 					assert.Equal(t, "RetryTask", terminal["type"])
-					assert.Contains(t, terminal["retry_reason"], tt.wantReason)
+					assert.NotContains(t, terminal, "retry_reason")
 				} else {
 					assert.Equal(t, "TaskState", terminal["type"])
 					assert.Equal(t, "failed", terminal["state"])
@@ -146,7 +148,7 @@ func TestServeFailsWhenTheSupervisorRejectsExecutionTimeoutEndToEnd(t *testing.T
 			}, requests)
 			if shouldRetry {
 				assert.Equal(t, "RetryTask", terminal["type"])
-				assert.Contains(t, terminal["retry_reason"], "GENERIC_ERROR")
+				assert.NotContains(t, terminal, "retry_reason")
 			} else {
 				assert.Equal(t, "TaskState", terminal["type"])
 				assert.Equal(t, "failed", terminal["state"])

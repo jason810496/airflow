@@ -21,7 +21,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -107,14 +106,14 @@ func runTriggerDagRun(
 	shouldRetry := details.TIContext.ShouldRetry
 	fail := func(message string) any {
 		logger.ErrorContext(ctx, "Task failed", "error", message)
-		return failTask(shouldRetry, errors.New(message))
+		return failTask(shouldRetry)
 	}
 	defer func() {
 		if r := recover(); r != nil {
 			logger.ErrorContext(ctx, "Recovered panic in task",
 				"error", r, "stack", string(debug.Stack()),
 			)
-			result = failTask(shouldRetry, fmt.Errorf("panic: %v", r))
+			result = failTask(shouldRetry)
 		}
 	}()
 	allowed := spec.AllowedStates

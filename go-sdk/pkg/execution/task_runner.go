@@ -112,7 +112,7 @@ func RunTask(
 				"key", key,
 				"error", err,
 			)
-			return failTask(details.TIContext.ShouldRetry, err)
+			return failTask(details.TIContext.ShouldRetry)
 		}
 	}
 
@@ -126,7 +126,7 @@ func RunTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
-		return failTask(details.TIContext.ShouldRetry, err)
+		return failTask(details.TIContext.ShouldRetry)
 	}
 
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
@@ -141,7 +141,7 @@ func RunTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
-		return failTask(details.TIContext.ShouldRetry, err)
+		return failTask(details.TIContext.ShouldRetry)
 	}
 
 	return executeTask(ctx, task, args, details.TIContext.ShouldRetry, logger)
@@ -159,12 +159,9 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 
 // failTask returns the terminal body for a task that fails before it runs: RetryTask when
 // ti_context.should_retry is set, otherwise a FAILED TaskState.
-func failTask(shouldRetry bool, err error) any {
+func failTask(shouldRetry bool) any {
 	if shouldRetry {
-		return genmodels.RetryTask{
-			EndDate:     genmodels.Time(time.Now().UTC()),
-			RetryReason: err.Error(),
-		}
+		return genmodels.RetryTask{EndDate: genmodels.Time(time.Now().UTC())}
 	}
 	return genmodels.TaskState{
 		State:   genmodels.TaskStateStateFailed,
@@ -284,10 +281,7 @@ func executeTask(
 				"stack", string(debug.Stack()),
 			)
 			if shouldRetry {
-				result = genmodels.RetryTask{
-					EndDate:     genmodels.Time(time.Now().UTC()),
-					RetryReason: fmt.Sprintf("panic: %v", r),
-				}
+				result = genmodels.RetryTask{EndDate: genmodels.Time(time.Now().UTC())}
 			} else {
 				result = genmodels.TaskState{
 					State:   genmodels.TaskStateStateFailed,
@@ -303,10 +297,7 @@ func executeTask(
 		// A task that fails when ti_context.should_retry is set is reported as
 		// UP_FOR_RETRY via RetryTask; otherwise it terminates as FAILED.
 		if shouldRetry {
-			return genmodels.RetryTask{
-				EndDate:     genmodels.Time(time.Now().UTC()),
-				RetryReason: err.Error(),
-			}
+			return genmodels.RetryTask{EndDate: genmodels.Time(time.Now().UTC())}
 		}
 		return genmodels.TaskState{
 			State:   genmodels.TaskStateStateFailed,

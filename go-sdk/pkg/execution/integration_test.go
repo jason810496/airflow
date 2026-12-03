@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,13 +57,43 @@ func assertTaskState(t *testing.T, result any, want genmodels.TaskStateState) {
 	assert.Equal(t, want, ts.State)
 }
 
-// assertRetryTask asserts RunTask produced a RetryTask body whose retry_reason
-// contains reasonSubstr.
-func assertRetryTask(t *testing.T, result any, reasonSubstr string) {
+// errorLogs is a slog.Handler that records the "error" attribute of each record.
+type errorLogs struct {
+	mu     sync.Mutex
+	errors []string
+}
+
+func (h *errorLogs) Enabled(context.Context, slog.Level) bool { return true }
+func (h *errorLogs) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h *errorLogs) WithGroup(string) slog.Handler            { return h }
+
+func (h *errorLogs) Handle(_ context.Context, r slog.Record) error {
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "error" {
+			h.mu.Lock()
+			h.errors = append(h.errors, fmt.Sprint(a.Value.Any()))
+			h.mu.Unlock()
+		}
+		return true
+	})
+	return nil
+}
+
+// assertRetryTask asserts RunTask produced a RetryTask body with no retry_reason, and logged an
+// error that contains wantError.
+func assertRetryTask(t *testing.T, result any, logs *errorLogs, wantError string) {
 	t.Helper()
 	rt, ok := result.(genmodels.RetryTask)
 	require.True(t, ok, "expected RetryTask, got %T", result)
-	assert.Contains(t, ifaceString(rt.RetryReason), reasonSubstr)
+	assert.Nil(t, rt.RetryReason, "retry_reason is left for a retry policy")
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	for _, logged := range logs.errors {
+		if strings.Contains(logged, wantError) {
+			return
+		}
+	}
+	t.Errorf("no logged error contains %q, got %q", wantError, logs.errors)
 }
 
 // --- Test task functions ---
@@ -168,11 +199,12 @@ func TestTaskRunnerRetry(t *testing.T) {
 	details.TIContext.ShouldRetry = true
 	details.TIContext.MaxTries = 3
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logs := &errorLogs{}
+	logger := slog.New(logs)
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
-	assertRetryTask(t, result, "task failed intentionally")
+	assertRetryTask(t, result, logs, "task failed intentionally")
 }
 
 func TestTaskRunnerTaskNotFound(t *testing.T) {
@@ -215,11 +247,12 @@ func TestTaskRunnerPanicRetry(t *testing.T) {
 	details.TIContext.ShouldRetry = true
 	details.TIContext.MaxTries = 3
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logs := &errorLogs{}
+	logger := slog.New(logs)
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
-	assertRetryTask(t, result, "panic: something went wrong")
+	assertRetryTask(t, result, logs, "something went wrong")
 }
 
 func TestTaskRunnerBindsArgs(t *testing.T) {
@@ -483,11 +516,12 @@ func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
 	)
 	details.TIContext.ShouldRetry = true
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logs := &errorLogs{}
+	logger := slog.New(logs)
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
-	assertRetryTask(t, result, `unknown kind "template"`)
+	assertRetryTask(t, result, logs, `unknown kind "template"`)
 }
 
 // A handler taking an airflow.Context gets on that one value everything
@@ -1246,7 +1280,7 @@ func TestServeFailsWhenItCannotClearAnXComEndToEnd(t *testing.T) {
 			}}, requests, "the runtime stops at the first XCom it cannot delete")
 			if shouldRetry {
 				assert.Equal(t, "RetryTask", terminal["type"])
-				assert.Contains(t, terminal["retry_reason"], "API_SERVER_ERROR")
+				assert.NotContains(t, terminal, "retry_reason")
 			} else {
 				assert.Equal(t, "TaskState", terminal["type"])
 				assert.Equal(t, "failed", terminal["state"])
