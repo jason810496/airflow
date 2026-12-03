@@ -376,7 +376,7 @@ async function handleTask(
       error: message,
       ...(stack !== undefined && { stack }),
     });
-    return buildFailureResponse(details, message, ending);
+    return buildFailureResponse(details, ending);
   };
   let task: BundleTask | undefined;
   try {
@@ -468,7 +468,7 @@ async function bindArgs(
       task_id: scope.ctx.taskId,
       error: message,
     });
-    return buildFailureResponse(details, message);
+    return buildFailureResponse(details);
   }
 }
 
@@ -517,7 +517,7 @@ async function runHandler(
       // call actually delivered.
       bound_args: bound.names,
     });
-    return buildFailureResponse(details, message);
+    return buildFailureResponse(details);
   }
 }
 
@@ -541,7 +541,6 @@ async function sendSupervisorResponse(
 
 function buildFailureResponse(
   details: StartupDetails,
-  message: string,
   {
     retry = true,
     loopDecision,
@@ -552,7 +551,6 @@ function buildFailureResponse(
     return {
       type: "RetryTask",
       end_date: endDate,
-      retry_reason: message.slice(0, 500),
     };
   }
   return {

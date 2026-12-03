@@ -410,10 +410,9 @@ describe("coordinator runtime integration", () => {
       }),
     );
 
-    expect(result.firstResponse!.body).toMatchObject({
-      type: "RetryTask",
-      retry_reason: "boom",
-    });
+    expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+    expect(result.firstResponse!.body).not.toHaveProperty("retry_reason");
+    expect(result.logRecords.some((r) => r["error"] === "boom")).toBe(true);
   });
 
   it.each([
@@ -431,7 +430,8 @@ describe("coordinator runtime integration", () => {
       makeStartupDetails("throws_non_error", "test_dag", "r1", { should_retry: true }),
     );
 
-    expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask", retry_reason: reason });
+    expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+    expect(result.logRecords.some((r) => r["error"] === reason)).toBe(true);
   });
 
   it("dispatches to a task handler registered for a Python-owned Dag", async () => {
@@ -703,10 +703,8 @@ describe("coordinator runtime integration", () => {
     );
 
     expect(sawAbort).toBe(true);
-    expect(result.firstResponse!.body).toMatchObject({
-      type: "RetryTask",
-      retry_reason: "interrupted",
-    });
+    expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+    expect(result.logRecords.some((r) => r["error"] === "interrupted")).toBe(true);
     expect(result.runtimeRequests.filter((r) => r.type === "SetXCom")).toHaveLength(0);
   });
 
@@ -1133,10 +1131,10 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "TriggerDagRun failed: API_SERVER_ERROR",
-      });
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(
+        result.logRecords.some((r) => r["error"] === "TriggerDagRun failed: API_SERVER_ERROR"),
+      ).toBe(true);
     });
 
     it("refuses to trigger a paused Dag when failWhenDagIsPaused is set", async () => {
@@ -1195,10 +1193,10 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "downstream failed with failed state failed",
-      });
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(
+        result.logRecords.some((r) => r["error"] === "downstream failed with failed state failed"),
+      ).toBe(true);
     });
 
     it("defers to DagStateTrigger with the kwargs Python's serializer writes", async () => {
@@ -1353,10 +1351,8 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Trigger timeout",
-      });
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(result.logRecords.some((r) => r["error"] === "Trigger timeout")).toBe(true);
       expect(
         result.logRecords.some((r) =>
           String(r["event"]).includes("Task could not be resumed:\nTraceback"),
@@ -1566,10 +1562,8 @@ describe("coordinator runtime integration", () => {
         const result = await parkedWith("sign_off", { should_retry: true });
 
         expect(requestsOf(result, "CreateHITLDetailPayload")).toEqual([]);
-        expect(result.firstResponse!.body).toMatchObject({
-          type: "RetryTask",
-          retry_reason: reason,
-        });
+        expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+        expect(result.logRecords.some((r) => r["error"] === reason)).toBe(true);
       },
     );
 
@@ -1582,10 +1576,12 @@ describe("coordinator runtime integration", () => {
       const result = await parkedWith("sign_off", { should_retry: true });
 
       expect(requestsOf(result, "CreateHITLDetailPayload")).toEqual([]);
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: 'The body of task "sign_off" has to be a string or null',
-      });
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(
+        result.logRecords.some(
+          (r) => r["error"] === 'The body of task "sign_off" has to be a string or null',
+        ),
+      ).toBe(true);
     });
 
     it("resumes with the response without writing the request again", async () => {
@@ -1732,7 +1728,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it.each([
-      ["retries", true, { type: "RetryTask", retry_reason: "Response timed out: no response" }],
+      ["retries", true, { type: "RetryTask" }],
       ["fails", false, { type: "TaskState", state: "failed" }],
     ])("%s when the timeout passes without defaults", async (_label, shouldRetry, outcome) => {
       testDag.task("decide", approval({ subject: "Go?", responseTimeout: 60 }))();
@@ -1755,7 +1751,8 @@ describe("coordinator runtime integration", () => {
         { should_retry: true },
       );
 
-      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask", retry_reason: "boom" });
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(result.logRecords.some((r) => r["error"] === "boom")).toBe(true);
     });
 
     it.each<[string, Record<string, unknown>]>([
@@ -1833,12 +1830,11 @@ describe("coordinator runtime integration", () => {
           should_retry: true,
         });
 
-        expect(result.firstResponse!.body).toMatchObject({
-          type: "RetryTask",
-          retry_reason:
-            `params_input ${JSON.stringify(received.split(","))} does not match params ` +
-            '["region","retries"]',
-        });
+        expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+        const expected =
+          `params_input ${JSON.stringify(received.split(","))} does not match params ` +
+          '["region","retries"]';
+        expect(result.logRecords.some((r) => r["error"] === expected)).toBe(true);
         expect(result.runtimeRequests).toEqual([]);
       });
     });
@@ -2257,10 +2253,8 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "cannot decide",
-      });
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(result.logRecords.some((r) => r["error"] === "cannot decide")).toBe(true);
     });
 
     it("logs what a throwing until handler was called with, in the one failure record", async () => {
