@@ -39,7 +39,10 @@ Python has no equivalent of the second, but a Go rule policy needs both.
 ## Decision
 
 1. **`RetryPolicy` is a `DagSpec` and `TaskSpec` field.** On `DagSpec` it applies to every task
-   that sets none. The serializer sets `has_retry_policy` on each task that ends up with a policy.
+   that sets none. The serializer sets `has_retry_policy` on each task that ends up with a policy,
+   and the generated `TaskSpec` has no `HasRetryPolicy` field. `RetryPolicy` is a hand-written
+   field and `has_retry_policy` is on the generator's exclusion list, the rule ADR-0008 sets for
+   such fields.
 2. **Everything is exported from the `airflow` package.** The code lives in an internal
    `internal/retry` package, and `airflow` re-exports it with type aliases and thin wrapper
    functions (core ADR-0021 decision 13). The exported names carry a `Retry` or `Decide` prefix,
@@ -51,23 +54,30 @@ Python has no equivalent of the second, but a Go rule policy needs both.
    pointer, since a zero delay is a valid immediate retry. `MaxReschedules` and
    `RescheduleTimeout` are plain values where zero means unset, since Python rejects zero for both
    (at least one reschedule, and a positive timeout). `DecideReschedule` panics when both are zero
-   or either is negative, since a Dag that builds such a decision is a programming error.
+   or either is negative, and `WithRetryDelay` panics on a negative duration, since a Dag that
+   builds such a decision is a programming error. `DecideDefault` takes no reason, and the
+   runtime sets `Reason` on a `default` from a Python reference's reply (core ADR-0021 decision 2).
 5. **`airflow.RetryOn[T]` and `airflow.RetryOnIs` build rules.** `RetryOn[T]` matches when
    `errors.As` finds a `T` on the error's chain. `RetryOnIs` matches when `errors.Is(err, target)`
    is true. `airflow.RetryOtherwise` matches any error, so it goes last. `airflow.RetryRules`
    tries rules in order, and returns `DecideDefault()` when none matches.
-6. **`airflow.RetryChain` composes policies.** The first decision other than `default` wins. A
-   policy that panics counts as `default`, which the runtime recovers and logs, as core ADR-0021
-   decision 4 says for a policy that throws.
-7. **`airflow.FailTask(err)` fails the task without consulting the policy.** It wraps `err` in an
+6. **`airflow.RetryChain` composes policies.** It panics when it gets none. The first decision
+   other than `default` wins. `RetryChain` recovers a panic in each member, which counts as
+   `default`, so the next member is still asked, as core ADR-0021 decision 4 says for a policy
+   that throws. The runtime also recovers a panic in a policy that is not in a chain.
+   `RetryContext.Context` is not cancelled by the task's SIGTERM (core ADR-0021 decision 6).
+7. **A task panic reaches the policy as an error.** The runtime recovers it and passes the panic
+   value when it is an `error`, and otherwise an error with the value's text, as core ADR-0021
+   decision 6 says.
+8. **`airflow.FailTask(err)` fails the task without consulting the policy.** It wraps `err` in an
    `*airflow.FailTaskError`, which the runtime finds with `errors.As`, so it can be wrapped again
    on the way up.
-8. **A TaskHandler takes no policy.** `airflow.TaskHandler(dagID, taskID, fn)` has no spec
+9. **A TaskHandler takes no policy.** `airflow.TaskHandler(dagID, taskID, fn)` has no spec
    argument, so there is nowhere to set one. A stub TaskHandler gets no retry policy for now (core
    ADR-0021 decision 9).
-9. **The runtime reports an error's type as core ADR-0021 decision 7 says.** `error_types` lists
-   the type of each error on the `errors.Unwrap` chain as its package path and type name, such as
-   `*net/url.Error`. A joined error contributes the types of its first branch only.
+10. **The runtime reports an error's type as core ADR-0021 decision 7 says.** `error_types` lists
+    the type of each error that `errors.As` walks, in the same depth-first order and through every
+    branch of a joined error, as its package path and type name, such as `*net/url.Error`.
 
 ## Signatures
 
@@ -167,6 +177,7 @@ func newOrdersDag() *airflow.DagRef {
     })
 
     orders := dag.Task(fetchOrders, airflow.TaskSpec{
+        TaskID:  "fetch_orders",
         Retries: 5,
         RetryPolicy: airflow.RetryPolicyFunc(func(ctx airflow.RetryContext, err error) airflow.RetryDecision {
             var rl *RateLimitError
