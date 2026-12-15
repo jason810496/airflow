@@ -74,6 +74,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
     AddExternalClearTargetField,
+    AddMappedStubArgBindings,
     AddParamsToTIRunContext,
     AddRegionToXComFilterParams,
     MakeVariableValueNonNullable,
@@ -94,6 +95,7 @@ bundle = VersionBundle(
         ResolveCallbackTokenTeam,
         AddRegionToXComFilterParams,
         AddParamsToTIRunContext,
+        AddMappedStubArgBindings,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(

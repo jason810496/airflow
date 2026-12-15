@@ -85,6 +85,21 @@ class TestExecutionTimeoutBackwardCompat:
 
 
 @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_mapped_stub_arg_bindings_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    schemas = response.json()["components"]["schemas"]
+    has_mapped = version == "2027-02-28"
+    assert ("needs_mapped_length" in schemas["TIRunContext"]["properties"]) == has_mapped
+    for kind in ("XComSequenceArgBinding", "ParamArgBinding", "KwargsArgBinding"):
+        assert (kind in schemas) == has_mapped
+    bindings = schemas["TaskArgBinding"]["discriminator"]["mapping"]
+    assert set(bindings) == (
+        {"xcom", "literal", "sequence", "param", "kwargs"} if has_mapped else {"xcom", "literal"}
+    )
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
 def test_params_schema_by_version(client, version):
     response = client.get(f"/execution/openapi.json?version={version}")
     assert response.status_code == 200

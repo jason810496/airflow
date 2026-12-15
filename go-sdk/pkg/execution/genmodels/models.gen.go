@@ -20,6 +20,35 @@ package genmodels
 
 type ArgBindings []TaskArgBinding
 
+// The Python sidecar could not resolve a mapped task's arguments, and what to do
+// about it.
+type ArgBindingsFailed struct {
+	// Error corresponds to the JSON schema field "error".
+	Error string `msgpack:"error"`
+
+	// Outcome corresponds to the JSON schema field "outcome".
+	Outcome ArgBindingsFailedOutcome `msgpack:"outcome"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+type ArgBindingsFailedOutcome string
+
+const ArgBindingsFailedOutcomeFail ArgBindingsFailedOutcome = "fail"
+const ArgBindingsFailedOutcomeFailWithoutRetry ArgBindingsFailedOutcome = "fail_without_retry"
+const ArgBindingsFailedOutcomeSkip ArgBindingsFailedOutcome = "skip"
+
+// A mapped task's arguments at this map index, as the Python sidecar resolved
+// them.
+type ArgBindingsResult struct {
+	// Bindings corresponds to the JSON schema field "bindings".
+	Bindings []interface{} `msgpack:"bindings"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 type ArgValueSchema map[string]JsonValue
 
 // Schema for AssetAliasModel used in AssetEventDagRunReference.
@@ -345,6 +374,8 @@ type DRCount struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+type Dag map[string]JsonValue
 
 // A Class with information about the success/failure DAG callback to be executed.
 type DagCallbackRequest struct {
@@ -1281,6 +1312,16 @@ type GetXComSequenceSlice struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+// The expand argument of an enclosing mapped task group that a “param“ binding
+// reads.
+type GroupArg struct {
+	// GroupID corresponds to the JSON schema field "group_id".
+	GroupID string `msgpack:"group_id"`
+
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+}
+
 // Response to CreateHITLDetailPayload request.
 type HITLDetailRequestResult struct {
 	// AssignedUsers corresponds to the JSON schema field "assigned_users".
@@ -1357,6 +1398,15 @@ type InactiveAssetsResult struct {
 type JsonSchema map[string]JsonValue
 
 type JsonValue interface{}
+
+// A Dag definition's own task only: this index's “expand_kwargs()“ dict, which
+// the runtime spreads.
+//
+// Has no name; the binding it resolves to is named “**“.
+type KwargsArgBinding struct {
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `msgpack:"kind"`
+}
 
 // Lazily build information from the serialized DAG structure.
 //
@@ -1454,6 +1504,24 @@ type OKResponse struct {
 }
 
 type OutletEvents []map[string]interface{}
+
+// A parameter whose value differs per map index.
+type ParamArgBinding struct {
+	// Default corresponds to the JSON schema field "default".
+	Default interface{} `msgpack:"default,omitempty"`
+
+	// GroupArg corresponds to the JSON schema field "group_arg".
+	GroupArg *GroupArg `msgpack:"group_arg,omitempty"`
+
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `msgpack:"kind"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `msgpack:"name"`
+
+	// ValueSchema corresponds to the JSON schema field "value_schema".
+	ValueSchema *ArgValueSchema `msgpack:"value_schema,omitempty"`
+}
 
 type Params map[string]interface{}
 
@@ -1567,6 +1635,46 @@ type RescheduleTask struct {
 type ResendLoggingFD struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
+}
+
+// Have the Python sidecar resolve a Dag definition's task arguments at this map
+// index.
+type ResolveArgBindings struct {
+	// Dag corresponds to the JSON schema field "dag".
+	Dag Dag `msgpack:"dag"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// A task argument at one map index, with what the runtime still has to do to it.
+type ResolvedLiteralArgBinding struct {
+	// ApplyMap corresponds to the JSON schema field "apply_map".
+	ApplyMap bool `msgpack:"apply_map,omitempty"`
+
+	// Fallback corresponds to the JSON schema field "fallback".
+	Fallback interface{} `msgpack:"fallback,omitempty"`
+
+	// FromDefault corresponds to the JSON schema field "from_default".
+	FromDefault interface{} `msgpack:"from_default,omitempty"`
+
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `msgpack:"kind"`
+
+	// Kwarg corresponds to the JSON schema field "kwarg".
+	Kwarg interface{} `msgpack:"kwarg,omitempty"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `msgpack:"name"`
+
+	// Spread corresponds to the JSON schema field "spread".
+	Spread bool `msgpack:"spread,omitempty"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value interface{} `msgpack:"value,omitempty"`
+
+	// ValueSchema corresponds to the JSON schema field "value_schema".
+	ValueSchema *ArgValueSchema `msgpack:"value_schema,omitempty"`
 }
 
 // Update a task instance state to up_for_retry.
@@ -1808,6 +1916,9 @@ type TIRunContext struct {
 	// MultiTeam corresponds to the JSON schema field "multi_team".
 	MultiTeam bool `msgpack:"multi_team,omitempty"`
 
+	// NeedsMappedLength corresponds to the JSON schema field "needs_mapped_length".
+	NeedsMappedLength interface{} `msgpack:"needs_mapped_length,omitempty"`
+
 	// NextKwargs corresponds to the JSON schema field "next_kwargs".
 	NextKwargs *NextKwargs `msgpack:"next_kwargs,omitempty"`
 
@@ -2002,6 +2113,22 @@ type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
 const TaskStateStateRemoved TaskStateState = "removed"
+
+type VersionData map[string]interface{}
+
+type Warnings []interface{}
+
+type TriggerKwargs map[string]interface{}
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
 const TaskStateStateSkipped TaskStateState = "skipped"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
@@ -2053,8 +2180,6 @@ type TriggerDagRun struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
-type TriggerKwargs map[string]interface{}
-
 type UpdateDagRunNote struct {
 	// Note corresponds to the JSON schema field "note".
 	Note interface{} `msgpack:"note"`
@@ -2100,19 +2225,6 @@ type VariableKeysResult struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-type VersionData map[string]interface{}
-
-type Warnings []interface{}
-
 type VariableResult struct {
 	// Key corresponds to the JSON schema field "key".
 	Key string `msgpack:"key"`
@@ -2157,6 +2269,21 @@ type XComResult struct {
 
 	// Value corresponds to the JSON schema field "value".
 	Value interface{} `msgpack:"value"`
+}
+
+// A mapped producer's whole output, read as a lazy sequence.
+type XComSequenceArgBinding struct {
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `msgpack:"kind"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `msgpack:"name"`
+
+	// TaskID corresponds to the JSON schema field "task_id".
+	TaskID string `msgpack:"task_id"`
+
+	// ValueSchema corresponds to the JSON schema field "value_schema".
+	ValueSchema *ArgValueSchema `msgpack:"value_schema,omitempty"`
 }
 
 type XComSequenceIndexResult struct {
