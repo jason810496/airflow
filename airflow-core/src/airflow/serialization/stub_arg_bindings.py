@@ -164,6 +164,14 @@ def _normalize_temporal_annotation(annotation: Any) -> Any:
     return annotation
 
 
+def _mentions_object_storage_path(annotation: Any) -> bool:
+    from airflow.sdk import ObjectStoragePath  # noqa: SDK001
+
+    if isinstance(annotation, type):
+        return issubclass(annotation, ObjectStoragePath)
+    return any(_mentions_object_storage_path(arg) for arg in typing.get_args(annotation))
+
+
 def _infer_value_schema(annotation: Any) -> dict[str, Any] | None:
     """
     Build the JSON-schema fragment for one stub parameter annotation, via pydantic.
@@ -172,9 +180,12 @@ def _infer_value_schema(annotation: Any) -> dict[str, Any] | None:
     open-vocabulary JSON schema. Returns ``None`` when the annotation constrains nothing
     (missing, ``Any``, bare ``None``) or pydantic cannot generate a schema for it; the
     binding then omits ``value_schema`` and the foreign runtime falls back to a
-    decode-only check.
+    decode-only check. An ``ObjectStoragePath`` is also unconstrained, because its value
+    is a serde envelope that the class's own schema does not describe.
     """
     if annotation is Parameter.empty or annotation is None or annotation is Any:
+        return None
+    if _mentions_object_storage_path(annotation):
         return None
     if annotation is type(None):
         # get_type_hints normalizes a bare ``None`` annotation to NoneType; a parameter
@@ -330,6 +341,10 @@ def build_arg_bindings(op: DecoratedOperator) -> list[ArgBindingEntry] | None:
     always the stub function's parameter name, so a foreign runtime can bind by name in addition to the
     positional order.
 
+    An ``ObjectStoragePath`` argument is bound as the ``literal`` of its serde envelope, which a language
+    SDK decodes back into a path. Only a direct argument is converted; a path nested in a collection is
+    not JSON and is rejected.
+
     Returns ``None`` for argless calls: the binding contract (including the signature checks
     below) applies only once a TaskFlow call actually passes arguments, so pre-TaskFlow stub
     Dags whose call arguments were always ignored keep serializing.
@@ -341,12 +356,18 @@ def build_arg_bindings(op: DecoratedOperator) -> list[ArgBindingEntry] | None:
     if not op_args and not op_kwargs:
         return None
 
+    from airflow.sdk import ObjectStoragePath  # noqa: SDK001
+    from airflow.sdk.serde import serialize  # noqa: SDK001
+
     op_signature = signature(python_callable)
     _validate_stub_signature(op_signature, op.task_id)
 
     bound = op_signature.bind(*op_args, **op_kwargs)
     explicitly_bound = set(bound.arguments)
     bound.apply_defaults()
+    for name, value in bound.arguments.items():
+        if isinstance(value, ObjectStoragePath):
+            bound.arguments[name] = serialize(value)
 
     args = {
         name: _build_node(value)

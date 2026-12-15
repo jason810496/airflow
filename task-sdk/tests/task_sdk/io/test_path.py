@@ -503,6 +503,45 @@ class TestLocalPath:
         assert store == d
 
 
+class TestDeserialize:
+    def test_deserialize_without_kwargs(self):
+        data = {"path": "s3://aws_default@bucket/key", "conn_id": "aws_default"}
+
+        o = ObjectStoragePath.deserialize(data, 1)
+
+        assert o == ObjectStoragePath("s3://aws_default@bucket/key")
+        assert o.conn_id == "aws_default"
+        assert o.storage_options == {}
+
+    def test_deserialize_without_conn_id(self):
+        o = ObjectStoragePath.deserialize({"path": "file:///bucket/key", "kwargs": {}}, 1)
+
+        assert o == ObjectStoragePath("file:///bucket/key")
+        assert o.conn_id is None
+
+    def test_deserialize_keeps_its_input(self):
+        data = {"path": "file:///bucket/key", "conn_id": None, "kwargs": {"my_setting": "foo"}}
+        expected = {"path": "file:///bucket/key", "conn_id": None, "kwargs": {"my_setting": "foo"}}
+
+        o = ObjectStoragePath.deserialize(data, 1)
+
+        assert data == expected
+        assert o.storage_options == {"my_setting": "foo"}
+
+    def test_deserialize_newer_version_is_rejected(self):
+        with pytest.raises(ValueError, match="Cannot deserialize version 2"):
+            ObjectStoragePath.deserialize({"path": "file:///bucket/key", "kwargs": {}}, 2)
+
+    def test_serde_round_trip_keeps_conn_id_and_kwargs(self):
+        o = ObjectStoragePath("s3://aws_default@bucket/key", endpoint_url="http://localhost:4566")
+
+        d = ObjectStoragePath.deserialize(o.serialize(), 1)
+
+        assert d == o
+        assert d.conn_id == "aws_default"
+        assert d.storage_options == {"endpoint_url": "http://localhost:4566"}
+
+
 class TestBackwardsCompatibility:
     @pytest.fixture(autouse=True)
     def reset(self):

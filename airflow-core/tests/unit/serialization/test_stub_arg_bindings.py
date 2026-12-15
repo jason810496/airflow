@@ -25,8 +25,9 @@ import pendulum
 import pytest
 
 from airflow.providers.standard.decorators.stub import stub
-from airflow.sdk import DAG, task_group
+from airflow.sdk import DAG, ObjectStoragePath, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.serde import deserialize
 from airflow.serialization.stub_arg_bindings import (
     _infer_value_schema,
     build_arg_bindings,
@@ -76,6 +77,8 @@ from airflow.serialization.stub_arg_bindings import (
             id="literal",
         ),
         pytest.param(Any, None, id="any"),
+        pytest.param(ObjectStoragePath, None, id="object-storage-path"),
+        pytest.param(ObjectStoragePath | None, None, id="optional-object-storage-path"),
         pytest.param(None, None, id="none"),
         pytest.param(type(None), None, id="nonetype"),
         pytest.param(
@@ -780,3 +783,85 @@ class TestLoopStubArgBindings:
             create_loop(body, max_iterations=3)
 
         assert self.get_binding(captured["review"]) == ("xcom", "fn_extract")
+
+
+class TestObjectStoragePathArgBindings:
+    """An ``ObjectStoragePath`` argument is bound as the literal of its serde envelope."""
+
+    @staticmethod
+    def get_entries(fn, *args, **kwargs):
+        with DAG(dag_id="d"):
+            result = stub(fn)(*args, **kwargs)
+        return build_arg_bindings(result.operator)
+
+    def test_path_argument_is_bound_as_its_envelope(self):
+        def fn_consume(source: ObjectStoragePath): ...
+
+        path = ObjectStoragePath("s3://aws_default@bucket/dir/key.txt")
+
+        (entry,) = self.get_entries(fn_consume, path)
+
+        assert entry["kind"] == "literal"
+        assert "value_schema" not in entry
+        assert entry["value"] == {
+            "__classname__": "airflow.sdk.io.path.ObjectStoragePath",
+            "__version__": 1,
+            "__data__": {
+                "path": "s3://aws_default@bucket/dir/key.txt",
+                "conn_id": "aws_default",
+                "kwargs": {},
+            },
+        }
+        assert deserialize(entry["value"]) == path
+
+    def test_local_path_argument_is_bound_as_its_envelope(self):
+        def fn_consume(source: ObjectStoragePath): ...
+
+        (entry,) = self.get_entries(fn_consume, source=ObjectStoragePath("file:///tmp/x"))
+
+        assert entry["value"]["__data__"] == {"path": "file:///tmp/x", "conn_id": None, "kwargs": {}}
+
+    def test_storage_options_travel_in_the_envelope(self):
+        def fn_consume(source: ObjectStoragePath): ...
+
+        path = ObjectStoragePath("s3://aws_default@bucket/key", endpoint_url="http://localhost:4566")
+
+        (entry,) = self.get_entries(fn_consume, path)
+
+        assert entry["value"]["__data__"]["kwargs"] == {"endpoint_url": "http://localhost:4566"}
+
+    def test_path_default_is_bound_as_its_envelope(self):
+        default_path = ObjectStoragePath("file:///tmp/x")
+
+        def fn_consume(n: int, source=default_path): ...
+
+        n, source = self.get_entries(fn_consume, 1)
+
+        assert n["value"] == 1
+        assert source["kind"] == "literal"
+        assert source["from_default"] is True
+        assert source["value"]["__classname__"] == "airflow.sdk.io.path.ObjectStoragePath"
+
+    def test_path_next_to_other_literals_and_upstream_outputs(self):
+        def fn_consume(source: ObjectStoragePath, label: str, upstream: dict): ...
+
+        with DAG(dag_id="d"):
+            result = stub(fn_consume)(ObjectStoragePath("file:///tmp/x"), "a", stub(fn_extract)())
+
+        source, label, upstream = build_arg_bindings(result.operator)
+        assert source["kind"] == "literal"
+        assert label["value"] == "a"
+        assert upstream["kind"] == "xcom"
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            pytest.param(lambda path: [path], id="list"),
+            pytest.param(lambda path: {"source": path}, id="dict"),
+        ],
+    )
+    def test_path_nested_in_a_collection_is_rejected(self, make):
+        def fn_consume(sources): ...
+
+        with pytest.raises(ValueError, match="not JSON-serializable"):
+            self.get_entries(fn_consume, make(ObjectStoragePath("file:///tmp/x")))

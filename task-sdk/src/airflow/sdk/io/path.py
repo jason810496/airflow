@@ -494,11 +494,7 @@ class ObjectStoragePath(ProxyUPath):
         if version > cls.__version__:
             raise ValueError(f"Cannot deserialize version {version} with version {cls.__version__}.")
 
-        _kwargs = data.pop("kwargs")
-        path = data.pop("path")
-        conn_id = data.pop("conn_id", None)
-
-        return ObjectStoragePath(path, conn_id=conn_id, **_kwargs)
+        return ObjectStoragePath(data["path"], conn_id=data.get("conn_id"), **(data.get("kwargs") or {}))
 
     def __str__(self):
         if self.protocol and self.conn_id:

@@ -3928,6 +3928,29 @@ def test_mapped_stub_none_default_survives_the_json_round_trip():
     assert "default" not in z, "partial() sets z, so its default is never read"
 
 
+def test_stub_task_object_storage_path_arg_round_trip():
+    """An ``ObjectStoragePath`` argument of a stub task is stored as its serde envelope and decodes back."""
+    from airflow.sdk import ObjectStoragePath, task
+    from airflow.sdk.serde import deserialize
+
+    path = ObjectStoragePath("s3://aws_default@bucket/dir/key.txt")
+
+    with DAG(dag_id="path_arg_dag", schedule=None) as dag:
+
+        @task.stub
+        def consume(source: ObjectStoragePath): ...
+
+        consume(path)
+
+    ser_dag = json.loads(json.dumps(DagSerialization.to_dict(dag)))
+    DagSerialization.validate_schema(ser_dag)
+
+    (binding,) = DagSerialization.from_dict(ser_dag).task_dict["consume"].arg_bindings
+    assert binding["kind"] == "literal"
+    assert binding["value"]["__classname__"] == "airflow.sdk.io.path.ObjectStoragePath"
+    assert deserialize(binding["value"]) == path
+
+
 def test_mapped_stub_literal_dict_expand_value_keeps_key_order():
     """Resolution reads the order the Dag file wrote, so the serialized expand input must keep it."""
     from airflow.sdk import task
