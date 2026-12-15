@@ -22,9 +22,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskClient, TaskStateStore } from "../../src/sdk/client.js";
 import type { JsonValue } from "../../src/sdk/client-types.js";
 import { executeResumable, type ResumableJob } from "../../src/sdk/resumable.js";
+import { DURABLE_RECORD_KEY } from "../../src/sdk/resumable-record.js";
 import { runInTaskScope, type TaskContext } from "../../src/sdk/task.js";
 
-const RESERVED_KEY = "__airflow_durable__";
+const RESERVED_KEY = DURABLE_RECORD_KEY;
 
 interface Harness {
   readonly calls: string[];
@@ -34,16 +35,23 @@ interface Harness {
 }
 
 // Every store call and job call lands in `calls`, so a test reads the order of events off one list.
-function harness(initial: Record<string, JsonValue> = {}): Harness {
+// Reads of the durable record are left out, and a write of it shows as `durable:<decision>:<status>`.
+function harness(initial: Record<string, JsonValue> = {}, tryNumber = 1): Harness {
   const calls: string[] = [];
   const data = new Map<string, JsonValue>(Object.entries(initial));
   const store = {
     get: async (key: string) => {
-      calls.push(`get:${key}`);
+      if (key !== RESERVED_KEY) calls.push(`get:${key}`);
       return data.get(key) ?? null;
     },
     set: async (key: string, value: JsonValue) => {
-      calls.push(`set:${key}=${JSON.stringify(value)}`);
+      if (key === RESERVED_KEY) {
+        const { tries } = value as { tries: { decision: string; status: string | null }[] };
+        const last = tries[tries.length - 1];
+        calls.push(`durable:${last?.decision}:${last?.status ?? "-"}`);
+      } else {
+        calls.push(`set:${key}=${JSON.stringify(value)}`);
+      }
       data.set(key, value);
     },
     delete: async (key: string) => {
@@ -56,7 +64,7 @@ function harness(initial: Record<string, JsonValue> = {}): Harness {
     },
   } as unknown as TaskStateStore;
   const scope = {
-    ctx: { ti: { tryNumber: 1 }, signal: new AbortController().signal } as unknown as TaskContext,
+    ctx: { ti: { tryNumber }, signal: new AbortController().signal } as unknown as TaskContext,
     client: { taskStateStore: store } as unknown as TaskClient,
   };
   return { calls, data, store, run: (fn) => runInTaskScope(scope, fn) };
@@ -65,14 +73,22 @@ function harness(initial: Record<string, JsonValue> = {}): Harness {
 interface JobOptions {
   readonly ids?: JsonValue[];
   readonly status?: string;
+  /** What the job reports once `pollUntilComplete` has returned. */
+  readonly statusAfterPoll?: string;
   readonly result?: unknown;
 }
 
 function makeJob(
   calls: string[],
-  { ids = ["job-1"], status = "RUNNING", result = "done" }: JobOptions = {},
+  {
+    ids = ["job-1"],
+    status = "RUNNING",
+    statusAfterPoll = "SUCCEEDED",
+    result = "done",
+  }: JobOptions = {},
 ) {
   const queue = [...ids];
+  let current = status;
   const job = {
     submitJob: vi.fn(async () => {
       calls.push("submit");
@@ -80,12 +96,13 @@ function makeJob(
     }),
     getJobStatus: vi.fn(async (id: NonNullable<JsonValue>) => {
       calls.push(`status:${JSON.stringify(id)}`);
-      return status;
+      return current;
     }),
     isJobActive: vi.fn((s: string) => s === "RUNNING"),
     isJobSucceeded: vi.fn((s: string) => s === "SUCCEEDED"),
     pollUntilComplete: vi.fn(async (id: NonNullable<JsonValue>) => {
       calls.push(`poll:${JSON.stringify(id)}`);
+      current = statusAfterPoll;
     }),
     getJobResult: vi.fn(async (id: NonNullable<JsonValue>) => {
       calls.push(`result:${JSON.stringify(id)}`);
@@ -117,6 +134,7 @@ describe("executeResumable on a first try", () => {
       "get:remote_job_id",
       "submit",
       'set:remote_job_id="job-1"',
+      "durable:submitted:-",
       'poll:"job-1"',
       'result:"job-1"',
     ]);
@@ -185,7 +203,10 @@ describe("executeResumable on a retry", () => {
     expect(h.calls).toEqual([
       "get:remote_job_id",
       'status:"job-1"',
+      "durable:reconnected:running",
       'poll:"job-1"',
+      'status:"job-1"',
+      "durable:reconnected:success",
       'result:"job-1"',
     ]);
     expect(job.submitJob).not.toHaveBeenCalled();
@@ -201,7 +222,12 @@ describe("executeResumable on a retry", () => {
     const result = await h.run(() => executeResumable(job));
 
     expect(result).toBe("done");
-    expect(h.calls).toEqual(["get:remote_job_id", 'status:"job-1"', 'result:"job-1"']);
+    expect(h.calls).toEqual([
+      "get:remote_job_id",
+      'status:"job-1"',
+      "durable:already_succeeded:success",
+      'result:"job-1"',
+    ]);
     expect(job.pollUntilComplete).not.toHaveBeenCalled();
     expect(job.submitJob).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalledWith(
@@ -233,6 +259,7 @@ describe("executeResumable on a retry", () => {
       'status:"job-1"',
       "submit",
       'set:remote_job_id="job-2"',
+      "durable:resubmitted:-",
       'poll:"job-2"',
       'result:"job-2"',
     ]);
@@ -296,6 +323,229 @@ describe("executeResumable on a retry", () => {
     await expect(h.run(() => executeResumable(job))).rejects.toThrow("job failed");
 
     expect(h.data.get("remote_job_id")).toBe("job-1");
+  });
+});
+
+describe("executeResumable durable record", () => {
+  const NOW = "2026-12-01T09:30:15.123Z";
+
+  type Try = Record<string, JsonValue>;
+
+  const submittedTry = (overrides: Try = {}): Try => ({
+    try_number: 1,
+    decision: "submitted",
+    external_id: "job-1",
+    status: null,
+    submitted_at: "2026-12-01T09:10:15.123Z",
+    saved_seconds: null,
+    ...overrides,
+  });
+
+  const tryRecords = (h: Harness): Try[] => (h.data.get(RESERVED_KEY) as { tries: Try[] }).tries;
+
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW));
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("records a first try as submitted, with every key the log page reads", async () => {
+    const h = harness();
+
+    await h.run(() => executeResumable(makeJob(h.calls)));
+
+    expect(h.data.get(RESERVED_KEY)).toStrictEqual({
+      tries: [
+        {
+          try_number: 1,
+          decision: "submitted",
+          external_id: "job-1",
+          status: null,
+          submitted_at: NOW,
+          saved_seconds: null,
+        },
+      ],
+    });
+  });
+
+  it("records a new job as resubmitted, with the ID of the job it replaced", async () => {
+    const h = harness({ remote_job_id: "job-1", [RESERVED_KEY]: { tries: [submittedTry()] } }, 2);
+    const job = makeJob(h.calls, { ids: ["job-2"], status: "FAILED" });
+
+    await h.run(() => executeResumable(job));
+
+    expect(tryRecords(h)).toStrictEqual([
+      submittedTry(),
+      {
+        try_number: 2,
+        decision: "resubmitted",
+        external_id: "job-2",
+        status: null,
+        submitted_at: NOW,
+        saved_seconds: null,
+        previous_external_id: "job-1",
+      },
+    ]);
+  });
+
+  it("keeps a replaced job ID of zero", async () => {
+    const h = harness({ remote_job_id: 0 }, 2);
+    const job = makeJob(h.calls, { ids: [7], status: "FAILED" });
+
+    await h.run(() => executeResumable(job));
+
+    expect(tryRecords(h)[0]).toMatchObject({
+      decision: "resubmitted",
+      external_id: 7,
+      previous_external_id: 0,
+    });
+  });
+
+  it("records a reconnect as running, then as success with the run time it saved", async () => {
+    const h = harness({ remote_job_id: "job-1", [RESERVED_KEY]: { tries: [submittedTry()] } }, 2);
+    const job = makeJob(h.calls, { status: "RUNNING" });
+
+    await h.run(() => executeResumable(job));
+
+    expect(h.calls.filter((call) => call.startsWith("durable:"))).toEqual([
+      "durable:reconnected:running",
+      "durable:reconnected:success",
+    ]);
+    expect(tryRecords(h)).toStrictEqual([
+      submittedTry(),
+      {
+        try_number: 2,
+        decision: "reconnected",
+        external_id: "job-1",
+        status: "success",
+        submitted_at: "2026-12-01T09:10:15.123Z",
+        saved_seconds: 1200,
+      },
+    ]);
+  });
+
+  it("leaves a reconnect as running when the job is still active after the poll returns", async () => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = makeJob(h.calls, { status: "RUNNING", statusAfterPoll: "RUNNING" });
+
+    await h.run(() => executeResumable(job));
+
+    expect(tryRecords(h)).toHaveLength(1);
+    expect(tryRecords(h)[0]).toMatchObject({
+      decision: "reconnected",
+      status: "running",
+      saved_seconds: null,
+    });
+  });
+
+  it("records a reconnect as failed when its poll throws and the job ended", async () => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = makeJob(h.calls);
+    job.getJobStatus.mockResolvedValueOnce("RUNNING").mockResolvedValue("FAILED");
+    job.pollUntilComplete.mockRejectedValueOnce(new Error("job failed"));
+
+    await expect(h.run(() => executeResumable(job))).rejects.toThrow("job failed");
+
+    expect(tryRecords(h)[0]).toMatchObject({ decision: "reconnected", status: "failed" });
+    expect(job.getJobResult).not.toHaveBeenCalled();
+  });
+
+  it.each(["RUNNING", "SUCCEEDED"])(
+    "keeps a reconnect as running when its poll throws while the job reports %s",
+    async (reported) => {
+      const h = harness({ remote_job_id: "job-1" }, 2);
+      const job = makeJob(h.calls);
+      job.getJobStatus.mockResolvedValueOnce("RUNNING").mockResolvedValue(reported);
+      job.pollUntilComplete.mockRejectedValueOnce(new Error("wait timed out"));
+
+      await expect(h.run(() => executeResumable(job))).rejects.toThrow("wait timed out");
+
+      expect(tryRecords(h)[0]).toMatchObject({ decision: "reconnected", status: "running" });
+    },
+  );
+
+  it("records a finished job as already succeeded, with the submit time of its first try", async () => {
+    const h = harness({ remote_job_id: "job-1", [RESERVED_KEY]: { tries: [submittedTry()] } }, 2);
+    const job = makeJob(h.calls, { status: "SUCCEEDED" });
+
+    await h.run(() => executeResumable(job));
+
+    expect(tryRecords(h)[1]).toStrictEqual({
+      try_number: 2,
+      decision: "already_succeeded",
+      external_id: "job-1",
+      status: "success",
+      submitted_at: "2026-12-01T09:10:15.123Z",
+      saved_seconds: null,
+    });
+    expect(job.pollUntilComplete).not.toHaveBeenCalled();
+  });
+
+  it("fails with the poll's error, not the status error, when the status cannot be read", async () => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = makeJob(h.calls);
+    job.getJobStatus.mockResolvedValueOnce("RUNNING").mockRejectedValue(new Error("status down"));
+    job.pollUntilComplete.mockRejectedValueOnce(new Error("job failed"));
+
+    await expect(h.run(() => executeResumable(job))).rejects.toThrow("job failed");
+
+    expect(tryRecords(h)[0]).toMatchObject({ status: "running" });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("status down"));
+  });
+
+  it("returns the result when the status cannot be read after the poll", async () => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = makeJob(h.calls);
+    job.getJobStatus.mockResolvedValueOnce("RUNNING").mockRejectedValue(new Error("status down"));
+
+    await expect(h.run(() => executeResumable(job))).resolves.toBe("done");
+
+    expect(tryRecords(h)[0]).toMatchObject({ status: "running" });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("status down"));
+  });
+
+  it("returns the result when the record cannot be written", async () => {
+    const h = harness();
+    const job = makeJob(h.calls);
+    const set = h.store.set.bind(h.store);
+    vi.spyOn(h.store, "set").mockImplementation(async (key, value) => {
+      if (key === RESERVED_KEY) throw new Error("store full");
+      return set(key, value);
+    });
+
+    await expect(h.run(() => executeResumable(job))).resolves.toBe("done");
+
+    expect(h.data.get("remote_job_id")).toBe("job-1");
+    expect(warn).toHaveBeenCalledWith("Could not record durable execution history: store full");
+  });
+
+  it("writes one entry per try across the retries of a task", async () => {
+    const first = harness();
+    const failing = makeJob(first.calls);
+    failing.pollUntilComplete.mockRejectedValueOnce(new Error("worker lost"));
+    await expect(first.run(() => executeResumable(failing))).rejects.toThrow("worker lost");
+    vi.setSystemTime(new Date("2026-12-01T09:40:15.123Z"));
+
+    const second = harness(Object.fromEntries(first.data), 2);
+    await second.run(() => executeResumable(makeJob(second.calls, { status: "RUNNING" })));
+
+    expect(tryRecords(second)).toStrictEqual([
+      submittedTry({ submitted_at: NOW }),
+      {
+        try_number: 2,
+        decision: "reconnected",
+        external_id: "job-1",
+        status: "success",
+        submitted_at: NOW,
+        saved_seconds: 600,
+      },
+    ]);
   });
 });
 

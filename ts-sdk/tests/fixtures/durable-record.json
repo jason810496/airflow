@@ -1,0 +1,71 @@
+{
+  "required_keys": [
+    "try_number",
+    "decision",
+    "external_id",
+    "status",
+    "submitted_at",
+    "saved_seconds"
+  ],
+  "optional_keys": ["previous_external_id"],
+  "tries": [
+    {
+      "try_number": 1,
+      "decision": "submitted",
+      "external_id": "jr_8f3a",
+      "status": null,
+      "submitted_at": "2026-12-01T09:30:15.123Z",
+      "saved_seconds": null
+    },
+    {
+      "try_number": 2,
+      "decision": "resubmitted",
+      "external_id": { "jobRunId": "jr_9c1d", "region": "eu-west-1" },
+      "status": null,
+      "submitted_at": "2026-12-01T09:45:00.000Z",
+      "saved_seconds": null,
+      "previous_external_id": "jr_8f3a"
+    },
+    {
+      "try_number": 3,
+      "decision": "reconnected",
+      "external_id": "jr_9c1d",
+      "status": "running",
+      "submitted_at": "2026-12-01T09:45:00.000Z",
+      "saved_seconds": null
+    },
+    {
+      "try_number": 3,
+      "decision": "reconnected",
+      "external_id": "jr_9c1d",
+      "status": "success",
+      "submitted_at": "2026-12-01T09:45:00.000Z",
+      "saved_seconds": 1200
+    },
+    {
+      "try_number": 2,
+      "decision": "reconnected",
+      "external_id": "jr_9c1d",
+      "status": "failed",
+      "submitted_at": null,
+      "saved_seconds": null
+    },
+    {
+      "try_number": 2,
+      "decision": "already_succeeded",
+      "external_id": 0,
+      "status": "success",
+      "submitted_at": null,
+      "saved_seconds": null
+    },
+    {
+      "try_number": 2,
+      "decision": "resumed",
+      "external_id": 7,
+      "status": "success",
+      "submitted_at": null,
+      "saved_seconds": null,
+      "previous_external_id": 0
+    }
+  ]
+}

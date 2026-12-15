@@ -21,11 +21,16 @@
 // job's ID in the task state store. The retry reads the ID back and reconnects instead of
 // submitting a second job. This is the TypeScript counterpart of Python's `ResumableJobMixin`.
 
+import type { TaskStateStore } from "./client.js";
 import type { JsonValue } from "./client-types.js";
+import {
+  DURABLE_RECORD_KEY,
+  recordPollFailure,
+  recordPollOutcome,
+  recordTry,
+  type DurableDecision,
+} from "./resumable-record.js";
 import { getClient } from "./task.js";
-
-/** Task state store key of the durable execution record. A job ID cannot use it. */
-const DURABLE_RECORD_KEY = "__airflow_durable__";
 
 const DEFAULT_EXTERNAL_ID_KEY = "remote_job_id";
 
@@ -62,7 +67,8 @@ export interface ResumableOptions {
   /**
    * Keep the job ID so a retry can reconnect to it. Default `true`.
    *
-   * With `false` the helper only submits the job, waits for it and returns its result.
+   * With `false` the helper only submits the job, waits for it and returns its result. It keeps
+   * no job ID and no history.
    */
   durable?: boolean;
   /**
@@ -93,6 +99,23 @@ function requireJobId<TId>(id: TId | null | undefined): TId {
   return id;
 }
 
+// Poll a job a retry reconnected to and record how that ended for the log page.
+async function watchJob<TId extends NonNullable<JsonValue>, TResult>(
+  job: ResumableJob<TId, TResult>,
+  store: TaskStateStore,
+  decision: DurableDecision,
+  id: TId,
+): Promise<TResult> {
+  try {
+    await job.pollUntilComplete(id);
+  } catch (error) {
+    await recordPollFailure(store, job, decision, id);
+    throw error;
+  }
+  await recordPollOutcome(store, job, decision, id);
+  return job.getJobResult(id);
+}
+
 function describeJob(key: string, id: JsonValue, status?: string): string {
   const suffix = status === undefined ? "" : ` status=${status}`;
   return `externalIdKey=${key} externalId=${JSON.stringify(id)}${suffix}`;
@@ -111,6 +134,9 @@ function describeJob(key: string, id: JsonValue, status?: string): string {
  * A status check that throws fails the try, because guessing could start a second job. To stop
  * waiting when the task is cancelled or times out, check `getContext().signal` in
  * `pollUntilComplete`.
+ *
+ * Each try also leaves a record of what it did with the job, which the Airflow UI shows on the
+ * task's log page as a banner. A record that cannot be written is logged and does not fail the task.
  *
  * ```ts
  * dag.task("run_spark", () =>
@@ -153,26 +179,32 @@ export async function executeResumable<TId extends NonNullable<JsonValue>, TResu
 
   const store = getClient().taskStateStore;
   const stored = await store.get<TId>(externalIdKey);
+  let replacedId: TId | null = null;
   if (stored != null) {
     const status = await job.getJobStatus(stored);
     if (job.isJobActive(status)) {
       console.info(`Reconnecting to existing job ${describeJob(externalIdKey, stored, status)}`);
-      await job.pollUntilComplete(stored);
-      return job.getJobResult(stored);
+      await recordTry(store, "reconnected", stored, { status: "running" });
+      return watchJob(job, store, "reconnected", stored);
     }
     if (job.isJobSucceeded(status)) {
       console.info(
         `Job already completed successfully, skipping resubmission ${describeJob(externalIdKey, stored)}`,
       );
+      await recordTry(store, "already_succeeded", stored, { status: "success" });
       return job.getJobResult(stored);
     }
     console.info(
       `Prior job in terminal state, resubmitting fresh ${describeJob(externalIdKey, stored, status)}`,
     );
+    replacedId = stored;
   }
 
   const id = requireJobId(await job.submitJob());
   await store.set(externalIdKey, id);
+  await recordTry(store, replacedId === null ? "submitted" : "resubmitted", id, {
+    previousExternalId: replacedId,
+  });
   await job.pollUntilComplete(id);
   return job.getJobResult(id);
 }
