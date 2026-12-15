@@ -597,6 +597,14 @@ class TIRunContext(BaseModel):
         ),
     )
 
+    returns_dag_result: bool = Field(
+        default=False,
+        description=(
+            "Whether the task's return value is part of the Dag run's result. Set only for a task a language "
+            "SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true."
+        ),
+    )
+
     params: dict[str, TaskParam] | None = None
     """
     The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.

@@ -1330,6 +1330,13 @@ class TIRunContext(BaseModel):
             title="Execution Timeout",
         ),
     ] = None
+    returns_dag_result: Annotated[
+        bool | None,
+        Field(
+            description="Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+            title="Returns Dag Result",
+        ),
+    ] = False
     params: Annotated[dict[str, TaskParam] | None, Field(title="Params")] = None
     multi_team: Annotated[bool | None, Field(title="Multi Team")] = False
 

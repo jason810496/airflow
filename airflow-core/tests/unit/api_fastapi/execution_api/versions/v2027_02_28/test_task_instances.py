@@ -24,7 +24,7 @@ from sqlalchemy import select, update
 
 from airflow.models import TaskInstance
 from airflow.models.log import Log
-from airflow.sdk import Param, task, task_group
+from airflow.sdk import Param, result, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.utils.state import State
 
@@ -300,6 +300,47 @@ class TestMappedStubArgBindingsBackwardCompat:
         assert "arg_bindings" not in response.json()
         session.expire_all()
         assert session.get(TaskInstance, ti.id).state == State.RUNNING
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_returns_dag_result_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    context = response.json()["components"]["schemas"]["TIRunContext"]["properties"]
+    assert ("returns_dag_result" in context) == (version == "2027-02-28")
+
+
+class TestReturnsDagResultBackwardCompat:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @pytest.fixture
+    def stub_ti(self, dag_maker):
+        with dag_maker("test_returns_dag_result_compat_dag", serialized=True):
+
+            @result
+            @task.stub(queue="x")
+            def total(): ...
+
+            total()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+        return ti
+
+    def test_old_version_strips_returns_dag_result(self, old_ver_client, stub_ti):
+        response = old_ver_client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert "returns_dag_result" not in response.json()
+
+    def test_head_version_includes_returns_dag_result(self, client, stub_ti):
+        response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert response.json()["returns_dag_result"] is True
 
 
 @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])

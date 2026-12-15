@@ -5923,6 +5923,12 @@
           "description": "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.",
           "title": "Execution Timeout"
         },
+        "returns_dag_result": {
+          "default": false,
+          "description": "Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+          "title": "Returns Dag Result",
+          "type": "boolean"
+        },
         "params": {
           "anyOf": [
             {

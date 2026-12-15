@@ -405,7 +405,7 @@ def ti_run(
         # Only a lang-SDK (foreign-runtime) task needs its definition here: a Python task parses its
         # Dag file itself. ti.is_stub carries the row's own copy of the serialized flag, so a Python
         # task never loads the serialized Dag. The arg_bindings version check also covers
-        # execution_timeout, which only exists in a later API version.
+        # execution_timeout and returns_dag_result, which only exist in a later API version.
         if (
             client_supports_arg_bindings()
             and ti.is_stub
@@ -436,6 +436,9 @@ def ti_run(
             # A Python task enforces its own and sends that to the supervisor.
             if (execution_timeout := get_execution_timeout(serialized_task)) is not None:
                 context.execution_timeout = execution_timeout
+
+            if serialized_task.returns_dag_result:
+                context.returns_dag_result = True
 
             try:
                 params = get_params(serialized_task)

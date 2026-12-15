@@ -375,6 +375,11 @@ XCom references should be defined inside the Python Dag (they are task dependenc
 actually read the values out in the language implementation, and vice versa. See specific language SDK
 documentation on how to do this correctly.
 
+A stub task can be the Dag run's result. Put :func:`@result <airflow.sdk.result>` on top of ``@task.stub``,
+or mark the task in the language SDK's own Dag definition. Airflow tells the runtime when it starts the task,
+and a runtime that supports this marks the XCom it pushes, so the ``/wait`` API returns the value.
+See :ref:`dag-result`.
+
 .. note::
 
     For a Dag containing stub tasks, the **Code** view in the Airflow UI shows only the Python Dag file,
