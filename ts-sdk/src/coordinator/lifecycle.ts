@@ -28,6 +28,9 @@
 // no XCom. A `SkipError` skips the task instead. A result of `undefined` or `null` is not pushed,
 // as Python does not push `None`.
 //
+// A task that starts with a `next_method` fails before any step runs, without retry: only a
+// deferral sets one, and no task function or operator class here defers or resumes.
+//
 // When the task's signal aborts, because Airflow stops the task or its timeout passes, `onKill` runs
 // once beside whichever step is running, and the runner returns only after it settles.
 
@@ -145,6 +148,8 @@ export async function runLifecycle(
   operator: BaseOperator<never, unknown>,
   options: LifecycleOptions = {},
 ): Promise<LifecycleOutcome> {
+  const nextMethod = host.details.ti_context.next_method;
+  if (nextMethod) return cannotResume(host.details, host.logs, nextMethod);
   const onKill = armOnKill(host, operator);
   try {
     return await runSteps(host, operator, options);
@@ -325,6 +330,38 @@ async function renderTemplates(
     }
     args[argument] = rendered[name];
   }
+}
+
+/** `TRIGGER_FAIL_REPR`: the `next_method` of a task Airflow could not resume. */
+export const TRIGGER_FAIL = "__fail__";
+
+/** The reason Airflow gave for a task it could not resume (`__fail__`), after logging its traceback. */
+export function logResumeFailure(logs: LogChannel, kwargs: Record<string, unknown>): string {
+  const traceback = kwargs["traceback"];
+  if (Array.isArray(traceback)) logs.error(`Task could not be resumed:\n${traceback.join("\n")}`);
+  return String(kwargs["error"] ?? "Unknown");
+}
+
+/**
+ * The response for a task that starts with a `next_method` its code cannot resume. It fails
+ * without retry, as running it again gives the same result, and the task's code does not run.
+ */
+export function cannotResume(
+  details: StartupDetails,
+  logs: LogChannel,
+  nextMethod: string,
+): RuntimeRetryTask | RuntimeTaskState {
+  const nextKwargs = details.ti_context.next_kwargs;
+  const message =
+    nextMethod === TRIGGER_FAIL
+      ? logResumeFailure(logs, isPlainRecord(nextKwargs) ? nextKwargs : {})
+      : `Task cannot resume with next_method "${nextMethod}"`;
+  logs.error("Task cannot resume a deferral", {
+    task_id: details.ti.task_id,
+    next_method: nextMethod,
+    error: message,
+  });
+  return buildFailureResponse(details, message, { retry: false });
 }
 
 /** Log the error a task's work ended with, and build the response that fails the task. */

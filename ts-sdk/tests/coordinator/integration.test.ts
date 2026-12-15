@@ -1192,6 +1192,146 @@ describe("coordinator runtime integration", () => {
     expect(steps).toEqual(["bind", "execute", "push"]);
   });
 
+  describe("a task that starts with a next_method", () => {
+    it("fails a task function without retry, though the handler never runs", async () => {
+      let ran = false;
+      testDag.task("plain", async () => {
+        ran = true;
+        return "ran";
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("plain", "test_dag", "r1", {
+          should_retry: true,
+          next_method: "resume_me",
+          next_kwargs: {},
+        }),
+      );
+
+      expect(ran).toBe(false);
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(result.runtimeRequests).toEqual([]);
+      expect(
+        result.logRecords.some(
+          (r) =>
+            r["event"] === "[ts-sdk.runtime] Task cannot resume a deferral" &&
+            r["next_method"] === "resume_me" &&
+            r["error"] === 'Task cannot resume with next_method "resume_me"',
+        ),
+      ).toBe(true);
+      expect(result.logRecords.some((r) => String(r["event"]).includes("Operator step"))).toBe(
+        false,
+      );
+    });
+
+    it("fails a stub TaskHandler the same way", async () => {
+      let ran = false;
+      bundle.register(
+        new TaskHandler("py_dag", "stub", async () => {
+          ran = true;
+        }),
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stub", "py_dag", "r1", {
+          should_retry: true,
+          next_method: "execute_complete",
+        }),
+      );
+
+      expect(ran).toBe(false);
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("reports Airflow's error when it could not resume a task function", async () => {
+      testDag.task("plain", async () => "ran")();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("plain", "test_dag", "r1", {
+          should_retry: true,
+          next_method: "__fail__",
+          next_kwargs: { error: "Trigger timeout" },
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some(
+          (r) =>
+            r["event"] === "[ts-sdk.runtime] Task cannot resume a deferral" &&
+            r["error"] === "Trigger timeout",
+        ),
+      ).toBe(true);
+    });
+
+    it("fails an operator class task without running its hooks", async () => {
+      const calls: string[] = [];
+      class Noisy extends BaseOperator<void, number> {
+        preExecute(): void {
+          calls.push("pre");
+        }
+
+        execute(): number {
+          calls.push("execute");
+          return 1;
+        }
+      }
+      const NoisyOperator = defineProviderOperator<void, number>(
+        { module: "my_company.operators", className: "NoisyOperator", params: {} },
+        Noisy,
+      );
+      testDag.task("noisy", NoisyOperator())();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("noisy", "test_dag", "r1", {
+          should_retry: true,
+          next_method: "execute_complete",
+        }),
+      );
+
+      expect(calls).toEqual([]);
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("fails a built-in operator that cannot resume with that method, without retry", async () => {
+      testDag.task(
+        triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+        { taskId: "trigger" },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          should_retry: true,
+          next_method: "other",
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(result.runtimeRequests).toEqual([]);
+    });
+
+    it("still resumes a built-in operator with execute_complete", async () => {
+      testDag.task(
+        triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+        { taskId: "trigger" },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          next_method: "execute_complete",
+          next_kwargs: { event: "garbage" },
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Task cannot resume a deferral",
+        ),
+      ).toBe(false);
+    });
+  });
+
   it("fails the task without pushing when the handler returns a value JSON cannot carry", async () => {
     testDag.task("dated", async () => ({ fetchedAt: new Date(0) }))();
 

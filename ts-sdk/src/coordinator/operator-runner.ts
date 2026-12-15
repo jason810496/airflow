@@ -21,7 +21,7 @@
 
 import { resolveArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
-import { buildSucceedTask } from "./lifecycle.js";
+import { buildSucceedTask, cannotResume, logResumeFailure, TRIGGER_FAIL } from "./lifecycle.js";
 import type { LogChannel } from "./log-channel.js";
 import type {
   RuntimeAwaitInputTask,
@@ -35,8 +35,6 @@ import type { Operator, OperatorContext, OperatorOutcome } from "../sdk/operator
 import { runInTaskScope, type TaskContext, type TaskScope } from "../sdk/task.js";
 
 const EXECUTE_COMPLETE = "execute_complete";
-/** `TRIGGER_FAIL_REPR`: the `next_method` of a task Airflow could not resume. */
-const TRIGGER_FAIL = "__fail__";
 
 const NO_ARG_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -64,17 +62,14 @@ export async function runOperator(
   const kwargs = isPlainRecord(nextKwargs) ? nextKwargs : {};
   if (nextMethod === TRIGGER_FAIL) return failedToResume(op, kwargs);
   if (nextMethod !== EXECUTE_COMPLETE || operator.executeComplete === undefined) {
-    return op.fail(`Task cannot resume with next_method "${nextMethod}"`);
+    return cannotResume(op.details, op.logs, nextMethod);
   }
   return operator.executeComplete(op, kwargs["event"]);
 }
 
 /** Airflow could not resume the task (`__fail__`), so it fails with Airflow's reason. */
 function failedToResume(op: OperatorContext, kwargs: Record<string, unknown>) {
-  const traceback = kwargs["traceback"];
-  if (Array.isArray(traceback))
-    op.logs.error(`Task could not be resumed:\n${traceback.join("\n")}`);
-  return op.fail(String(kwargs["error"] ?? "Unknown"));
+  return op.fail(logResumeFailure(op.logs, kwargs));
 }
 
 export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext {

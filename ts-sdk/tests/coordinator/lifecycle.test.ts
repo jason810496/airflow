@@ -41,6 +41,9 @@ interface HostOptions {
   readonly doXcomPush?: boolean;
   readonly executionTimeout?: number;
   readonly argBindings?: unknown[];
+  /** The `next_method` and `next_kwargs` the task starts with, which only a deferral sets. */
+  readonly nextMethod?: string;
+  readonly nextKwargs?: Record<string, unknown>;
   readonly setXCom?: () => Promise<void>;
   /** What the supervisor's sidecar answers a mapped instance, which makes the host one. */
   readonly sidecarReply?: unknown;
@@ -86,6 +89,8 @@ function makeHost(options: HostOptions = {}) {
     ti_context: {
       should_retry: options.shouldRetry ?? false,
       ...(options.argBindings && { arg_bindings: options.argBindings }),
+      ...(options.nextMethod !== undefined && { next_method: options.nextMethod }),
+      ...(options.nextKwargs && { next_kwargs: options.nextKwargs }),
     },
   } as unknown as StartupDetails;
   const host: LifecycleHost = {
@@ -963,6 +968,73 @@ describe("runLifecycle", () => {
         expect(seenClient).toBe(client);
       }
     });
+  });
+});
+
+describe("a task that starts with a next_method", () => {
+  it.each(["execute_complete", "resume_me"])(
+    "fails %s without retry and runs none of the task",
+    async (nextMethod) => {
+      const { host, setXCom, error, resolveArgBindings } = makeHost({
+        shouldRetry: true,
+        nextMethod,
+        nextKwargs: { event: { ok: true } },
+        argBindings: [literal("n", 1)],
+      });
+      const calls: string[] = [];
+
+      const outcome = await runLifecycle(host, new Recording(calls));
+
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(calls).toEqual([]);
+      expect(resolveArgBindings).not.toHaveBeenCalled();
+      expect(setXCom).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith("Task cannot resume a deferral", {
+        task_id: "t",
+        next_method: nextMethod,
+        error: `Task cannot resume with next_method "${nextMethod}"`,
+      });
+    },
+  );
+
+  it("does not call a task function", async () => {
+    const { host } = makeHost({ shouldRetry: true, nextMethod: "resume_me" });
+    const fn = vi.fn(async () => "ran");
+
+    const outcome = await runLifecycle(host, new TaskOperator(fn));
+
+    expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("reports Airflow's reason when it could not resume the task", async () => {
+    const { host, error } = makeHost({
+      shouldRetry: true,
+      nextMethod: "__fail__",
+      nextKwargs: { error: "Trigger timeout", traceback: ["Traceback", "TimeoutError"] },
+    });
+    const calls: string[] = [];
+
+    const outcome = await runLifecycle(host, new Recording(calls));
+
+    expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(calls).toEqual([]);
+    expect(error).toHaveBeenCalledWith("Task could not be resumed:\nTraceback\nTimeoutError");
+    expect(error).toHaveBeenCalledWith("Task cannot resume a deferral", {
+      task_id: "t",
+      next_method: "__fail__",
+      error: "Trigger timeout",
+    });
+  });
+
+  it("runs a task that has no next_method as usual", async () => {
+    const { host } = makeHost({ shouldRetry: true });
+    const calls: string[] = [];
+
+    const outcome = await runLifecycle(host, new Recording(calls));
+
+    expect(outcome).toMatchObject({ type: "SucceedTask" });
+    expect(calls).toEqual(["preExecute", "execute", "postExecute"]);
   });
 });
 

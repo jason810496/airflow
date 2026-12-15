@@ -36,7 +36,7 @@ const SUCCEEDED = {
 
 function makeDetails(tiContext: Record<string, unknown> = {}): StartupDetails {
   return {
-    ti: { id: "ti-1", queue: "typescript" },
+    ti: { id: "ti-1", task_id: "t", queue: "typescript" },
     ti_context: tiContext,
   } as unknown as StartupDetails;
 }
@@ -114,15 +114,20 @@ describe("runOperator", () => {
       { next_method: "execute_complete" },
       { executeComplete: undefined },
     ],
-  ])("fails on %s", async (_label, tiContext, overrides) => {
-    const { op, fail } = makeContext(tiContext);
-    const { operator } = makeOperator(overrides);
+  ])("fails without retry on %s", async (_label, tiContext, overrides) => {
+    const { op, error } = makeContext({ ...tiContext, should_retry: true });
+    const { operator, execute, executeComplete } = makeOperator(overrides);
 
-    await runOperator(operator, op);
+    const outcome = await runOperator(operator, op);
 
-    expect(fail).toHaveBeenCalledWith(
-      `Task cannot resume with next_method "${tiContext.next_method}"`,
-    );
+    expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(error).toHaveBeenCalledWith("Task cannot resume a deferral", {
+      task_id: "t",
+      next_method: tiContext.next_method,
+      error: `Task cannot resume with next_method "${tiContext.next_method}"`,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(executeComplete).not.toHaveBeenCalled();
   });
 });
 
