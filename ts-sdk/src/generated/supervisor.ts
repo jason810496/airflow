@@ -278,6 +278,19 @@ export type FromDefault = boolean;
  * The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.
  */
 export type ExecutionTimeout = number | null;
+export type Params1 = {
+  [k: string]: TaskParam;
+} | null;
+export type JsonValue1 = {} | unknown[] | string | number | boolean | null;
+export type Required = boolean;
+export type Description = string | null;
+/**
+ * Who declared a param of a stub task.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskParamSource".
+ */
+export type TaskParamSource = "dag" | "task";
 export type MultiTeam = boolean;
 export type Type15 = "TaskCallbackRequest";
 export type Filepath2 = string;
@@ -539,7 +552,7 @@ export type Subject1 = string;
 export type Body1 = string | null;
 export type Defaults1 = string[] | null;
 export type Multiple1 = boolean | null;
-export type Params1 = {
+export type Params2 = {
   [k: string]: unknown;
 } | null;
 export type AssignedUsers1 = HITLUser[] | null;
@@ -580,7 +593,7 @@ export type Duration = number | null;
 export type Type63 = "PreviousTIResult";
 export type Key14 = string;
 export type Value1 = string;
-export type Description = string | null;
+export type Description1 = string | null;
 export type Type64 = "PutVariable";
 export type State5 = "up_for_reschedule";
 export type RescheduleDate = string;
@@ -1113,6 +1126,7 @@ export interface TIRunContext {
   start_date?: StartDate2;
   arg_bindings?: ArgBindings;
   execution_timeout?: ExecutionTimeout;
+  params?: Params1;
   multi_team?: MultiTeam;
 }
 /**
@@ -1173,6 +1187,22 @@ export interface LiteralArgBinding {
   kind: Kind1;
   value?: JsonValue | null;
   from_default?: FromDefault;
+}
+/**
+ * One param of a stub task, as its serialized Dag stores it.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskParam".
+ */
+export interface TaskParam {
+  value?: JsonValue1;
+  required?: Required;
+  description?: Description;
+  json_schema?: JsonSchema;
+  source?: TaskParamSource | null;
+}
+export interface JsonSchema {
+  [k: string]: JsonValue;
 }
 /**
  * Email notification request for task failures/retries.
@@ -1675,7 +1705,7 @@ export interface HITLDetailRequestResult {
   body?: Body1;
   defaults?: Defaults1;
   multiple?: Multiple1;
-  params?: Params1;
+  params?: Params2;
   assigned_users?: AssignedUsers1;
   type?: Type56;
 }
@@ -1790,7 +1820,7 @@ export interface PreviousTIResult {
 export interface PutVariable {
   key: Key14;
   value: Value1;
-  description: Description;
+  description: Description1;
   type?: Type64;
 }
 /**

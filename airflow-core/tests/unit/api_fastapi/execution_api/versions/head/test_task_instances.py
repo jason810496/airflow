@@ -75,8 +75,9 @@ from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances,
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, TaskGroup, TriggerRule, task, task_group
+from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 
@@ -1291,6 +1292,128 @@ class TestTIRunState:
         response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
         assert response.status_code == 200
         assert response.json()["execution_timeout"] == 90.0
+
+    def test_ti_run_sends_the_params_of_a_stub_task(self, client, dag_maker):
+        with dag_maker(
+            "test_stub_params_dag",
+            serialized=True,
+            schedule=None,
+            params={
+                "region": Param("us", description="Where", enum=["us", "eu"]),
+                "owner": Param(type="string"),
+                "note": Param(None, type=["string", "null"]),
+                "tags": Param(["a"], type="array"),
+            },
+        ):
+
+            @task.stub(params={"limit": Param(5, type="integer")})
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun(conf={"owner": "jason"}).get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        params = response.json()["params"]
+        assert list(params) == ["region", "owner", "note", "tags", "limit"]
+        assert params["region"] == {
+            "value": "us",
+            "required": False,
+            "description": "Where",
+            "json_schema": {"enum": ["us", "eu"]},
+            "source": "dag",
+        }
+        assert "value" not in params["owner"]
+        assert params["owner"]["required"] is True
+        assert params["owner"]["json_schema"] == {"type": "string"}
+        assert params["note"]["value"] is None
+        assert params["note"]["required"] is False
+        assert params["tags"]["value"] == ["a"]
+        assert params["limit"]["value"] == 5
+        assert params["limit"]["source"] == "task"
+
+    def test_ti_run_sends_the_params_of_a_mapped_stub_task(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_params", serialized=True, params={"region": Param("us")}):
+
+            @task.stub
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 1)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"]["region"]["value"] == "us"
+
+    def test_ti_run_sends_no_params_for_a_stub_task_without_any(self, client, dag_maker):
+        with dag_maker("test_stub_without_params", serialized=True):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "params" not in response.json()
+
+    def test_ti_run_sends_no_params_for_a_python_task(self, client, dag_maker):
+        with dag_maker("test_python_task_params", serialized=True, params={"region": Param("us")}):
+
+            @task
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "params" not in response.json()
+
+    def test_ti_run_reports_params_that_are_not_json(self, client, dag_maker):
+        """A Python stub can carry a default the wire cannot, which fails with a structured error."""
+        with dag_maker("test_unserializable_params", serialized=True):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+        task_with_bad_params = SimpleNamespace(
+            is_stub=True,
+            arg_bindings=None,
+            execution_timeout=None,
+            params=SerializedParamsDict({"when": SerializedParam(datetime(2024, 1, 1))}),
+        )
+
+        with mock.patch.object(
+            task_instances_route, "get_task", autospec=True, return_value=task_with_bad_params
+        ):
+            response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 500
+        assert response.json()["detail"]["reason"] == "invalid_params"
 
     def test_arg_bindings_adapter_rejects_unknown_kind(self):
         """The discriminated union refuses serialized specs with an unrecognised kind."""

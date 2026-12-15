@@ -381,6 +381,21 @@ class DagParam(ResolveMixin):
         return cls(current_dag=current_dag, name=data["name"], default=data["default"])
 
 
+def merge_conf_and_validate_params(params: ParamsDict, dagrun_conf: dict[str, Any] | None) -> dict[str, Any]:
+    """
+    Overlay ``dagrun_conf`` on *params* and validate them, returning the resolved values.
+
+    The conf only applies when ``[core] dag_run_conf_overrides_params`` is on for this process.
+    """
+    from airflow.sdk.configuration import conf
+
+    dagrun_conf = dagrun_conf or {}
+    if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
+        logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
+        params.update(dagrun_conf)
+    return params.validate()
+
+
 def process_params(
     dag: DAG,
     task: Operator,
@@ -389,16 +404,9 @@ def process_params(
     suppress_exception: bool,
 ) -> dict[str, Any]:
     """Merge, validate params, and convert them into a simple dict."""
-    from airflow.sdk.configuration import conf
-
-    dagrun_conf = dagrun_conf or {}
-
     params = ParamsDict(suppress_exception=suppress_exception)
     with contextlib.suppress(AttributeError):
         params.update(dag.params)
     if task.params:
         params.update(task.params)
-    if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
-        logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
-        params.update(dagrun_conf)
-    return params.validate()
+    return merge_conf_and_validate_params(params, dagrun_conf)
