@@ -32,6 +32,10 @@ pnpm run build
 pnpm run verify:package
 ```
 
+The optional `@apache-airflow/ts-sdk-storage` package in `storage/` is a workspace member. The root
+`pnpm test`, `lint`, `format:check` and `typecheck` cover it. To build it, run `pnpm run build` in
+`ts-sdk` and then in `ts-sdk/storage`, because it takes its types from the built SDK.
+
 The committed lockfile and `pnpm-workspace.yaml` define the dependency security
 policy. Newly released dependency versions must age for 14 days before they
 can enter the lockfile, transitive dependencies cannot use Git or arbitrary

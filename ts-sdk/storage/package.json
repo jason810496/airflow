@@ -1,0 +1,61 @@
+{
+  "name": "@apache-airflow/ts-sdk-storage",
+  "version": "1.1.0",
+  "description": "Object storage backends for the Apache Airflow TypeScript SDK",
+  "license": "Apache-2.0",
+  "author": "Apache Software Foundation",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "homepage": "https://airflow.apache.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/apache/airflow.git",
+    "directory": "ts-sdk/storage"
+  },
+  "bugs": {
+    "url": "https://github.com/apache/airflow/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "pnpm run clean && tsc -p tsconfig.build.json",
+    "prepack": "pnpm run build"
+  },
+  "keywords": [
+    "airflow",
+    "apache-airflow",
+    "task-sdk",
+    "typescript",
+    "object-storage",
+    "opendal"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "opendal": "0.49.13"
+  },
+  "peerDependencies": {
+    "@apache-airflow/ts-sdk": "^1.1.0"
+  },
+  "devDependencies": {
+    "@apache-airflow/ts-sdk": "workspace:*",
+    "@types/node": "^26.1.2",
+    "typescript": "^6.0.2"
+  }
+}

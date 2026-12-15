@@ -90,10 +90,13 @@ repos:
         files: |
           (?x)
           ^src/.*\.ts$|
+          ^storage/src/.*\.ts$|
           ^package\.json$|
+          ^storage/package\.json$|
           ^pnpm-lock\.yaml$|
           ^pnpm-workspace\.yaml$|
-          ^tsconfig(\.build)?\.json$
+          ^tsconfig(\.build)?\.json$|
+          ^storage/tsconfig\.build\.json$
         additional_dependencies: ['pnpm@10.28.1']
         pass_filenames: false
         require_serial: true

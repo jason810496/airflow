@@ -65,6 +65,22 @@ importers:
         specifier: ^6.0.2
         version: 6.0.3
 
+  storage:
+    dependencies:
+      opendal:
+        specifier: 0.49.13
+        version: 0.49.13
+    devDependencies:
+      '@apache-airflow/ts-sdk':
+        specifier: workspace:*
+        version: link:..
+      '@types/node':
+        specifier: ^26.1.2
+        version: 26.6.6
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.3
+
 packages:
 
   '@apache-airflow/ts-sdk@file:':
@@ -346,6 +362,58 @@ packages:
     peerDependencies:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
+
+  '@opendal/lib-darwin-arm64@0.49.13':
+    resolution: {integrity: sha512-G1RN7gSRq3giZ2sovG48p2zG1fECkicyw9QkWKNBWXtDHfqPM4Z1nLrVvKTxQAFZdhKzdyQyU5jgPVCirbHW4g==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@opendal/lib-darwin-x64@0.49.13':
+    resolution: {integrity: sha512-2HbefZ/laVZlfwJceKhCBlM6GOTVjm6zjsgITIZE6xzJeUbRET0lTJeoTsTrzTwB2LRuLOlZ/uelm4aIZLtHqA==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@opendal/lib-linux-arm64-gnu@0.49.13':
+    resolution: {integrity: sha512-uTabu3o+c0+gbQD1AOy9YQfMBb65YOhxKVCHF1Ve3CEzud/nM4+izVZx5+JWmt1qsk4zu1mVsMVNk8kKY4DQ7A==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@opendal/lib-linux-arm64-musl@0.49.13':
+    resolution: {integrity: sha512-tmK/tLW/aSFTwE6YPKlhri9LOnJafvxM4dDsevLVmZUnoOrBJae9LATLcim1nx1a2PaagcZYj0nrL0NSPRWMBA==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@opendal/lib-linux-x64-gnu@0.49.13':
+    resolution: {integrity: sha512-Q/+079Q8tSyIW5S9iCrwSr56NRMScHeio6HsioGbmiksb41HnUxdHXzDuSUz9b/jufxyFEiNh3ifMVLpa4Gfwg==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@opendal/lib-linux-x64-musl@0.49.13':
+    resolution: {integrity: sha512-QK9NioYu8rXsw1ILpm/+S/FkSq9IK5IomE7SA9sP09OLHvJNydHKIhx+avVQMTIb4E40d+12Cq9F3FL3qo9wPw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@opendal/lib-win32-arm64-msvc@0.49.13':
+    resolution: {integrity: sha512-eNV1I76iaJAvl8VUY3z+LxYMhkJT904wc2VCVP0OHMc3xUD+Ugp/50RNsWTzOnNd5W+oZv5eKGtm0GCggeDtrA==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@opendal/lib-win32-x64-msvc@0.49.13':
+    resolution: {integrity: sha512-AzBzm4xwraXOrnRY+oGhgy6/97xPoHTBAMsqUlXbsCFmPXW4sv6NKm6NTm6vQZuNw3wWrADOoPFJ+NKj5k/MQg==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [win32]
 
   '@oxc-project/types@0.127.0':
     resolution: {integrity: sha512-aIYXQBo4lCbO4z0R3FHeucQHpF46l2LbMdxRvqvuRuW2OxdnSkcng5B8+K12spgLDj93rtN3+J2Vac/TIO+ciQ==}
@@ -873,6 +941,10 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
+  opendal@0.49.13:
+    resolution: {integrity: sha512-9aqgQ4pGKP3ESPAxfKDk5JUE4X/la8SzQXSOZxBMSIIDleJOhT4jgOwjNGVLZ0TtJ/PQpGmVpm7LCncTiAlTHg==}
+    engines: {node: '>= 10'}
+
   optionator@0.9.4:
     resolution: {integrity: sha512-6IpQ7mKUxRcZNLIObR0hz7lxsapSSIYNZJwXPGeF0mTVqGKFIXj1DQcMoT22S3ROcLyY/rz0PWaWZ9ayWmad9g==}
     engines: {node: '>= 0.8.0'}
@@ -1299,6 +1371,30 @@ snapshots:
       '@emnapi/core': 1.10.0
       '@emnapi/runtime': 1.10.0
       '@tybys/wasm-util': 0.10.5
+    optional: true
+
+  '@opendal/lib-darwin-arm64@0.49.13':
+    optional: true
+
+  '@opendal/lib-darwin-x64@0.49.13':
+    optional: true
+
+  '@opendal/lib-linux-arm64-gnu@0.49.13':
+    optional: true
+
+  '@opendal/lib-linux-arm64-musl@0.49.13':
+    optional: true
+
+  '@opendal/lib-linux-x64-gnu@0.49.13':
+    optional: true
+
+  '@opendal/lib-linux-x64-musl@0.49.13':
+    optional: true
+
+  '@opendal/lib-win32-arm64-msvc@0.49.13':
+    optional: true
+
+  '@opendal/lib-win32-x64-msvc@0.49.13':
     optional: true
 
   '@oxc-project/types@0.127.0': {}
@@ -1797,6 +1893,17 @@ snapshots:
   natural-compare@1.4.0: {}
 
   obug@3.0.0: {}
+
+  opendal@0.49.13:
+    optionalDependencies:
+      '@opendal/lib-darwin-arm64': 0.49.13
+      '@opendal/lib-darwin-x64': 0.49.13
+      '@opendal/lib-linux-arm64-gnu': 0.49.13
+      '@opendal/lib-linux-arm64-musl': 0.49.13
+      '@opendal/lib-linux-x64-gnu': 0.49.13
+      '@opendal/lib-linux-x64-musl': 0.49.13
+      '@opendal/lib-win32-arm64-msvc': 0.49.13
+      '@opendal/lib-win32-x64-msvc': 0.49.13
 
   optionator@0.9.4:
     dependencies:

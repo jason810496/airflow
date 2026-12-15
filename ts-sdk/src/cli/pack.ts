@@ -27,6 +27,7 @@
 import { execFileSync } from "node:child_process";
 import {
   closeSync,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -319,15 +320,24 @@ function moduleSourceTagPlugin(cwd: string): import("esbuild").Plugin {
   };
 }
 
+const STORAGE_PACKAGE = "@apache-airflow/ts-sdk-storage";
 const STORAGE_PACKAGE_FILTER = /^@apache-airflow\/ts-sdk-storage$/;
+
+// OpenDAL is a native module, which esbuild cannot bundle. The storage package imports it when a
+// path is first used, so a bundle resolves it from `node_modules` next to the bundle at run time.
+const EXTERNAL_PACKAGES = ["opendal"];
 
 /**
  * esbuild plugin: the SDK imports `@apache-airflow/ts-sdk-storage` when a path needs a backend, and
- * the package is optional. It is bundled when it resolves from the entry's directory. When it does
- * not, the import stays in the output, so a Dag that never touches object storage packs without it
- * and one that does fails at run time with a `NoStorageBackendError` that names the package.
+ * the package is optional. It is bundled when it resolves from the entry's directory, and
+ * `onBundled` gets the file it resolved to. When it does not resolve, the import stays in the
+ * output, so a Dag that never touches object storage packs without it and one that does fails at
+ * run time with a `NoStorageBackendError` that names the package.
  */
-function optionalStoragePlugin(resolveDir: string): import("esbuild").Plugin {
+function optionalStoragePlugin(
+  resolveDir: string,
+  onBundled: (entry: string) => void,
+): import("esbuild").Plugin {
   const resolving = Symbol("optional-storage");
   return {
     name: "airflow-optional-storage",
@@ -339,12 +349,35 @@ function optionalStoragePlugin(resolveDir: string): import("esbuild").Plugin {
           resolveDir,
           pluginData: resolving,
         });
-        return resolved.errors.length > 0
-          ? { path: args.path, external: true }
-          : { path: resolved.path };
+        if (resolved.errors.length > 0) return { path: args.path, external: true };
+        onBundled(resolved.path);
+        return { path: resolved.path };
       });
     },
   };
+}
+
+/** `opendal@<version>` as the storage package that was bundled pins it, or `opendal`. */
+function opendalRequirement(storageEntry: string): string {
+  try {
+    for (let dir = path.dirname(storageEntry); ; dir = path.dirname(dir)) {
+      const manifestPath = path.join(dir, "package.json");
+      if (existsSync(manifestPath)) {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as {
+          name?: string;
+          dependencies?: Record<string, string>;
+        };
+        if (manifest.name === STORAGE_PACKAGE) {
+          const version = manifest.dependencies?.["opendal"];
+          return version === undefined ? "opendal" : `opendal@${version}`;
+        }
+      }
+      if (dir === path.dirname(dir)) break;
+    }
+  } catch {
+    // An unreadable manifest only costs the version in the note.
+  }
+  return "opendal";
 }
 
 /** Distinguish nested tags in the bundled output — a redeclared `const`
@@ -385,6 +418,7 @@ export async function runPack(argv: readonly string[]): Promise<void> {
   const stagingPath = path.join(path.dirname(bundlePath), STAGING_FILENAME);
   const { build } = await loadEsbuild();
   const cwd = process.cwd();
+  const bundled: { storageEntry?: string } = {};
 
   try {
     await build({
@@ -407,8 +441,11 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       // region.
       plugins: [
         moduleSourceTagPlugin(cwd),
-        optionalStoragePlugin(path.dirname(path.resolve(cwd, args.entry))),
+        optionalStoragePlugin(path.dirname(path.resolve(cwd, args.entry)), (entry) => {
+          bundled.storageEntry = entry;
+        }),
       ],
+      external: EXTERNAL_PACKAGES,
       // The manifest is read by running the staged bundle, so the metadata describes what ships.
       outfile: stagingPath,
     });
@@ -428,6 +465,12 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       }
     }
     warnOnSuspiciousIds(manifest.task_handlers);
+    if (bundled.storageEntry !== undefined) {
+      process.stderr.write(
+        `note: opendal is not bundled; install it next to the bundle ` +
+          `(npm install ${opendalRequirement(bundled.storageEntry)} --prefix <bundle dir>)\n`,
+      );
+    }
 
     // Project-relative, matching how the module-source tag keys `dag_source_paths`: esbuild resolves
     // the entry through its real path, so realpath here too or a symlinked entry (e.g. a macOS

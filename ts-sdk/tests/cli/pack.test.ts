@@ -969,12 +969,87 @@ describe("runPack", () => {
         path.join(installed, "index.js"),
         'export const backends = ["inlined-marker"];',
       );
+      captureStderr();
 
       await runPack([entry, "--outdir", outdir]);
 
       const code = readFileSync(path.join(outdir, "bundle.min.mjs"), "utf-8");
       expect(code).toContain("inlined-marker");
       expect(code).not.toContain('import("@apache-airflow/ts-sdk-storage")');
+    });
+
+    it("keeps opendal an import for the bundle to resolve, whether or not it is installed", async () => {
+      outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+      const entry = path.join(outdir, "entry.ts");
+      writeFileSync(
+        entry,
+        [
+          `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+          'const dag = new Dag("opendal_dag");',
+          'dag.task("noop", async () => { if (process.env["NEVER_SET"]) await import("opendal"); })();',
+          "await new Bundle(dag).serve();",
+        ].join("\n"),
+      );
+
+      await runPack([entry, "--outdir", outdir]);
+
+      const code = readFileSync(path.join(outdir, "bundle.min.mjs"), "utf-8");
+      expect(code).toContain('import("opendal")');
+    });
+
+    describe("the note about opendal", () => {
+      const installStorage = (root: string, manifest: Record<string, unknown>) => {
+        const installed = path.join(root, "node_modules", "@apache-airflow", "ts-sdk-storage");
+        mkdirSync(installed, { recursive: true });
+        writeFileSync(
+          path.join(installed, "package.json"),
+          JSON.stringify({
+            name: "@apache-airflow/ts-sdk-storage",
+            type: "module",
+            main: "index.js",
+            ...manifest,
+          }),
+        );
+        writeFileSync(path.join(installed, "index.js"), "export const backends = [];");
+      };
+
+      it("gives the version the bundled storage package pins", async () => {
+        outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+        const entry = path.join(outdir, "entry.ts");
+        writeFileSync(entry, entrySource);
+        installStorage(outdir, { dependencies: { opendal: "9.9.9" } });
+        const stderr = captureStderr();
+
+        await runPack([entry, "--outdir", outdir]);
+
+        expect(stderr()).toContain(
+          "note: opendal is not bundled; install it next to the bundle " +
+            "(npm install opendal@9.9.9 --prefix <bundle dir>)\n",
+        );
+      });
+
+      it("leaves out the version when the package does not pin one", async () => {
+        outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+        const entry = path.join(outdir, "entry.ts");
+        writeFileSync(entry, entrySource);
+        installStorage(outdir, {});
+        const stderr = captureStderr();
+
+        await runPack([entry, "--outdir", outdir]);
+
+        expect(stderr()).toContain("(npm install opendal --prefix <bundle dir>)");
+      });
+
+      it("is not printed when the bundle has no storage package", async () => {
+        outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+        const entry = path.join(outdir, "entry.ts");
+        writeFileSync(entry, entrySource);
+        const stderr = captureStderr();
+
+        await runPack([entry, "--outdir", outdir]);
+
+        expect(stderr()).not.toContain("opendal");
+      });
     });
   });
 

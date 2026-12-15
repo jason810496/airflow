@@ -36,6 +36,6 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["tests/**/*.test.ts", "scripts/**/*.test.mjs"],
+    include: ["tests/**/*.test.ts", "storage/tests/**/*.test.ts", "scripts/**/*.test.mjs"],
   },
 });

@@ -1,0 +1,8 @@
+Apache Airflow
+Copyright 2016-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+It depends on Apache OpenDAL (https://opendal.apache.org/), licensed under the
+Apache License 2.0. OpenDAL is installed next to the package and is not bundled with it.

@@ -38,5 +38,12 @@
     "declarationMap": true,
     "sourceMap": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.mjs", "example/src/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "scripts/**/*.mjs",
+    "example/src/**/*.ts",
+    "storage/src/**/*.ts",
+    "storage/tests/**/*.ts"
+  ]
 }

@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "sourceMap": false,
+    "declarationMap": false,
+    // The package refers to the SDK by name, so it resolves the built `../dist` like a consumer.
+    "paths": {}
+  },
+  "include": ["src/**/*.ts"]
+}
