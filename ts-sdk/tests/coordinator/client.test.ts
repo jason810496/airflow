@@ -26,7 +26,7 @@ import {
   type CoordinatorClientOptions,
 } from "../../src/coordinator/client.js";
 import type { CommChannel } from "../../src/coordinator/comm-channel.js";
-import { decodePayload, encodeRequest } from "../../src/coordinator/frames.js";
+import { decodePayload, encodeRequest, encodeResponse } from "../../src/coordinator/frames.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
 import type { DagRun, TaskContext } from "../../src/sdk/task.js";
@@ -63,6 +63,7 @@ const FAKE_CTX: TaskContext = {
     mapIndex: -1,
     expandedTiCount: null,
     tryNumber: 1,
+    taskRescheduleCount: 0,
     maxTries: 0,
     startDate: new Date("2026-01-01T00:00:00Z"),
     dagRun: FAKE_DAG_RUN,
@@ -742,6 +743,69 @@ describe("getPreviousSuccessfulDagRun", () => {
     ).rejects.toThrow(/API_SERVER_ERROR/);
     await expect(
       client([{ body: { type: "OKResponse", ok: true } }]).getPreviousSuccessfulDagRun(),
+    ).rejects.toThrow(/unexpected response type/);
+  });
+});
+
+describe("getTaskRescheduleStartDate", () => {
+  it("sends GetTaskRescheduleStartDate with the bound ti_id and the try number", async () => {
+    const ctx: TaskContext = { ...FAKE_CTX, ti: { ...FAKE_CTX.ti, tryNumber: 3 } };
+    const { client: c, sent } = recordingClient(
+      { type: "TaskRescheduleStartDate", start_date: "2026-03-02T00:00:05Z" },
+      ctx,
+    );
+
+    await expect(c.getTaskRescheduleStartDate()).resolves.toEqual(new Date("2026-03-02T00:00:05Z"));
+
+    expect(sent).toEqual([
+      { type: "GetTaskRescheduleStartDate", ti_id: FAKE_TI_ID, try_number: 3 },
+    ]);
+  });
+
+  it("reads the msgpack timestamp the supervisor sends for a date-time", async () => {
+    // msgspec encodes a datetime as the msgpack timestamp extension, which decodes to a Date.
+    const frame = decodePayload(
+      Buffer.from(
+        encodeResponse(1, {
+          type: "TaskRescheduleStartDate",
+          start_date: new Date("2026-03-04T05:06:07Z"),
+        }).subarray(4),
+      ),
+    );
+
+    await expect(client([frame]).getTaskRescheduleStartDate()).resolves.toEqual(
+      new Date("2026-03-04T05:06:07Z"),
+    );
+  });
+
+  it("returns null for a task instance that was never rescheduled", async () => {
+    const c = client([{ body: { type: "TaskRescheduleStartDate", start_date: null } }]);
+    expect(await c.getTaskRescheduleStartDate()).toBeNull();
+  });
+
+  it("throws on a date it cannot parse", async () => {
+    await expect(
+      client([
+        { body: { type: "TaskRescheduleStartDate", start_date: "yesterday" } },
+      ]).getTaskRescheduleStartDate(),
+    ).rejects.toThrow(/reschedule start date is not a date-time/);
+    await expect(
+      client([
+        { body: { type: "TaskRescheduleStartDate", start_date: 12 } },
+      ]).getTaskRescheduleStartDate(),
+    ).rejects.toThrow(/reschedule start date is not a date-time/);
+  });
+
+  it("throws on an error reply and on an unexpected reply type", async () => {
+    await expect(
+      client([
+        {
+          body: { type: "ErrorResponse", error: "API_SERVER_ERROR", detail: { status_code: 404 } },
+        },
+      ]).getTaskRescheduleStartDate(),
+    ).rejects.toThrow(/API_SERVER_ERROR/);
+    await expect(
+      client([{ body: { type: "OKResponse", ok: true } }]).getTaskRescheduleStartDate(),
     ).rejects.toThrow(/unexpected response type/);
   });
 });

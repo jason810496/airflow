@@ -938,7 +938,8 @@ Three functions give it what it needs while it runs:
        an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
        ``ti`` (a ``TaskInstance``) holds ``taskId`` (including any task group prefix), ``mapIndex`` (``-1`` for an
        unmapped task), ``expandedTiCount`` (how many instances the mapped task has, ``null`` for an unmapped task),
-       ``tryNumber``, ``maxTries``, ``startDate`` (a ``Date``), ``params`` and ``dagRun``. ``ti.dagId``
+       ``tryNumber``, ``taskRescheduleCount`` (how many times the task instance was rescheduled, ``0`` on its
+       first run), ``maxTries``, ``startDate`` (a ``Date``), ``params`` and ``dagRun``. ``ti.dagId``
        and ``ti.runId`` are shortcuts for the same fields of ``dagRun``.
        ``dagRun`` (a ``DagRun``, the same object as ``ti.dagRun``) holds the Dag run's ``dagId``, ``runId``,
        ``logicalDate``, ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``partitionDate`` (each a

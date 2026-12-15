@@ -92,6 +92,7 @@ import {
   NoStorageBackendError,
   ObjectStoragePath,
   registerStorageBackend,
+  SensorTimeoutError,
   SkipError,
   StorageError,
   StorageNotFoundError,
@@ -488,6 +489,14 @@ describe("public API", () => {
     expect(timeoutErr).toBeInstanceOf(Error);
     expect(timeoutErr.name).toBe("TaskTimeoutError");
     expect(timeoutErr.timeoutSeconds).toBe(30);
+
+    // A sensor that ran past its timeout fails without retry.
+    expect(new SensorTimeoutError()).toBeInstanceOf(Error);
+    expect(new SensorTimeoutError()).toMatchObject({
+      name: "SensorTimeoutError",
+      message: "Sensor timed out",
+    });
+    expect(new SensorTimeoutError("too slow").message).toBe("too slow");
   });
 
   it("reaches the runtime only through bundle.serve(), which takes nothing", () => {
@@ -660,6 +669,7 @@ describe("public API", () => {
       readonly mapIndex: number;
       readonly expandedTiCount: number | null;
       readonly tryNumber: number;
+      readonly taskRescheduleCount: number;
       readonly maxTries: number;
       readonly startDate: Date;
       readonly dagRun: DagRun;

@@ -67,7 +67,7 @@ import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from 
 import type { MappedTask } from "./mapped-args.js";
 import {
   buildFailureResponse,
-  failTask,
+  outcomeOfThrown,
   runLifecycle,
   TaskOperator,
   type LifecycleHost,
@@ -75,7 +75,7 @@ import {
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
-import type { DagRun, TaskContext, TaskInstance, TaskScope } from "../sdk/task.js";
+import type { DagRun, SensorRunState, TaskContext, TaskInstance, TaskScope } from "../sdk/task.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 
@@ -454,9 +454,15 @@ async function handleTask(
     returnsDagResult: details.ti_context.returns_dag_result === true,
   });
   const loop = details.ti_context.loop;
+  const sensor: SensorRunState = {
+    rescheduleCount: ctx.ti.taskRescheduleCount,
+    firstRescheduleStart: toDate(details.ti_context.first_task_reschedule_start_date, logs),
+    fetchFirstRescheduleStart: () => client.getTaskRescheduleStartDate(),
+  };
   const scope: TaskScope = {
     ctx,
     client,
+    sensor,
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
@@ -503,7 +509,7 @@ async function handleTask(
       }
     }
   } catch (err) {
-    return failTask(details, logs, err);
+    return outcomeOfThrown(details, logs, err);
   }
 }
 
@@ -638,6 +644,7 @@ export function buildContext(
     mapIndex: details.ti.map_index ?? -1,
     expandedTiCount: tiContext.expanded_ti_count ?? null,
     tryNumber: details.ti.try_number,
+    taskRescheduleCount: tiContext.task_reschedule_count ?? 0,
     maxTries: tiContext.max_tries,
     startDate: toDate(details.start_date, logs) ?? new Date(),
     dagRun,

@@ -35,6 +35,7 @@ export {
   StorageNotFoundError,
 } from "./sdk/storage.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
+export { SensorTimeoutError } from "./sdk/signals.js";
 export { SkipError } from "./sdk/skip.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
 export { SUPERVISOR_API_VERSION } from "./coordinator/index.js";

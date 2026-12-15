@@ -26,3 +26,14 @@ export function getBooleanEnv(name: string, fallback: boolean): boolean {
   if (value === "f" || value === "false" || value === "0") return false;
   throw new Error(`${name} is ${JSON.stringify(raw)}, which is not a boolean; use true or false`);
 }
+
+/** Internal: a non-negative number option from the environment, read as `conf.getfloat` does. */
+export function getNumberEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const value = raw.trim() === "" ? Number.NaN : Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} is ${JSON.stringify(raw)}, which is not a non-negative number`);
+  }
+  return value;
+}

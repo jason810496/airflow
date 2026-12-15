@@ -25,8 +25,9 @@
 // An operator class's template fields render once the arguments are bound, through the supervisor's
 // Python sidecar, so `preExecute` already sees the rendered values. An error in `render`,
 // `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry, and pushes
-// no XCom. A `SkipError` skips the task instead. A result of `undefined` or `null` is not pushed,
-// as Python does not push `None`.
+// no XCom. A `SkipError` skips the task instead, and a `RescheduleSignal` ends the run so Airflow runs
+// the task again later, with no `postExecute` and no XCom. A result of `undefined` or `null` is not
+// pushed, as Python does not push `None`.
 //
 // A task that starts with a `next_method` fails before any step runs, without retry: only a
 // deferral sets one, and no task function or operator class here defers or resumes.
@@ -40,6 +41,7 @@ import type { ExecutionTimeout } from "./execution-timeout.js";
 import type { LogChannel } from "./log-channel.js";
 import { ArgBindingFailure, type MappedTask } from "./mapped-args.js";
 import type {
+  RuntimeRescheduleTask,
   RuntimeRetryTask,
   RuntimeSucceedTask,
   RuntimeTaskState,
@@ -51,6 +53,7 @@ import type { JsonValue } from "../sdk/client-types.js";
 import { isPlainRecord } from "../sdk/dag.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 import type { OperatorParams } from "../sdk/operator.js";
+import { RescheduleSignal, SensorTimeoutError } from "../sdk/signals.js";
 import { SkipError } from "../sdk/skip.js";
 import {
   runInTaskScope,
@@ -119,11 +122,22 @@ export function buildSucceedTask({
   };
 }
 
-type LifecycleOutcome = RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState;
+type LifecycleOutcome =
+  RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState | RuntimeRescheduleTask;
 
 /** The response that ends a task as skipped, which pushes no XCom. */
 function buildSkippedTask(): RuntimeTaskState {
   return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
+}
+
+/** The response that ends the run and has Airflow run the task again at `date`. */
+export function buildRescheduleTask(date: Date): RuntimeRescheduleTask {
+  return {
+    type: "RescheduleTask",
+    state: "up_for_reschedule",
+    reschedule_date: date.toISOString(),
+    end_date: new Date().toISOString(),
+  };
 }
 
 function runStep<T>(
@@ -250,13 +264,9 @@ async function runSteps(
     }
     return buildSucceedTask();
   } catch (err) {
-    if (err instanceof SkipError) {
-      logs.info("Skipping this task instance", { task_id: taskId, reason: err.message });
-      return buildSkippedTask();
-    }
     // An operator that destructured a bound argument under a name nothing folds to gets no error of
     // its own, so a failing task says what its call actually delivered.
-    return failTask(details, logs, err, { bound_args: bound.names });
+    return outcomeOfThrown(details, logs, err, { bound_args: bound.names });
   }
 }
 
@@ -362,6 +372,36 @@ export function cannotResume(
     error: message,
   });
   return buildFailureResponse(details, message, { retry: false });
+}
+
+/**
+ * The response for an error a task's work ended with. A `RescheduleSignal` asks Airflow to run the
+ * task again, a `SkipError` skips it, and a `SensorTimeoutError` fails it without retry. Any other
+ * error fails the task, or hands it back for retry. None of the first three pushes an XCom.
+ */
+export function outcomeOfThrown(
+  details: StartupDetails,
+  logs: LogChannel,
+  err: unknown,
+  fields: Record<string, unknown> = {},
+): RuntimeRetryTask | RuntimeTaskState | RuntimeRescheduleTask {
+  const taskId = details.ti.task_id;
+  if (err instanceof RescheduleSignal) {
+    logs.info("Sensor not done, rescheduling", {
+      task_id: taskId,
+      reschedule_date: err.date.toISOString(),
+    });
+    return buildRescheduleTask(err.date);
+  }
+  if (err instanceof SkipError) {
+    logs.info("Skipping this task instance", { task_id: taskId, reason: err.message });
+    return buildSkippedTask();
+  }
+  if (err instanceof SensorTimeoutError) {
+    logs.error("Sensor timed out", { task_id: taskId, error: err.message });
+    return buildFailureResponse(details, err.message, { retry: false });
+  }
+  return failTask(details, logs, err, fields);
 }
 
 /** Log the error a task's work ended with, and build the response that fails the task. */

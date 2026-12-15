@@ -28,6 +28,7 @@ import type { LogChannel } from "../coordinator/log-channel.js";
 import type {
   RuntimeAwaitInputTask,
   RuntimeDeferTask,
+  RuntimeRescheduleTask,
   RuntimeRetryTask,
   RuntimeSucceedTask,
   RuntimeTaskState,
@@ -46,7 +47,8 @@ export type OperatorOutcome =
   | RuntimeRetryTask
   | RuntimeTaskState
   | RuntimeDeferTask
-  | RuntimeAwaitInputTask;
+  | RuntimeAwaitInputTask
+  | RuntimeRescheduleTask;
 
 /** What a loop's gate sends core when it ends. */
 export interface OperatorEndOptions {
@@ -89,6 +91,8 @@ export interface OperatorContext {
     timeout?: number;
     kwargs?: Record<string, JsonValue>;
   }): RuntimeAwaitInputTask;
+  /** End the run, and have Airflow run the task again at `date`. */
+  reschedule(date: Date): RuntimeRescheduleTask;
   /**
    * Defer to a Python trigger. The next run calls `executeComplete`. Without a `queue`, the
    * trigger gets the task's queue when triggerer queues are enabled. `timeout` is in seconds.

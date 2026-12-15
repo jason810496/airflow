@@ -33,6 +33,7 @@ import {
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
 import { BaseOperator } from "../../src/sdk/base-operator.js";
+import { RescheduleSignal, SensorTimeoutError } from "../../src/sdk/signals.js";
 import { SkipError } from "../../src/sdk/skip.js";
 import { getClient, getContext, type TaskContext } from "../../src/sdk/task.js";
 
@@ -1119,6 +1120,87 @@ describe("a task that ends before it has run to the end", () => {
       });
     },
   );
+
+  describe("a task that asks Airflow to run it again", () => {
+    const RUN_AT = new Date("2026-10-09T00:05:00Z");
+
+    it.each([
+      ["preExecute", ["preExecute"]],
+      ["execute", ["preExecute", "execute"]],
+    ] as const)(
+      "reschedules on a RescheduleSignal from %s, with no later hook, no retry and no XCom",
+      async (hook, expected) => {
+        const { host, setXCom, info, error } = makeHost({ shouldRetry: true });
+        const calls: string[] = [];
+        const operator = new Recording(calls);
+        vi.spyOn(operator, hook).mockImplementation(() => {
+          calls.push(hook);
+          throw new RescheduleSignal(RUN_AT);
+        });
+
+        const outcome = await runLifecycle(host, operator);
+
+        expect(calls).toEqual(expected);
+        expect(outcome).toMatchObject({
+          type: "RescheduleTask",
+          state: "up_for_reschedule",
+          reschedule_date: "2026-10-09T00:05:00.000Z",
+        });
+        expect(outcome).toHaveProperty("end_date");
+        expect(setXCom).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+        expect(info).toHaveBeenCalledWith("Sensor not done, rescheduling", {
+          task_id: "t",
+          reschedule_date: "2026-10-09T00:05:00.000Z",
+        });
+      },
+    );
+
+    it("reschedules a task function that throws the signal", async () => {
+      const { host, setXCom } = makeHost();
+
+      const outcome = await runLifecycle(
+        host,
+        new TaskOperator(async () => {
+          throw new RescheduleSignal(RUN_AT);
+        }),
+      );
+
+      expect(outcome).toMatchObject({ type: "RescheduleTask" });
+      expect(setXCom).not.toHaveBeenCalled();
+    });
+
+    it("fails a SensorTimeoutError without retry, though the task has retries left", async () => {
+      const { host, setXCom, error } = makeHost({ shouldRetry: true });
+
+      const outcome = await runLifecycle(
+        host,
+        new TaskOperator(async () => {
+          throw new SensorTimeoutError("waited 8 seconds");
+        }),
+      );
+
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(setXCom).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith("Sensor timed out", {
+        task_id: "t",
+        error: "waited 8 seconds",
+      });
+    });
+
+    it("still retries any other error", async () => {
+      const { host } = makeHost({ shouldRetry: true });
+
+      const outcome = await runLifecycle(
+        host,
+        new TaskOperator(async () => {
+          throw new Error("boom");
+        }),
+      );
+
+      expect(outcome).toMatchObject({ type: "RetryTask" });
+    });
+  });
 
   describe("when the sidecar cannot resolve a mapped instance", () => {
     const failed = (outcome: string) => ({

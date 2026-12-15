@@ -134,6 +134,7 @@ describe("runOperator", () => {
 describe("buildOperatorContext", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   it("succeeds without pushing a result when none is given", async () => {
@@ -188,6 +189,18 @@ describe("buildOperatorContext", () => {
     const { op } = makeContext();
 
     expect(op.awaitInput({ kwargs: { attempt: 1 } }).next_kwargs).toEqual({ attempt: 1 });
+  });
+
+  it("reschedules the run for a date, ending it now", () => {
+    vi.useFakeTimers({ now: new Date("2026-10-09T00:00:01Z") });
+    const { op } = makeContext();
+
+    expect(op.reschedule(new Date("2026-10-09T00:00:30Z"))).toEqual({
+      type: "RescheduleTask",
+      state: "up_for_reschedule",
+      reschedule_date: "2026-10-09T00:00:30.000Z",
+      end_date: "2026-10-09T00:00:01.000Z",
+    });
   });
 
   it("defers to the trigger, resuming through execute_complete", () => {

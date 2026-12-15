@@ -53,6 +53,7 @@ import type {
   GetDagRunState,
   GetDag,
   GetPrevSuccessfulDagRun,
+  GetTaskRescheduleStartDate,
   PrevSuccessfulDagRunResult,
   UpdateDagRunNote,
   SetRenderedMapIndex,
@@ -120,6 +121,17 @@ function parseWireDate(value: string | null | undefined, field: string): Date | 
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     throw new Error(`the previous successful Dag run has an unparsable ${field}: ${value}`);
+  }
+  return date;
+}
+
+/** A date-time on the wire is an ISO string, or a `Date` when the supervisor sends a msgpack timestamp. */
+function fromWireDateTime(value: unknown, what: string): Date | null {
+  if (value === null || value === undefined) return null;
+  const date =
+    value instanceof Date ? value : typeof value === "string" ? new Date(value) : undefined;
+  if (date === undefined || Number.isNaN(date.getTime())) {
+    throw new Error(`${what} is not a date-time: ${JSON.stringify(value)}`);
   }
   return date;
 }
@@ -215,6 +227,12 @@ export interface CoordinatorClient extends TaskClient {
   getDagRunState(dagId: string, runId: string): Promise<string>;
   /** Whether a Dag is paused. */
   isDagPaused(dagId: string): Promise<boolean>;
+
+  /**
+   * When the task instance first asked to be rescheduled, or `null` when it never has. Airflow also
+   * sends it with the task's run context, so this is the read for a run that lacks it.
+   */
+  getTaskRescheduleStartDate(): Promise<Date | null>;
 
   /**
    * Write the Human-in-the-loop request of a task instance. Writing it again replaces the
@@ -674,6 +692,21 @@ export function createCoordinatorClient(
         "throw",
       );
       return paused!;
+    },
+
+    async getTaskRescheduleStartDate(): Promise<Date | null> {
+      const msg: GetTaskRescheduleStartDate = {
+        type: "GetTaskRescheduleStartDate",
+        ti_id: tiId,
+        try_number: ctx.ti.tryNumber,
+      };
+      return rpc(
+        "GetTaskRescheduleStartDate",
+        "TaskRescheduleStartDate",
+        msg,
+        (body) => fromWireDateTime(body?.start_date, "the reschedule start date"),
+        "throw",
+      );
     },
 
     async getPreviousSuccessfulDagRun(): Promise<PreviousSuccessfulDagRun | null> {

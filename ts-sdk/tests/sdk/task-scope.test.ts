@@ -25,8 +25,10 @@ import {
   getClient,
   getContext,
   getParams,
+  getSensorRunState,
   runInTaskScope,
   type DagRun,
+  type SensorRunState,
   type TaskContext,
   type TaskScope,
 } from "../../src/sdk/task.js";
@@ -54,6 +56,7 @@ function makeScope(taskId: string, params: Record<string, JsonValue> = {}): Task
       mapIndex: -1,
       expandedTiCount: null,
       tryNumber: 1,
+      taskRescheduleCount: 0,
       maxTries: 0,
       startDate: new Date("2026-01-01T00:00:00Z"),
       dagRun,
@@ -117,6 +120,24 @@ describe("the task scope", () => {
     expect(() => getContext()).toThrow(/^getContext\(\) is only available inside a task handler/);
     expect(() => getClient()).toThrow(/^getClient\(\) is only available inside a task handler/);
     expect(() => getParams()).toThrow(/^getParams\(\) is only available inside a task handler/);
+    expect(() => getSensorRunState()).toThrow(
+      /^getSensorRunState\(\) is only available inside a task handler/,
+    );
+  });
+
+  it("hands a sensor the reschedule state of the scope, and throws when the scope has none", () => {
+    const sensor: SensorRunState = {
+      rescheduleCount: 1,
+      firstRescheduleStart: new Date("2026-01-01T00:00:00Z"),
+      fetchFirstRescheduleStart: async () => null,
+    };
+
+    expect(runInTaskScope({ ...makeScope("sensing"), sensor }, () => getSensorRunState())).toBe(
+      sensor,
+    );
+    expect(() => runInTaskScope(makeScope("plain"), () => getSensorRunState())).toThrow(
+      /found no reschedule state/,
+    );
   });
 
   it("hands a handler the params of its context, typed as asked", async () => {

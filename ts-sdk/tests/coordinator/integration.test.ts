@@ -39,14 +39,22 @@ import { CommChannel } from "../../src/coordinator/comm-channel.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BaseOperator } from "../../src/sdk/base-operator.js";
 import { Dag } from "../../src/sdk/dag.js";
+import { brandOperator, type Operator } from "../../src/sdk/operator.js";
 import { defineProviderOperator } from "../../src/sdk/operator-task.js";
 import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
-import { getClient, getContext, TaskTimeoutError, type TaskContext } from "../../src/sdk/task.js";
+import {
+  getClient,
+  getContext,
+  getSensorRunState,
+  TaskTimeoutError,
+  type TaskContext,
+} from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
+import { RescheduleSignal, SensorTimeoutError } from "../../src/sdk/signals.js";
 import { SkipError } from "../../src/sdk/skip.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
@@ -1329,6 +1337,196 @@ describe("coordinator runtime integration", () => {
           (r) => r["event"] === "[ts-sdk.runtime] Task cannot resume a deferral",
         ),
       ).toBe(false);
+    });
+  });
+
+  describe("a task that asks Airflow to run it again", () => {
+    const RUN_AT = new Date("2026-04-23T00:05:00Z");
+
+    it("sends RescheduleTask for a task function that throws the signal, with no retry or XCom", async () => {
+      testDag.task("wait", async () => {
+        throw new RescheduleSignal(RUN_AT);
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", { should_retry: true }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RescheduleTask",
+        state: "up_for_reschedule",
+        reschedule_date: "2026-04-23T00:05:00.000Z",
+      });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+      expect(
+        result.logRecords.some(
+          (r) =>
+            r["event"] === "[ts-sdk.runtime] Sensor not done, rescheduling" &&
+            r["reschedule_date"] === "2026-04-23T00:05:00.000Z",
+        ),
+      ).toBe(true);
+    });
+
+    it("sends RescheduleTask for a stub TaskHandler, which has no Dag of its own", async () => {
+      bundle.register(
+        new TaskHandler("py_dag", "stub", async () => {
+          throw new RescheduleSignal(RUN_AT);
+        }),
+      );
+
+      const result = await driveSupervisor(makeStartupDetails("stub", "py_dag"));
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RescheduleTask" });
+    });
+
+    it("skips postExecute and the XCom push of an operator class that throws the signal", async () => {
+      const calls: string[] = [];
+      class Waiting extends BaseOperator<void, number> {
+        execute(): number {
+          calls.push("execute");
+          throw new RescheduleSignal(RUN_AT);
+        }
+
+        postExecute(): void {
+          calls.push("postExecute");
+        }
+      }
+      const WaitingOperator = defineProviderOperator<void, number>(
+        { module: "my_company.operators", className: "WaitingOperator", params: {} },
+        Waiting,
+      );
+      testDag.task("waiting", WaitingOperator())();
+
+      const result = await driveSupervisor(makeStartupDetails("waiting"));
+
+      expect(calls).toEqual(["execute"]);
+      expect(result.firstResponse!.body).toMatchObject({ type: "RescheduleTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("sends the RescheduleTask a built-in operator builds", async () => {
+      testDag.task(
+        "builtin",
+        brandOperator<Operator<void, void>>({
+          operatorName: "WaitOperator",
+          execute: async (op) => op.reschedule(RUN_AT),
+        }),
+      )();
+
+      const result = await driveSupervisor(makeStartupDetails("builtin"));
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RescheduleTask",
+        state: "up_for_reschedule",
+        reschedule_date: "2026-04-23T00:05:00.000Z",
+      });
+    });
+
+    it("ends a built-in operator that throws the signal as a reschedule too", async () => {
+      testDag.task(
+        "builtin",
+        brandOperator<Operator<void, void>>({
+          operatorName: "WaitOperator",
+          execute: async () => {
+            throw new RescheduleSignal(RUN_AT);
+          },
+        }),
+      )();
+
+      const result = await driveSupervisor(makeStartupDetails("builtin"));
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RescheduleTask" });
+    });
+
+    it("fails a SensorTimeoutError without retry, though the task has retries left", async () => {
+      testDag.task("slow", async () => {
+        throw new SensorTimeoutError("waited too long");
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { should_retry: true }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some(
+          (r) =>
+            r["event"] === "[ts-sdk.runtime] Sensor timed out" && r["error"] === "waited too long",
+        ),
+      ).toBe(true);
+    });
+
+    it("skips a task that throws SkipError", async () => {
+      testDag.task("skipper", async () => {
+        throw new SkipError("nothing to wait for");
+      })();
+
+      const result = await driveSupervisor(makeStartupDetails("skipper"));
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "skipped" });
+    });
+
+    it("gives a task its reschedule count, and the first reschedule date from the run context", async () => {
+      let seen: unknown;
+      testDag.task("again", async () => {
+        const state = getSensorRunState();
+        seen = {
+          count: getContext().ti.taskRescheduleCount,
+          rescheduleCount: state.rescheduleCount,
+          first: state.firstRescheduleStart,
+        };
+      })();
+
+      await driveSupervisor(
+        makeStartupDetails("again", "test_dag", "r1", {
+          task_reschedule_count: 2,
+          // The supervisor sends a date-time as a msgpack timestamp, which decodes to a Date.
+          first_task_reschedule_start_date: new Date("2026-04-22T23:59:00Z"),
+        }),
+      );
+
+      expect(seen).toEqual({
+        count: 2,
+        rescheduleCount: 2,
+        first: new Date("2026-04-22T23:59:00Z"),
+      });
+    });
+
+    it("gives a first run a zero count and no first reschedule date", async () => {
+      let seen: unknown;
+      testDag.task("first_run", async () => {
+        const state = getSensorRunState();
+        seen = { count: getContext().ti.taskRescheduleCount, first: state.firstRescheduleStart };
+      })();
+
+      await driveSupervisor(makeStartupDetails("first_run"));
+
+      expect(seen).toEqual({ count: 0, first: null });
+    });
+
+    it("asks the supervisor for the first reschedule date when the run context lacks it", async () => {
+      let fetched: unknown;
+      testDag.task("fetching", async () => {
+        fetched = await getSensorRunState().fetchFirstRescheduleStart();
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("fetching", "test_dag", "r1", { task_reschedule_count: 1 }),
+        (type) =>
+          type === "GetTaskRescheduleStartDate"
+            ? {
+                body: {
+                  type: "TaskRescheduleStartDate",
+                  start_date: new Date("2026-04-22T23:58:00Z"),
+                },
+              }
+            : null,
+      );
+
+      expect(requestsOf(result, "GetTaskRescheduleStartDate")).toEqual([
+        { type: "GetTaskRescheduleStartDate", ti_id: "ti-1", try_number: 1 },
+      ]);
+      expect(fetched).toEqual(new Date("2026-04-22T23:58:00Z"));
     });
   });
 

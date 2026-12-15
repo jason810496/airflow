@@ -87,6 +87,8 @@ export interface TaskInstance<TConf = Readonly<Record<string, JsonValue>>> {
   readonly expandedTiCount: number | null;
   /** Airflow try number for the current task attempt. */
   readonly tryNumber: number;
+  /** How many times the task instance has asked Airflow to run it again with a reschedule, 0 on its first run. */
+  readonly taskRescheduleCount: number;
   /**
    * Retries the task instance allows, so its last try is `maxTries + 1`.
    * Clearing the task raises it.
@@ -150,12 +152,24 @@ export class TaskTimeoutError extends Error {
   }
 }
 
+/** Internal: what a sensor reads of the reschedules of the task instance it runs in. */
+export interface SensorRunState {
+  /** How many times the task instance has been rescheduled. */
+  readonly rescheduleCount: number;
+  /** When it was first rescheduled, as Airflow sent it with the run context, or `null` when it was not. */
+  readonly firstRescheduleStart: Date | null;
+  /** Ask Airflow for that date, for a run whose context did not carry it. `null` when it never was. */
+  fetchFirstRescheduleStart(): Promise<Date | null>;
+}
+
 /** What the runtime puts in scope for the duration of one handler call. */
 export interface TaskScope {
   readonly ctx: TaskContext;
   readonly client: TaskClient;
   /** Reads the loop the task is in; absent for a task outside any loop. */
   readonly loop?: () => Promise<LoopContext>;
+  /** Set for every task the runtime runs; a sensor reads it through {@link getSensorRunState}. */
+  readonly sensor?: SensorRunState;
 }
 
 // Keyed on a global symbol, as the serve latch is: two resolved copies of the
@@ -181,7 +195,7 @@ export function runInTaskScope<T>(scope: TaskScope, fn: () => T): T {
   return scopeStorage().run(scope, fn);
 }
 
-type ScopeAccessor = "getContext" | "getClient" | "getLoop" | "getParams";
+type ScopeAccessor = "getContext" | "getClient" | "getLoop" | "getParams" | "getSensorRunState";
 
 /** Internal: the scope of the running task, or a throw naming `accessor` outside one. */
 export function getTaskScope(accessor: ScopeAccessor): TaskScope {
@@ -194,6 +208,13 @@ export function getTaskScope(accessor: ScopeAccessor): TaskScope {
     );
   }
   return scope;
+}
+
+/** Internal: the reschedule state of the running task. Throws outside a task run. */
+export function getSensorRunState(): SensorRunState {
+  const { sensor } = getTaskScope("getSensorRunState");
+  if (!sensor) throw new Error("getSensorRunState() found no reschedule state in the task scope");
+  return sensor;
 }
 
 /** Internal: the abort signal of the running task, or `undefined` outside a task handler. */

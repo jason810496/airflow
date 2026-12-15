@@ -30,6 +30,7 @@ import type {
   ErrorResponse,
   DagFileParsingResult,
   DeferTask,
+  RescheduleTask,
   RetryTask,
   SucceedTask,
   TaskState,
@@ -50,6 +51,7 @@ export type {
 export type {
   DagFileParsingResult,
   DeferTask,
+  RescheduleTask,
   RetryTask,
   SucceedTask,
   TaskState,
@@ -78,6 +80,8 @@ export type {
   TriggerDagRun,
   GetDagRunState,
   DagRunStateResult,
+  GetTaskRescheduleStartDate,
+  TaskRescheduleStartDate,
   GetDag,
   DagResult,
   GetPrevSuccessfulDagRun,
@@ -109,6 +113,7 @@ export type MsgFromSupervisor =
 export type RuntimeTaskState = WithRequiredType<TaskState>;
 export type RuntimeRetryTask = WithRequiredType<RetryTask>;
 export type RuntimeDeferTask = WithRequiredType<DeferTask>;
+export type RuntimeRescheduleTask = WithRequiredType<RescheduleTask>;
 export type RuntimeAwaitInputTask = WithRequiredType<AwaitInputTask>;
 export type RuntimeSucceedTask = WithRequiredType<SucceedTask> & {
   task_outlets: NonNullable<SucceedTask["task_outlets"]>;

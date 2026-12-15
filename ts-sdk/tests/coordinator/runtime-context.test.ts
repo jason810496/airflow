@@ -31,6 +31,7 @@ function makeDetails(
     dagRun?: Record<string, unknown>;
     params?: Record<string, unknown> | null;
     expandedTiCount?: number;
+    taskRescheduleCount?: number;
   } = {},
 ): StartupDetails {
   return {
@@ -50,6 +51,9 @@ function makeDetails(
       ...(overrides.params !== undefined && { params: overrides.params }),
       ...(overrides.expandedTiCount !== undefined && {
         expanded_ti_count: overrides.expandedTiCount,
+      }),
+      ...(overrides.taskRescheduleCount !== undefined && {
+        task_reschedule_count: overrides.taskRescheduleCount,
       }),
       dag_run: {
         dag_id: "ctx_dag",
@@ -188,6 +192,16 @@ describe("buildContext", () => {
     expect(mapped.ti.expandedTiCount).toBe(4);
     expect(plain.ti.expandedTiCount).toBeNull();
     expect(Object.hasOwn(plain.ti, "expandedTiCount")).toBe(true);
+  });
+
+  it("gives a rescheduled task its reschedule count and a first run zero", () => {
+    const { logs } = makeLogs();
+
+    const again = buildContext(makeDetails({ taskRescheduleCount: 3 }), SIGNAL, logs);
+    const first = buildContext(makeDetails(), SIGNAL, logs);
+
+    expect(again.ti.taskRescheduleCount).toBe(3);
+    expect(first.ti.taskRescheduleCount).toBe(0);
   });
 
   it("falls back to now with a warning when the start date cannot be parsed", () => {

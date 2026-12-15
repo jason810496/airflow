@@ -21,7 +21,13 @@
 
 import { resolveArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
-import { buildSucceedTask, cannotResume, logResumeFailure, TRIGGER_FAIL } from "./lifecycle.js";
+import {
+  buildRescheduleTask,
+  buildSucceedTask,
+  cannotResume,
+  logResumeFailure,
+  TRIGGER_FAIL,
+} from "./lifecycle.js";
 import type { LogChannel } from "./log-channel.js";
 import type {
   RuntimeAwaitInputTask,
@@ -105,6 +111,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
         next_kwargs: opts.kwargs ?? {},
       };
     },
+    reschedule: buildRescheduleTask,
     defer(opts): RuntimeDeferTask {
       return {
         type: "DeferTask",
