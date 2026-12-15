@@ -93,8 +93,8 @@ type Responder = (
   body: Record<string, unknown>,
 ) => { body: unknown; error?: unknown } | null;
 
-function frameBytes(id: number, body: unknown, isResponse: boolean): Buffer {
-  const arr = isResponse ? [id, body, null] : [id, body];
+function frameBytes(id: number, body: unknown, isResponse: boolean, error?: unknown): Buffer {
+  const arr = isResponse ? [id, body, error ?? null] : [id, body];
   const payload = Buffer.from(encode(arr));
   const header = Buffer.alloc(4);
   header.writeUInt32BE(payload.length, 0);
@@ -238,7 +238,7 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
           // runtime never hangs on auto-generated RPCs (e.g. the
           // return_value XCom push).
           { body: null };
-        commSock.write(frameBytes(f.id, reply.body, true));
+        commSock.write(frameBytes(f.id, reply.body, true, reply.error));
         continue;
       }
       // Arity-3: a response from the runtime. The terminal frame
@@ -1318,6 +1318,85 @@ describe("coordinator runtime integration", () => {
 
       expect(requestsOf(result, "GetXCom")[0]).toMatchObject({ task_id: "produce" });
       expect(requestsOf(result, "SetXCom")[1]).toMatchObject({ key: "return_value", value: 21 });
+    });
+
+    describe("template fields", () => {
+      class Greet extends BaseOperator<{ readonly greeting: string }, string> {
+        preExecuteSaw: string | undefined;
+
+        preExecute({ greeting }: { readonly greeting: string }): void {
+          this.preExecuteSaw = greeting;
+        }
+
+        execute({ greeting }: { readonly greeting: string }): string {
+          return `${greeting} (pre saw ${this.preExecuteSaw})`;
+        }
+      }
+      const GreetOperator = defineProviderOperator<{ readonly greeting: string }, string>(
+        {
+          module: "my_company.operators",
+          className: "GreetOperator",
+          params: { greeting: { name: "greeting", required: true } },
+          templateFields: ["greeting"],
+        },
+        Greet,
+      );
+      const greetDetails = () =>
+        makeStartupDetails("greet", "test_dag", "r1", {
+          arg_bindings: [{ name: "greeting", kind: "literal", value: "run={{ run_id }}" }],
+        });
+
+      it("renders through the supervisor before preExecute", async () => {
+        testDag.task("greet", GreetOperator({ greeting: "run={{ run_id }}" }))();
+
+        const result = await driveSupervisor(greetDetails(), (msgType, body) =>
+          msgType === "RenderTemplateFields"
+            ? {
+                body: {
+                  type: "RenderedTemplateFieldsResult",
+                  values: {
+                    greeting: `rendered ${String((body["values"] as Record<string, unknown>)["greeting"])}`,
+                  },
+                },
+              }
+            : acceptXComs(msgType, body),
+        );
+
+        expect(requestsOf(result, "RenderTemplateFields")).toMatchObject([
+          { values: { greeting: "run={{ run_id }}" } },
+        ]);
+        expect(requestsOf(result, "SetXCom")).toMatchObject([
+          {
+            key: "return_value",
+            value: "rendered run={{ run_id }} (pre saw rendered run={{ run_id }})",
+          },
+        ]);
+        const steps = result.logRecords
+          .filter((r) => r["event"] === "[ts-sdk.runtime] Operator step")
+          .map((r) => r["step"]);
+        expect(steps).toEqual(["bind", "render", "preExecute", "execute", "push"]);
+      });
+
+      it("fails the task with the supervisor's message when a template does not render", async () => {
+        testDag.task("greet", GreetOperator({ greeting: "run={{ run_id }}" }))();
+        const message =
+          "Template field 'greeting' failed to render: UndefinedError: 'x' is undefined";
+
+        const result = await driveSupervisor(greetDetails(), (msgType, body) =>
+          msgType === "RenderTemplateFields"
+            ? {
+                body: null,
+                error: { error: "GENERIC_ERROR", detail: { status_code: null, message } },
+              }
+            : acceptXComs(msgType, body),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(requestsOf(result, "SetXCom")).toEqual([]);
+        expect(result.logRecords).toContainEqual(
+          expect.objectContaining({ event: "[ts-sdk.runtime] Task failed", error: message }),
+        );
+      });
     });
 
     it("fails before preExecute when a required argument was not passed", async () => {

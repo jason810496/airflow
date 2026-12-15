@@ -1125,3 +1125,75 @@ describe("resolveArgBindings", () => {
     );
   });
 });
+
+describe("renderTemplateFields", () => {
+  function askingClient(frame: { body: unknown; error?: unknown }) {
+    const requests: { body: unknown; opts: unknown }[] = [];
+    const comm = {
+      request: async (body: unknown, opts?: unknown) => {
+        requests.push({ body, opts });
+        return frame;
+      },
+    } as unknown as CommChannel;
+    return { client: createCoordinatorClient(comm, FAKE_CTX, FAKE_TI_ID), requests };
+  }
+
+  it("sends the values and waits longer than the sidecar may take", async () => {
+    const { client, requests } = askingClient({
+      body: { type: "RenderedTemplateFieldsResult", values: { message: "run=r1" } },
+    });
+
+    await client.renderTemplateFields({ message: "run={{ run_id }}" });
+
+    expect(requests).toEqual([
+      {
+        body: { type: "RenderTemplateFields", values: { message: "run={{ run_id }}" } },
+        opts: { timeoutMs: 150_000 },
+      },
+    ]);
+  });
+
+  it("answers the rendered value of each name", async () => {
+    const values = { message: "run=r1", items: ["a", { b: "2026-12-15" }] };
+    const { client } = askingClient({ body: { type: "RenderedTemplateFieldsResult", values } });
+
+    expect(await client.renderTemplateFields({ message: "", items: [] })).toEqual(values);
+  });
+
+  it("throws the message the supervisor gives for an error on the frame", async () => {
+    const message =
+      "Template field 'message' failed to render: UndefinedError: 'nope' is undefined";
+    const { client } = askingClient({
+      body: null,
+      error: { error: "GENERIC_ERROR", detail: { status_code: null, message } },
+    });
+
+    await expect(client.renderTemplateFields({ message: "{{ nope.x }}" })).rejects.toThrowError(
+      message,
+    );
+  });
+
+  it("throws the message of an ErrorResponse body", async () => {
+    const { client } = askingClient({
+      body: { type: "ErrorResponse", error: "GENERIC_ERROR", detail: { message: "no sidecar" } },
+    });
+
+    await expect(client.renderTemplateFields({ message: "x" })).rejects.toThrowError("no sidecar");
+  });
+
+  it("names the error code when the supervisor gives no message", async () => {
+    const { client } = askingClient({ body: null, error: { error: "API_SERVER_ERROR" } });
+
+    await expect(client.renderTemplateFields({ message: "x" })).rejects.toThrowError(
+      "RenderTemplateFields failed: API_SERVER_ERROR",
+    );
+  });
+
+  it("throws on any other reply", async () => {
+    const { client } = askingClient({ body: { type: "XComResult", key: "k", value: 1 } });
+
+    await expect(client.renderTemplateFields({ message: "x" })).rejects.toThrowError(
+      'RenderTemplateFields: unexpected response type "XComResult"',
+    );
+  });
+});

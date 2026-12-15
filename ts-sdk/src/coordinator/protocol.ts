@@ -69,6 +69,7 @@ export type {
   GetXComSequenceItem,
   GetXComSequenceSlice,
   SetXCom,
+  RenderTemplateFields,
   ResolveArgBindings,
   ArgBindingsResult,
   ArgBindingsFailed,

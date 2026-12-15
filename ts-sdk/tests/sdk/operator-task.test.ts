@@ -172,6 +172,7 @@ describe("defineProviderOperator", () => {
       message: { name: "message", required: true },
       tag: { name: "tag" },
     });
+    expect(operator.lifecycle!.templateFields).toEqual(["message"]);
   });
 
   it("keeps an operator's hooks off the task, which only carries what the runtime reads", () => {

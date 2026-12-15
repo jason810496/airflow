@@ -20,16 +20,18 @@
 // The one runner of a task's lifecycle. A task function and a stub TaskHandler function run as a
 // `TaskOperator`, so every task goes through the same steps, in Python's order:
 //
-//     bind -> preExecute? -> execute (under execution_timeout) -> postExecute? -> push return_value
+//     bind -> render? -> preExecute? -> execute (under execution_timeout) -> postExecute? -> push return_value
 //
-// An error in `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry,
-// and pushes no XCom. A `SkipError` skips the task instead. A result of `undefined` or `null` is
-// not pushed, as Python does not push `None`.
+// An operator class's template fields render once the arguments are bound, through the supervisor's
+// Python sidecar, so `preExecute` already sees the rendered values. An error in `render`,
+// `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry, and pushes
+// no XCom. A `SkipError` skips the task instead. A result of `undefined` or `null` is not pushed,
+// as Python does not push `None`.
 //
 // When the task's signal aborts, because Airflow stops the task or its timeout passes, `onKill` runs
 // once beside whichever step is running, and the runner returns only after it settles.
 
-import { resolveArgs, type BoundArgs } from "./arg-binding.js";
+import { foldArgName, resolveArgs, type BoundArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { ExecutionTimeout } from "./execution-timeout.js";
 import type { LogChannel } from "./log-channel.js";
@@ -43,6 +45,7 @@ import type {
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { BaseOperator } from "../sdk/base-operator.js";
 import type { JsonValue } from "../sdk/client-types.js";
+import { isPlainRecord } from "../sdk/dag.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 import type { OperatorParams } from "../sdk/operator.js";
 import { SkipError } from "../sdk/skip.js";
@@ -86,9 +89,15 @@ export interface LifecycleOptions {
    * a required one the call did not pass fails the task before `preExecute`.
    */
   readonly params?: OperatorParams;
+  /**
+   * Python names of the arguments of `params` to render as templates before `preExecute`. Only an
+   * argument the call passed as a value renders: an upstream task's output is pulled as it is.
+   */
+  readonly templateFields?: readonly string[];
 }
 
-type LifecycleStep = "bind" | "preExecute" | "execute" | "postExecute" | "push" | "onKill";
+type LifecycleStep =
+  "bind" | "render" | "preExecute" | "execute" | "postExecute" | "push" | "onKill";
 
 const NO_ARG_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -114,8 +123,13 @@ function buildSkippedTask(): RuntimeTaskState {
   return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
 }
 
-function runStep<T>(host: LifecycleHost, name: LifecycleStep, work: () => T): T {
-  host.logs.info("Operator step", { task_id: host.details.ti.task_id, step: name });
+function runStep<T>(
+  host: LifecycleHost,
+  name: LifecycleStep,
+  work: () => T,
+  fields: Record<string, unknown> = {},
+): T {
+  host.logs.info("Operator step", { task_id: host.details.ti.task_id, step: name, ...fields });
   return runInTaskScope(host.scope, work);
 }
 
@@ -180,7 +194,8 @@ async function runSteps(
 ): Promise<LifecycleOutcome> {
   const { details, scope, client, logs } = host;
   const taskId = details.ti.task_id;
-  const step = <T>(name: LifecycleStep, work: () => T): T => runStep(host, name, work);
+  const step = <T>(name: LifecycleStep, work: () => T, fields?: Record<string, unknown>): T =>
+    runStep(host, name, work, fields);
 
   let bound: BoundArgs;
   let args: never;
@@ -212,6 +227,12 @@ async function runSteps(
   }
 
   try {
+    const templates = pickTemplates(options, bound, args);
+    if (templates.size > 0) {
+      await step("render", () => renderTemplates(client, templates, args), {
+        fields: [...templates.keys()],
+      });
+    }
     if (operator.preExecute) await step("preExecute", () => operator.preExecute?.(args));
     const result = await host.timeout.run(async () =>
       step("execute", () => operator.execute(args)),
@@ -251,6 +272,59 @@ function pickOperatorArgs(params: OperatorParams, bound: object): Record<string,
     }
   }
   return picked;
+}
+
+/** A template field to render: the argument it belongs to, and the value the call passed. */
+type TemplateField = { readonly argument: string; readonly value: JsonValue };
+
+/**
+ * The arguments to render, keyed by Python name. A template can only be in a value the call passed,
+ * and only in a string, or in an array or object that holds one, which is all Python renders.
+ */
+function pickTemplates(
+  { params, templateFields = [] }: LifecycleOptions,
+  bound: BoundArgs,
+  args: Record<string, unknown>,
+): ReadonlyMap<string, TemplateField> {
+  const templates = new Map<string, TemplateField>();
+  if (!params || templateFields.length === 0) return templates;
+  const passedAsValue = new Set([...bound.literalNames].map(foldArgName));
+  for (const [argument, { name }] of Object.entries(params)) {
+    if (!templateFields.includes(name) || !passedAsValue.has(foldArgName(argument))) continue;
+    const value = args[argument];
+    if (isJsonWithString(value)) templates.set(name, { argument, value });
+  }
+  return templates;
+}
+
+/** Whether `value` is plain JSON that holds a string. */
+function isJsonWithString(value: unknown): value is JsonValue {
+  if (typeof value === "string") return true;
+  if (Array.isArray(value)) return isPlainJson(value) && value.some(isJsonWithString);
+  return isPlainRecord(value) && isPlainJson(value) && Object.values(value).some(isJsonWithString);
+}
+
+function isPlainJson(value: unknown): boolean {
+  if (value === null || ["string", "number", "boolean"].includes(typeof value)) return true;
+  if (Array.isArray(value)) return value.every(isPlainJson);
+  return isPlainRecord(value) && Object.values(value).every(isPlainJson);
+}
+
+/** Replace each template field in `args` with what the supervisor's Python sidecar renders it to. */
+async function renderTemplates(
+  client: CoordinatorClient,
+  templates: ReadonlyMap<string, TemplateField>,
+  args: Record<string, unknown>,
+): Promise<void> {
+  const rendered = await client.renderTemplateFields(
+    Object.fromEntries([...templates].map(([name, { value }]) => [name, value])),
+  );
+  for (const [name, { argument }] of templates) {
+    if (!Object.hasOwn(rendered, name)) {
+      throw new Error(`The supervisor did not render the template field "${name}"`);
+    }
+    args[argument] = rendered[name];
+  }
 }
 
 /** Log the error a task's work ended with, and build the response that fails the task. */

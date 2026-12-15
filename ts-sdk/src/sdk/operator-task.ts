@@ -37,7 +37,10 @@ export interface ProviderOperatorMeta<TArgs extends object | void> {
   readonly params: {
     readonly [K in keyof ArgsOf<TArgs>]-?: { readonly name: string; readonly required?: boolean };
   };
-  /** Python names of the arguments that are template fields. The Dag lists them as `template_fields`. */
+  /**
+   * Python names of the arguments that are template fields. The Dag lists them as `template_fields`,
+   * and the runtime renders a value the call passed for one before `preExecute`.
+   */
   readonly templateFields?: readonly string[];
 }
 
@@ -92,7 +95,7 @@ export function defineProviderOperator<TArgs extends object | void, TResult = un
       taskIdExample: `dag.task("my_task", ${className}({ ... }))`,
       takesNoInputs: true,
       boundInputs: readCall(declared, args),
-      lifecycle: { create: () => new operator(), params },
+      lifecycle: { create: () => new operator(), params, templateFields },
       serialize: () => ({ _task_module: module, template_fields: [...templateFields] }),
       // A class-backed task runs through the lifecycle, which the runtime picks before `execute`.
       execute: (op) =>

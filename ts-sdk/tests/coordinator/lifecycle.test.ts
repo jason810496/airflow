@@ -44,6 +44,18 @@ interface HostOptions {
   readonly setXCom?: () => Promise<void>;
   /** What the supervisor's sidecar answers a mapped instance, which makes the host one. */
   readonly sidecarReply?: unknown;
+  /** What the supervisor's sidecar renders a request to. Defaults to the values as they are. */
+  readonly render?: (values: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** The output of an upstream task, by task id. */
+  readonly upstream?: Record<string, unknown>;
+}
+
+function literal(name: string, value: unknown) {
+  return { name, kind: "literal", value };
+}
+
+function xcom(name: string, taskId: string) {
+  return { name, kind: "xcom", task_id: taskId };
 }
 
 function makeHost(options: HostOptions = {}) {
@@ -58,7 +70,17 @@ function makeHost(options: HostOptions = {}) {
   );
   const ctx = { ti: { taskId: "t" }, signal: timeout.signal } as TaskContext;
   const resolveArgBindings = vi.fn(async () => options.sidecarReply);
-  const client = { setXCom, resolveArgBindings } as unknown as CoordinatorClient;
+  const renderTemplateFields = vi.fn(options.render ?? (async (values) => values));
+  const getXComEntry = vi.fn(async ({ taskId }: { taskId?: string }) => ({
+    found: true,
+    value: options.upstream?.[taskId ?? ""] ?? null,
+  }));
+  const client = {
+    setXCom,
+    resolveArgBindings,
+    renderTemplateFields,
+    getXComEntry,
+  } as unknown as CoordinatorClient;
   const details = {
     ti: { id: "ti-1", task_id: "t" },
     ti_context: {
@@ -77,7 +99,17 @@ function makeHost(options: HostOptions = {}) {
       mapped: { serializedDag: () => ({ tasks: [] }), record: undefined },
     }),
   };
-  return { host, setXCom, info, error, ctx, client, stop, resolveArgBindings };
+  return {
+    host,
+    setXCom,
+    info,
+    error,
+    ctx,
+    client,
+    stop,
+    resolveArgBindings,
+    renderTemplateFields,
+  };
 }
 
 /** An operator that records the hooks it ran, in order, in `calls`. */
@@ -314,6 +346,273 @@ describe("runLifecycle", () => {
       );
 
       expect(seen).toBe("echo hi");
+    });
+  });
+
+  describe("template fields", () => {
+    const params = {
+      message: { name: "message" },
+      bashCommand: { name: "bash_command" },
+      tag: { name: "tag" },
+    };
+    const templateFields = ["message", "bash_command"];
+
+    /** Records the hooks it ran and the arguments `preExecute` and `execute` saw. */
+    class Seen extends BaseOperator<Record<string, unknown>, string> {
+      readonly calls: string[] = [];
+      preExecuteArgs: Record<string, unknown> | undefined;
+      executeArgs: Record<string, unknown> | undefined;
+
+      preExecute(args: Record<string, unknown>): void {
+        this.calls.push("preExecute");
+        this.preExecuteArgs = { ...args };
+      }
+
+      execute(args: Record<string, unknown>): string {
+        this.calls.push("execute");
+        this.executeArgs = { ...args };
+        return "done";
+      }
+    }
+
+    it("renders a templated argument once, before preExecute, and hands every hook the rendered value", async () => {
+      const operator = new Seen();
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("message", "run={{ run_id }}")],
+        render: async (values) => {
+          operator.calls.push("render");
+          return { message: `rendered ${String(values["message"])}` };
+        },
+      });
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).toHaveBeenCalledTimes(1);
+      expect(renderTemplateFields).toHaveBeenCalledWith({ message: "run={{ run_id }}" });
+      expect(operator.calls).toEqual(["render", "preExecute", "execute"]);
+      expect(operator.preExecuteArgs).toEqual({ message: "rendered run={{ run_id }}" });
+      expect(operator.executeArgs).toEqual({ message: "rendered run={{ run_id }}" });
+    });
+
+    it("sends an argument under its Python name and puts the result back under the TypeScript one", async () => {
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("bash_command", "echo {{ ds }}")],
+        render: async () => ({ bash_command: "echo 2026-12-15" }),
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).toHaveBeenCalledWith({ bash_command: "echo {{ ds }}" });
+      expect(operator.executeArgs).toEqual({ bashCommand: "echo 2026-12-15" });
+    });
+
+    it("sends every templated argument in one request", async () => {
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("message", "{{ run_id }}"), literal("bash_command", "{{ ds }}")],
+        render: async () => ({ message: "r1", bash_command: "d1" }),
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).toHaveBeenCalledTimes(1);
+      expect(renderTemplateFields).toHaveBeenCalledWith({
+        message: "{{ run_id }}",
+        bash_command: "{{ ds }}",
+      });
+      expect(operator.executeArgs).toEqual({ message: "r1", bashCommand: "d1" });
+    });
+
+    it("sends neither an argument that is not a template field nor an upstream task's output", async () => {
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [
+          literal("message", "{{ run_id }}"),
+          literal("tag", "{{ ds }}"),
+          xcom("bash_command", "produce"),
+        ],
+        upstream: { produce: "{{ not_rendered }}" },
+        render: async () => ({ message: "r1" }),
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).toHaveBeenCalledWith({ message: "{{ run_id }}" });
+      expect(operator.executeArgs).toEqual({
+        message: "r1",
+        tag: "{{ ds }}",
+        bashCommand: "{{ not_rendered }}",
+      });
+    });
+
+    it("sends the strings of an array or an object, and puts the rendered one back", async () => {
+      const value = { cmd: ["echo", "{{ ds }}"], env: { RUN: "{{ run_id }}", retries: 2 } };
+      const rendered = { cmd: ["echo", "2026-12-15"], env: { RUN: "r1", retries: 2 } };
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("message", value)],
+        render: async () => ({ message: rendered }),
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).toHaveBeenCalledWith({ message: value });
+      expect(operator.executeArgs).toEqual({ message: rendered });
+    });
+
+    it("sends no request when no value can hold a template", async () => {
+      const { host, renderTemplateFields, info } = makeHost({
+        argBindings: [literal("message", 7), literal("bash_command", [1, true, null, { n: 2 }])],
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).not.toHaveBeenCalled();
+      expect(operator.executeArgs).toEqual({ message: 7, bashCommand: [1, true, null, { n: 2 }] });
+      expect(info.mock.calls.map(([, fields]) => fields.step)).not.toContain("render");
+    });
+
+    it("leaves a value alone that is not plain JSON", async () => {
+      const path = {
+        __classname__: "airflow.sdk.io.path.ObjectStoragePath",
+        __version__: 1,
+        __data__: { path: "s3://aws_default@demo/a.json", conn_id: "aws_default", kwargs: {} },
+      };
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("message", ["{{ ds }}", path])],
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params, templateFields });
+
+      expect(renderTemplateFields).not.toHaveBeenCalled();
+    });
+
+    it("sends no request for an operator that declares no template fields", async () => {
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("message", "{{ run_id }}")],
+      });
+      const operator = new Seen();
+
+      await runLifecycle(host, operator, { params });
+      await runLifecycle(host, new Seen(), { params, templateFields: [] });
+
+      expect(renderTemplateFields).not.toHaveBeenCalled();
+      expect(operator.executeArgs).toEqual({ message: "{{ run_id }}" });
+    });
+
+    it("sends no request for a task function", async () => {
+      const { host, renderTemplateFields } = makeHost({
+        argBindings: [literal("message", "{{ run_id }}")],
+      });
+      let seen: unknown;
+
+      await runLifecycle(
+        host,
+        new TaskOperator((args: { message: string }) => {
+          seen = args.message;
+        }),
+        { templateFields },
+      );
+
+      expect(renderTemplateFields).not.toHaveBeenCalled();
+      expect(seen).toBe("{{ run_id }}");
+    });
+
+    it("fails the task with the supervisor's message, without running any hook", async () => {
+      const message =
+        "Template field 'message' failed to render: UndefinedError: 'nope' is undefined";
+      const { host, error, setXCom } = makeHost({
+        argBindings: [literal("message", "{{ nope.missing }}")],
+        render: async () => {
+          throw new Error(message);
+        },
+      });
+      const operator = new Seen();
+
+      const outcome = await runLifecycle(host, operator, { params, templateFields });
+
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(operator.calls).toEqual([]);
+      expect(setXCom).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        "Task failed",
+        expect.objectContaining({ error: message }),
+      );
+    });
+
+    it("retries the task when a render fails and Airflow allows a retry", async () => {
+      const { host } = makeHost({
+        shouldRetry: true,
+        argBindings: [literal("message", "{{ nope.missing }}")],
+        render: async () => {
+          throw new Error("render failed");
+        },
+      });
+
+      expect(await runLifecycle(host, new Seen(), { params, templateFields })).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "render failed",
+      });
+    });
+
+    it("fails the task when the supervisor leaves out a field it was asked to render", async () => {
+      const { host, error } = makeHost({
+        argBindings: [literal("message", "{{ run_id }}")],
+        render: async () => ({}),
+      });
+      const operator = new Seen();
+
+      const outcome = await runLifecycle(host, operator, { params, templateFields });
+
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(operator.calls).toEqual([]);
+      expect(error).toHaveBeenCalledWith(
+        "Task failed",
+        expect.objectContaining({
+          error: 'The supervisor did not render the template field "message"',
+        }),
+      );
+    });
+
+    it("logs the render step with the fields it sends, between bind and preExecute", async () => {
+      const { host, info } = makeHost({
+        argBindings: [literal("message", "{{ run_id }}"), literal("bash_command", "{{ ds }}")],
+      });
+
+      await runLifecycle(host, new Seen(), { params, templateFields });
+
+      expect(info.mock.calls.map(([, fields]) => fields.step)).toEqual([
+        "bind",
+        "render",
+        "preExecute",
+        "execute",
+        "push",
+      ]);
+      expect(info).toHaveBeenCalledWith("Operator step", {
+        task_id: "t",
+        step: "render",
+        fields: ["message", "bash_command"],
+      });
+    });
+
+    it("renders outside the execution timeout", async () => {
+      const { host } = makeHost({
+        executionTimeout: 0.02,
+        argBindings: [literal("message", "{{ run_id }}")],
+        render: async (values) => {
+          await sleep(60);
+          return values;
+        },
+      });
+      const operator = new Seen();
+
+      const outcome = await runLifecycle(host, operator, { params, templateFields });
+
+      expect(outcome).toMatchObject({ type: "SucceedTask" });
+      expect(operator.calls).toEqual(["preExecute", "execute"]);
     });
   });
 

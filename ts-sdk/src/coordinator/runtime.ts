@@ -480,7 +480,10 @@ async function handleTask(
         // A task an operator class backs times only its `execute`, so the lifecycle owns the timeout.
         const { lifecycle } = task.operator;
         if (lifecycle) {
-          return await runLifecycle(host, lifecycle.create(), { params: lifecycle.params });
+          return await runLifecycle(host, lifecycle.create(), {
+            params: lifecycle.params,
+            templateFields: lifecycle.templateFields,
+          });
         }
         return await timeout.run(() =>
           runOperator(

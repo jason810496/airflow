@@ -733,6 +733,20 @@ input does. The factory that ``dag.task`` returns takes none. Options such as ``
 argument its Python name and says which ones are required. A call that misses a required argument, or names one the
 class does not declare, throws when the Dag is loaded.
 
+List the Python names of the arguments that take Jinja templates in ``templateFields``. The Dag declares them as the
+task's ``template_fields``, and the runtime renders them after binding and before ``preExecute``, so every hook gets
+the rendered value:
+
+.. code-block:: typescript
+
+    dag.task("echo", EchoOperator({ message: "run={{ run_id }}" }))();
+
+Python renders the templates with the context of a Python task, such as ``run_id``, ``ds``, ``logical_date``, ``ti``,
+``var`` and ``conn``, and the Rendered Templates tab of the task instance shows the result. Only an argument the call
+passes as a value is rendered, and only if it is a string, or an array or object that holds one. The output of an
+upstream task is passed as it is. The Dag's ``params`` defaults, ``template_ext`` files and macros defined on the Dag
+are not available. A template that fails to render fails the task, or retries it, before ``preExecute`` runs.
+
 The runtime creates one instance for each task run and calls ``preExecute``, ``execute`` and ``postExecute`` in that
 order. Only ``execute`` is required. Each hook takes the task's arguments, reads the context with ``getContext()``
 and the client with ``getClient()``, and shares state with the others through instance fields. Only ``execute`` runs

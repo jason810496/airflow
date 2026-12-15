@@ -119,6 +119,8 @@ export interface OperatorLifecycle {
   create(): BaseOperator<never, unknown>;
   /** What the operator's hooks receive: the arguments declared here, read off the task's call. */
   readonly params: OperatorParams;
+  /** Python names of the arguments the runtime renders as templates before `preExecute`. */
+  readonly templateFields: readonly string[];
 }
 
 // Carries an operator's argument and result types without carrying a value, as `TaskRef` does

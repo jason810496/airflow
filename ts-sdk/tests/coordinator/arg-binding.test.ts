@@ -278,6 +278,19 @@ describe("resolveArgs", () => {
     ]);
   });
 
+  it("names the arguments the call passed as a value, not as an upstream task's output", async () => {
+    const { literalNames } = await bind(
+      [literal("message", "run={{ run_id }}"), xcom("total", "produce"), literal("nothing", null)],
+      { upstream: { produce: { found: true, value: 3 } } },
+    );
+
+    expect([...literalNames]).toEqual(["message", "nothing"]);
+  });
+
+  it("names no argument as a value for a task called with none", async () => {
+    expect([...(await bind([])).literalNames]).toEqual([]);
+  });
+
   it("keeps the declaration order of the calling signature", async () => {
     const { names } = await bind([literal("c", 1), literal("a", 2), literal("b", 3)]);
     expect(names).toEqual(["c", "a", "b"]);

@@ -84,6 +84,11 @@ export interface BoundArgs {
    * `Object.keys(args)` yields, and what a failing task reports.
    */
   readonly names: readonly string[];
+  /**
+   * The names of the arguments the call passed as a value, not as an upstream task's output. Only
+   * a value can hold a template, since an upstream task's output is pulled as it is.
+   */
+  readonly literalNames: ReadonlySet<string>;
 }
 
 /**
@@ -92,7 +97,11 @@ export interface BoundArgs {
  */
 type BoundValue = JsonValue | XComSequence<JsonValue>;
 
-const EMPTY_ARGS: BoundArgs = { args: Object.freeze({}), names: Object.freeze([]) };
+const EMPTY_ARGS: BoundArgs = {
+  args: Object.freeze({}),
+  names: Object.freeze([]),
+  literalNames: new Set(),
+};
 
 /** What {@link resolveArgs} needs beyond the spec itself. */
 export interface ArgBindingDeps {
@@ -167,7 +176,15 @@ export async function resolveArgs(
   // Literals need no request, so only a call that pulls races the abort signal.
   const entries = pullsUpstream ? await abortable(resolveAll, deps.signal) : await resolveAll();
 
-  return { args: makeArgsProxy(names, byFold, new Map(entries), deps), names };
+  return {
+    args: makeArgsProxy(names, byFold, new Map(entries), deps),
+    names,
+    literalNames: new Set(bindable.filter(isLiteral).map((binding) => binding.name)),
+  };
+}
+
+function isLiteral(binding: BindableArg): binding is LiteralArgBinding {
+  return binding.kind === "literal";
 }
 
 /** Airflow omits `value` for a literal whose value is null. A serde envelope arrives decoded. */

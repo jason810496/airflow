@@ -43,6 +43,7 @@ import type {
   GetXComSequenceItem,
   GetXComSequenceSlice,
   SetXCom,
+  RenderTemplateFields,
   ResolveArgBindings,
   ArgBindingsResult,
   ArgBindingsFailed,
@@ -194,6 +195,14 @@ export interface CoordinatorClient extends TaskClient {
     dag: ResolveArgBindings["dag"],
   ): Promise<ArgBindingsResult | ArgBindingsFailed>;
 
+  /**
+   * Have the supervisor's Python sidecar render `values`, the literal template fields of the
+   * running task, with the Jinja context of a Python task. Answers the rendered value of each
+   * name, and throws the supervisor's message when a template fails to render. The rendered
+   * fields show in the UI, and each request adds to those of the earlier ones.
+   */
+  renderTemplateFields(values: Record<string, JsonValue>): Promise<Record<string, JsonValue>>;
+
   /** Mark direct downstream tasks of the running task as skipped; none is a no-op. */
   skipDownstreamTasks(taskIds: readonly string[]): Promise<void>;
 
@@ -228,9 +237,10 @@ const TASK_STATE_STORE_ABSENT_POLICY: AbsentRowPolicy = {
   apiServer404: false,
 };
 
-// The supervisor gives its sidecar 60 s to resolve and answers `ArgBindingsFailed` when that passes,
-// so the runtime waits longer to hear it rather than give up first.
-const RESOLVE_ARG_BINDINGS_TIMEOUT_MS = 150_000;
+// The supervisor gives its sidecar 60 s to run a call, after up to 60 s for a new sidecar process to
+// start, and answers a failure when that passes, so the runtime waits longer to hear it rather than
+// give up first.
+const SIDECAR_CALL_TIMEOUT_MS = 150_000;
 
 // A language SDK runtime cannot read Airflow config, so the coordinator passes
 // `[state_store] default_retention_days` at launch
@@ -567,9 +577,29 @@ export function createCoordinatorClient(
         },
         "throw",
         undefined,
-        RESOLVE_ARG_BINDINGS_TIMEOUT_MS,
+        SIDECAR_CALL_TIMEOUT_MS,
       );
       return reply!;
+    },
+
+    async renderTemplateFields(
+      values: Record<string, JsonValue>,
+    ): Promise<Record<string, JsonValue>> {
+      const msg: RenderTemplateFields = { type: "RenderTemplateFields", values };
+      logs?.debug("RenderTemplateFields request");
+      const frame = await comm.request(msg, { timeoutMs: SIDECAR_CALL_TIMEOUT_MS });
+      const err = parseFrameError(frame);
+      if (err) {
+        logs?.warning("RenderTemplateFields failed", { error: err.code });
+        throw new Error(err.message ?? `RenderTemplateFields failed: ${err.code}`);
+      }
+      const body = frame.body as Record<string, unknown> | null;
+      if (body?.type !== "RenderedTemplateFieldsResult") {
+        throw new Error(
+          `RenderTemplateFields: unexpected response type ${JSON.stringify(body?.type)}`,
+        );
+      }
+      return body.values as Record<string, JsonValue>;
     },
 
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
@@ -726,6 +756,8 @@ export function createCoordinatorClient(
 interface FrameError {
   code: string;
   statusCode?: number;
+  /** What the supervisor said went wrong, when it said. */
+  message?: string;
 }
 
 /** Extract the error code and optional HTTP status from a response frame.
@@ -736,19 +768,23 @@ export function parseFrameError(frame: { body: unknown; error?: unknown }): Fram
     if (typeof frame.error === "string") return { code: frame.error };
     if (typeof frame.error === "object") {
       const e = frame.error as Record<string, unknown>;
-      if (typeof e.error === "string") {
-        const detail = e.detail as { status_code?: number } | undefined;
-        return { code: e.error, statusCode: detail?.status_code };
-      }
+      if (typeof e.error === "string") return errorOf(e.error, e.detail);
     }
   }
   // Case 2: ErrorResponse in body
   const body = frame.body as Record<string, unknown> | null;
   if (body?.type === "ErrorResponse" && typeof body.error === "string") {
-    const detail = body.detail as { status_code?: number } | undefined;
-    return { code: body.error, statusCode: detail?.status_code };
+    return errorOf(body.error, body.detail);
   }
   return null;
+}
+
+function errorOf(code: string, detail: unknown): FrameError {
+  const { status_code: statusCode, message } = (detail ?? {}) as {
+    status_code?: number;
+    message?: unknown;
+  };
+  return { code, statusCode, ...(typeof message === "string" && { message }) };
 }
 
 /** Is this error "absent" for `policy` (caller should get null, not a throw)?
