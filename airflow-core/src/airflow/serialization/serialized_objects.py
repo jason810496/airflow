@@ -893,7 +893,7 @@ class _DependencyDetector:
     """
 
     @staticmethod
-    def detect_task_dependencies(task: SdkOperator) -> list[DagDependency]:
+    def detect_task_dependencies(task: SdkOperator | SerializedOperator) -> list[DagDependency]:
         """Detect dependencies caused by tasks."""
         from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
         from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
@@ -948,7 +948,9 @@ class _DependencyDetector:
                 )
             )
 
-        for obj in task.outlets or []:
+        for item in task.outlets or []:
+            # A serialized mapped operator keeps the assets of its partial arguments encoded.
+            obj = BaseSerialization.deserialize(item) if isinstance(item, dict) else item
             if isinstance(obj, (Asset, SerializedAsset)):
                 # The unique key only needs ``name``/``uri``, and asset encode/decode
                 # copies both verbatim, so build the key directly and skip the full
@@ -969,7 +971,7 @@ class _DependencyDetector:
         return deps
 
     @staticmethod
-    def detect_dag_dependencies(dag: DAG | None) -> Iterable[DagDependency]:
+    def detect_dag_dependencies(dag: DAG | SerializedDAG | None) -> Iterable[DagDependency]:
         """Detect dependencies set directly on the DAG object."""
         if not dag:
             return
@@ -1456,7 +1458,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         return preprocessed
 
     @classmethod
-    def detect_dependencies(cls, op: SdkOperator) -> set[DagDependency]:
+    def detect_dependencies(cls, op: SdkOperator | SerializedOperator) -> set[DagDependency]:
         """Detect between DAG dependencies for the operator."""
         dependency_detector = _DependencyDetector()
         deps = set(dependency_detector.detect_task_dependencies(op))

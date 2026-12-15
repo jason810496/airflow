@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import dataclasses
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -24,15 +25,22 @@ from airflow._shared.timezones.timezone import parse_timezone
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.loop_checks import normalize_loops
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
+from airflow.dag_processing.post_parse.assets import complete_asset, iter_declared_assets, read_asset_key
 from airflow.dag_processing.post_parse.builders import build_timetable, is_stored_form
+from airflow.dag_processing.post_parse.context import SidecarRequestFailed
 from airflow.models.pool import Pool
+from airflow.sdk.coordinators._sidecar.jobs.parse import NormalizeAssetUri, NormalizedAssetUri, SidecarRequest
+from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.encoders import encode_timetable
 from airflow.serialization.enums import Encoding
-from airflow.serialization.serialized_objects import DagSerialization
+from airflow.serialization.serialized_objects import (
+    DagSerialization,
+    OperatorSerialization,
+    _DependencyDetector,
+)
 
 if TYPE_CHECKING:
     from airflow.dag_processing.post_parse.context import PostParseContext
-    from airflow.sdk.coordinators._sidecar.jobs.parse import SidecarRequest
     from airflow.serialization.definitions.dag import SerializedDAG
 
 
@@ -69,6 +77,39 @@ class FillConfigDefaults(RawDagStep):
 
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
         DagSerialization.fill_config_defaults(data)
+
+
+class NormalizeAssets(RawDagStep):
+    """
+    Give each asset the name and normalized URI a Python ``Asset`` gets, so one asset has one key in every language.
+
+    It reads the assets a Dag schedules on and the inlets and outlets of its tasks. An SDK leaves out the name
+    or the URI when it equals the other, so the step fills it from the raw one before the URI is normalized,
+    as ``Asset`` does. The Python sidecar normalizes the URIs, since only it runs the URI handlers of
+    providers. An asset reference keeps its raw URI, as in Python.
+    """
+
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        requests: list[SidecarRequest] = []
+        for asset in iter_declared_assets(data["dag"]):
+            try:
+                _, uri = read_asset_key(asset.fields)
+            except ValueError as e:
+                raise ValueError(f"Invalid asset at {asset.location}: {e}") from None
+            requests.append(NormalizeAssetUri(uri=uri, location=f"{asset.location}/uri"))
+        return requests
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag_id = data["dag"]["dag_id"]
+        for asset in iter_declared_assets(data["dag"]):
+            try:
+                name, _ = read_asset_key(asset.fields)
+                reply = ctx.sidecar_result(dag_id, f"{asset.location}/uri")
+                if not isinstance(reply, NormalizedAssetUri):
+                    raise TypeError(f"Expected a normalized URI, got {type(reply).__name__}")
+                complete_asset(asset.fields, name, reply.uri)
+            except (ValueError, SidecarRequestFailed) as e:
+                raise type(e)(f"Invalid asset at {asset.location}: {e}") from None
 
 
 class BuildTimetables(RawDagStep):
@@ -143,10 +184,29 @@ class CheckMappedTasks(SerializedDagStep):
         check_mapped_tasks(data, dag)
 
 
+class DeriveDagDependencies(SerializedDagStep):
+    """
+    Add the dependencies of the Dag's assets to the ones the SDK wrote.
+
+    It runs the detectors Python runs when it serializes a Dag, on the normalized assets of the schedule and
+    of the task outlets.
+    """
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        derived = [
+            *_DependencyDetector.detect_dag_dependencies(dag),
+            *(dep for task in dag.tasks for dep in OperatorSerialization.detect_dependencies(task)),
+        ]
+        written = [DagDependency(**dep) for dep in data["dag"].get("dag_dependencies") or ()]
+        unique = {(d.source, d.target, d.dependency_type, d.dependency_id): d for d in [*derived, *written]}
+        data["dag"]["dag_dependencies"] = [dataclasses.asdict(dep) for dep in sorted(unique.values())]
+
+
 # Run in list order. A step appended to a list runs after the built-in ones.
-PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), BuildTimetables()]
+PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), NormalizeAssets(), BuildTimetables()]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [
     ApplyTeamRules(),
     NormalizeLoops(),
     CheckMappedTasks(),
+    DeriveDagDependencies(),
 ]
