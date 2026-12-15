@@ -47,7 +47,13 @@ function makeHost(options: HostOptions = {}) {
   const setXCom = vi.fn(options.setXCom ?? (async () => undefined));
   const info = vi.fn();
   const error = vi.fn();
-  const ctx = { ti: { taskId: "t" }, signal: new AbortController().signal } as TaskContext;
+  const stop = new AbortController();
+  const timeout = createExecutionTimeout(
+    { execution_timeout: options.executionTimeout },
+    stop.signal,
+    async () => true,
+  );
+  const ctx = { ti: { taskId: "t" }, signal: timeout.signal } as TaskContext;
   const client = { setXCom } as unknown as CoordinatorClient;
   const details = {
     ti: { id: "ti-1", task_id: "t" },
@@ -61,14 +67,10 @@ function makeHost(options: HostOptions = {}) {
     scope: { ctx, client },
     client,
     logs: { info, error } as unknown as LogChannel,
-    timeout: createExecutionTimeout(
-      { execution_timeout: options.executionTimeout },
-      ctx.signal,
-      async () => true,
-    ),
+    timeout,
     doXcomPush: options.doXcomPush ?? true,
   };
-  return { host, setXCom, info, error, ctx, client };
+  return { host, setXCom, info, error, ctx, client, stop };
 }
 
 /** An operator that records the hooks it ran, in order, in `calls`. */
@@ -389,6 +391,245 @@ describe("runLifecycle", () => {
     });
   });
 
+  describe("onKill", () => {
+    /** Waits until its signal aborts, then fails, as work that honours the signal does. */
+    function untilAborted(signal: AbortSignal): Promise<never> {
+      return new Promise((_, reject) => {
+        const stopped = () => reject(new Error("stopped"));
+        if (signal.aborted) stopped();
+        else signal.addEventListener("abort", stopped, { once: true });
+      });
+    }
+
+    /** Starts a job in `execute`, and cancels it in `onKill`. */
+    class Cancelling extends BaseOperator<void, string> {
+      jobId: string | undefined;
+      killed: { jobId: string | undefined; aborted: boolean }[] = [];
+      killGate: Promise<void> = Promise.resolve();
+      preGate: Promise<never> | undefined;
+
+      async preExecute(): Promise<void> {
+        if (this.preGate) await this.preGate;
+      }
+
+      async execute(): Promise<string> {
+        this.jobId = "job-1";
+        return untilAborted(getContext().signal);
+      }
+
+      async onKill(): Promise<void> {
+        this.killed.push({ jobId: this.jobId, aborted: getContext().signal.aborted });
+        await this.killGate;
+      }
+    }
+
+    it("runs once, after the signal aborted, and sees what execute stored on the instance", async () => {
+      const { host, stop } = makeHost();
+      const operator = new Cancelling();
+
+      const running = runLifecycle(host, operator);
+      await sleep(5);
+      stop.abort(new Error("Task aborted by SIGTERM"));
+      const outcome = await running;
+
+      expect(operator.killed).toEqual([{ jobId: "job-1", aborted: true }]);
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("holds the response back until onKill settles", async () => {
+      const { host, stop } = makeHost();
+      const operator = new Cancelling();
+      let release = () => {};
+      operator.killGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let settled = false;
+
+      const running = runLifecycle(host, operator).then((outcome) => {
+        settled = true;
+        return outcome;
+      });
+      await sleep(5);
+      stop.abort();
+      await sleep(20);
+
+      expect(operator.killed).toHaveLength(1);
+      expect(settled).toBe(false);
+
+      release();
+      expect(await running).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("runs when the signal aborts during preExecute", async () => {
+      const { host, stop } = makeHost();
+      const operator = new Cancelling();
+      operator.preGate = untilAborted(host.timeout.signal);
+
+      const outcome = await (async () => {
+        const running = runLifecycle(host, operator);
+        await sleep(5);
+        stop.abort();
+        return running;
+      })();
+
+      expect(operator.killed).toEqual([{ jobId: undefined, aborted: true }]);
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("runs at once when the signal was already aborted", async () => {
+      const { host, stop } = makeHost();
+      stop.abort();
+      const operator = new Cancelling();
+
+      await runLifecycle(host, operator);
+
+      expect(operator.killed).toHaveLength(1);
+    });
+
+    it("runs when the execution timeout passes, and the task still fails with the timeout", async () => {
+      const { host, error } = makeHost({ executionTimeout: 0.03 });
+      const operator = new Cancelling();
+
+      const outcome = await runLifecycle(host, operator);
+
+      expect(operator.killed).toEqual([{ jobId: "job-1", aborted: true }]);
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(error).toHaveBeenCalledWith(
+        "Task timed out",
+        expect.objectContaining({ error: "Task timed out after 0.03 seconds" }),
+      );
+    });
+
+    it("runs once when a stop follows the timeout", async () => {
+      const { host, stop } = makeHost({ executionTimeout: 0.02 });
+      class Slow extends Cancelling {
+        override async execute(): Promise<string> {
+          this.jobId = "job-1";
+          await sleep(80);
+          return "late";
+        }
+      }
+      const operator = new Slow();
+
+      const running = runLifecycle(host, operator);
+      await sleep(40);
+      stop.abort();
+      await running;
+
+      expect(operator.killed).toHaveLength(1);
+    });
+
+    it("lets onKill read the context and use the client", async () => {
+      const { host, stop, ctx, client } = makeHost();
+      let seen: [unknown, unknown] | undefined;
+      class Looking extends BaseOperator<void, string> {
+        execute(): Promise<string> {
+          return untilAborted(getContext().signal);
+        }
+        async onKill(): Promise<void> {
+          await sleep(1);
+          seen = [getContext(), getClient()];
+        }
+      }
+
+      const running = runLifecycle(host, new Looking());
+      await sleep(5);
+      stop.abort();
+      await running;
+
+      expect(seen?.[0]).toBe(ctx);
+      expect(seen?.[1]).toBe(client);
+    });
+
+    it("logs the step", async () => {
+      const { host, stop, info } = makeHost();
+
+      const running = runLifecycle(host, new Cancelling());
+      await sleep(5);
+      stop.abort();
+      await running;
+
+      expect(info).toHaveBeenCalledWith("Operator step", { task_id: "t", step: "onKill" });
+    });
+
+    it.each([
+      ["rejects", async () => Promise.reject(new Error("cleanup broke"))],
+      [
+        "throws",
+        () => {
+          throw new Error("cleanup broke");
+        },
+      ],
+    ])("logs an onKill that %s and keeps how the task ended", async (_, onKill) => {
+      const { host, stop, error } = makeHost();
+      class Breaking extends BaseOperator<void, string> {
+        execute(): Promise<string> {
+          return untilAborted(getContext().signal);
+        }
+        onKill = onKill;
+      }
+
+      const running = runLifecycle(host, new Breaking());
+      await sleep(5);
+      stop.abort();
+      const outcome = await running;
+
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(error).toHaveBeenCalledWith(
+        "onKill failed",
+        expect.objectContaining({ task_id: "t", error: "cleanup broke" }),
+      );
+      expect(error).toHaveBeenCalledWith(
+        "Task failed",
+        expect.objectContaining({ error: "stopped" }),
+      );
+    });
+
+    it("does not run when the task finishes without an abort", async () => {
+      const { host, stop } = makeHost();
+      const onKill = vi.fn();
+      class Quick extends BaseOperator<void, string> {
+        execute(): string {
+          return "ok";
+        }
+        onKill = onKill;
+      }
+
+      const outcome = await runLifecycle(host, new Quick());
+      stop.abort();
+
+      expect(outcome).toMatchObject({ type: "SucceedTask" });
+      expect(onKill).not.toHaveBeenCalled();
+    });
+
+    it("does not run when execute fails on its own", async () => {
+      const { host } = makeHost();
+      const onKill = vi.fn();
+      class Failing extends BaseOperator<void, string> {
+        execute(): string {
+          throw new Error("plain failure");
+        }
+        onKill = onKill;
+      }
+
+      await runLifecycle(host, new Failing());
+
+      expect(onKill).not.toHaveBeenCalled();
+    });
+
+    it("leaves a task with no onKill alone when it is stopped", async () => {
+      const { host, stop, info } = makeHost();
+      const operator = new TaskOperator(() => untilAborted(getContext().signal));
+
+      const running = runLifecycle(host, operator);
+      await sleep(5);
+      stop.abort();
+
+      expect(await running).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(info.mock.calls.map(([, fields]) => fields.step)).not.toContain("onKill");
+    });
+  });
+
   describe("task scope", () => {
     it("lets every hook read getContext() and getClient()", async () => {
       const { host, ctx, client } = makeHost();
@@ -432,6 +673,7 @@ describe("TaskOperator", () => {
 
     expect(operator.preExecute).toBeUndefined();
     expect(operator.postExecute).toBeUndefined();
+    expect(operator.onKill).toBeUndefined();
   });
 });
 

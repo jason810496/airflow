@@ -33,6 +33,9 @@
  * ```
  *
  * An error in any hook fails the task, or retries it, and pushes no XCom.
+ *
+ * Define `onKill()` to cancel work `execute` started elsewhere, such as a remote job, when Airflow
+ * stops the task or its `executionTimeout` passes.
  */
 export abstract class BaseOperator<TArgs = void, TResult = unknown> {
   /**
@@ -44,4 +47,12 @@ export abstract class BaseOperator<TArgs = void, TResult = unknown> {
   preExecute?(args: TArgs): void | Promise<void>;
   /** Runs after `execute` returned. It gets the arguments only, not the result. */
   postExecute?(args: TArgs): void | Promise<void>;
+  /**
+   * Runs once, with `getContext().signal` already aborted, when Airflow stops the task or its
+   * `executionTimeout` passes. `execute` may still be running, so read what it stored in instance
+   * fields. It does not run when the task finishes or fails on its own. The task reports its
+   * result after `onKill` returns, so finish within `[core] killed_task_cleanup_time`, or Airflow
+   * kills the process. An error from `onKill` is logged and does not change how the task ends.
+   */
+  onKill?(): void | Promise<void>;
 }

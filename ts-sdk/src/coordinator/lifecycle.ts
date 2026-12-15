@@ -25,6 +25,9 @@
 // An error in `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry,
 // and pushes no XCom. A result of `undefined` or `null` is not pushed, as Python does not push
 // `None`.
+//
+// When the task's signal aborts, because Airflow stops the task or its timeout passes, `onKill` runs
+// once beside whichever step is running, and the runner returns only after it settles.
 
 import { resolveArgs, type BoundArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
@@ -83,7 +86,7 @@ export interface LifecycleOptions {
   readonly params?: OperatorParams;
 }
 
-type LifecycleStep = "bind" | "preExecute" | "execute" | "postExecute" | "push";
+type LifecycleStep = "bind" | "preExecute" | "execute" | "postExecute" | "push" | "onKill";
 
 const NO_ARG_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -102,23 +105,75 @@ export function buildSucceedTask({
   };
 }
 
+type LifecycleOutcome = RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState;
+
+function runStep<T>(host: LifecycleHost, name: LifecycleStep, work: () => T): T {
+  host.logs.info("Operator step", { task_id: host.details.ti.task_id, step: name });
+  return runInTaskScope(host.scope, work);
+}
+
 /**
  * Run `operator` through the lifecycle and return what to report to the supervisor.
  *
  * Only `execute` runs under the task's `execution_timeout`, as in Python. Each step runs inside the
- * task scope.
+ * task scope. When the task's signal aborts, `operator.onKill` runs once, and this returns only
+ * after it settles.
  */
 export async function runLifecycle(
   host: LifecycleHost,
   operator: BaseOperator<never, unknown>,
   options: LifecycleOptions = {},
-): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
+): Promise<LifecycleOutcome> {
+  const onKill = armOnKill(host, operator);
+  try {
+    return await runSteps(host, operator, options);
+  } finally {
+    onKill.disarm();
+    await onKill.settled();
+  }
+}
+
+/**
+ * Call `operator.onKill` once when the task's signal aborts, which is when Airflow stops the task or
+ * its timeout passes. An error from it is logged, so it cannot hide how the task itself ended.
+ */
+function armOnKill(
+  host: LifecycleHost,
+  operator: BaseOperator<never, unknown>,
+): { disarm(): void; settled(): Promise<void> } {
+  const { signal } = host.timeout;
+  let running: Promise<void> | undefined;
+  const kill = (): void => {
+    if (running || !operator.onKill) return;
+    running = (async () => {
+      try {
+        await runStep(host, "onKill", () => operator.onKill?.());
+      } catch (err) {
+        host.logs.error("onKill failed", {
+          task_id: host.details.ti.task_id,
+          error: errorMessage(err),
+          stack: errorStack(err),
+        });
+      }
+    })();
+  };
+  if (!operator.onKill) return { disarm: () => undefined, settled: async () => undefined };
+  if (signal.aborted) kill();
+  else signal.addEventListener("abort", kill, { once: true });
+  return {
+    disarm: () => signal.removeEventListener("abort", kill),
+    settled: async () => running,
+  };
+}
+
+async function runSteps(
+  host: LifecycleHost,
+  operator: BaseOperator<never, unknown>,
+  options: LifecycleOptions,
+): Promise<LifecycleOutcome> {
   const { details, scope, client, logs } = host;
   const taskId = details.ti.task_id;
-  const step = <T>(name: LifecycleStep, work: () => T): T => {
-    logs.info("Operator step", { task_id: taskId, step: name });
-    return runInTaskScope(scope, work);
-  };
+  const step = <T>(name: LifecycleStep, work: () => T): T => runStep(host, name, work);
 
   let bound: BoundArgs;
   let args: never;

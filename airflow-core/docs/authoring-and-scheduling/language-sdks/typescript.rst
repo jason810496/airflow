@@ -583,7 +583,14 @@ under ``executionTimeout``, and ``postExecute`` gets no result. An error in any 
 and pushes no XCom. Otherwise the result of ``execute`` is pushed as ``return_value`` after ``postExecute``, unless
 it is ``undefined`` or ``null``.
 
-A task function runs through the same steps, without the two hooks.
+Add ``onKill()`` to cancel work that ``execute`` started elsewhere, such as a remote job. The runtime calls it once
+when Airflow stops the task or its ``executionTimeout`` passes, after ``getContext().signal`` is aborted and while
+``execute`` may still be running, so it can read what ``execute`` stored in instance fields. It does not run when the
+task finishes or fails on its own. The task reports its result after ``onKill`` returns, so keep it within
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>`, or Airflow kills the process. An error
+from ``onKill`` is logged and does not change how the task ends.
+
+A task function runs through the same steps, without these hooks.
 
 A complete example
 ~~~~~~~~~~~~~~~~~~

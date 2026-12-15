@@ -1441,6 +1441,80 @@ describe("coordinator runtime integration", () => {
         expect(requestsOf(result, "SetXCom")).toEqual([]);
       });
     });
+
+    describe("with onKill", () => {
+      /** Starts a job in execute, and reports what it cancelled from onKill. */
+      class Cancellable extends BaseOperator<{ pauseMs: number }, string> {
+        private jobId = "";
+
+        async execute({ pauseMs }: { pauseMs: number }): Promise<string> {
+          this.jobId = "job-1";
+          if (pauseMs === 0) {
+            process.emit("SIGTERM");
+            throw new Error("interrupted");
+          }
+          await sleep(pauseMs);
+          return "done";
+        }
+
+        async onKill(): Promise<void> {
+          await sleep(20);
+          await getClient().setXCom({
+            key: "killed",
+            value: { jobId: this.jobId, aborted: getContext().signal.aborted },
+          });
+        }
+      }
+      const CancellableOperator = defineProviderOperator<{ pauseMs: number }, string>(
+        {
+          module: "my_company.operators",
+          className: "CancellableOperator",
+          params: { pauseMs: { name: "pause_ms", required: true } },
+        },
+        Cancellable,
+      );
+      const cancellableDetails = (pauseMs: number, executionTimeout?: number) =>
+        makeStartupDetails("cancellable", "test_dag", "r1", {
+          ...(executionTimeout !== undefined && { execution_timeout: executionTimeout }),
+          arg_bindings: [{ name: "pauseMs", kind: "literal", value: pauseMs }],
+        });
+      const killSteps = (result: MockResult) =>
+        result.logRecords
+          .filter((r) => r["event"] === "[ts-sdk.runtime] Operator step")
+          .map((r) => r["step"]);
+
+      it("calls onKill after SIGTERM and reports the failure once onKill is done", async () => {
+        testDag.task("cancellable", CancellableOperator({ pauseMs: 0 }))();
+
+        const result = await driveSupervisor(cancellableDetails(0), acceptXComs);
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(requestsOf(result, "SetXCom")).toEqual([
+          expect.objectContaining({ key: "killed", value: { jobId: "job-1", aborted: true } }),
+        ]);
+        expect(killSteps(result)).toEqual(["bind", "execute", "onKill"]);
+      });
+
+      it("calls onKill when execute runs past the timeout", async () => {
+        testDag.task("cancellable", CancellableOperator({ pauseMs: 400 }))();
+
+        const result = await driveSupervisor(cancellableDetails(400, 0.1), acceptXComs);
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(requestsOf(result, "SetXCom")).toEqual([
+          expect.objectContaining({ key: "killed", value: { jobId: "job-1", aborted: true } }),
+        ]);
+      });
+
+      it("does not call onKill when the task succeeds", async () => {
+        testDag.task("cancellable", CancellableOperator({ pauseMs: 5 }))();
+
+        const result = await driveSupervisor(cancellableDetails(5, 5), acceptXComs);
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(killSteps(result)).not.toContain("onKill");
+      });
+    });
   });
 
   describe("triggerDagRun", () => {
