@@ -1090,6 +1090,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             # Imported here, not at module scope: this pulls pydantic's JSON-schema machinery,
             # which only lang-SDK (non-Python) workloads ever need.
             from airflow.sdk.bases.decorator import DecoratedOperator
+            from airflow.serialization.operator_kwargs import build_operator_kwargs
             from airflow.serialization.stub_arg_bindings import build_arg_bindings
 
             serialize_op["is_stub"] = True
@@ -1099,6 +1100,8 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                 and (arg_bindings := build_arg_bindings(op))
             ):
                 serialize_op["_arg_bindings"] = arg_bindings
+            if (operator_kwargs := build_operator_kwargs(op)) is not None:
+                serialize_op["_operator_kwargs"] = operator_kwargs
 
         if op.start_trigger_args:
             serialize_op["start_trigger_args"] = _encode_start_trigger_args(op.start_trigger_args)

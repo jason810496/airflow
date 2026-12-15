@@ -64,6 +64,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstanceState,
     TIRunContext,
 )
+from airflow.sdk.bases.lang_sdk_provider_operator import LangSdkProviderOperator
 from airflow.sdk.bases.operator import BaseAsyncOperator, BaseOperator, ExecutorSafeguard
 from airflow.sdk.bases.xcom import (
     BaseXCom,
@@ -3334,7 +3335,8 @@ class _TaskRunner:
 
     Only :meth:`run` is meant to be called from outside. It selects how the task
     runs and delegates. A stub task goes to its registered handler; a concrete
-    operator to its ``execute`` lifecycle (:meth:`_run_operator`).
+    operator to its ``execute`` lifecycle (:meth:`_run_operator`). A Lang SDK
+    provider operator has no handler, so it fails here with a message about its queue.
 
     .. note::
 
@@ -3350,6 +3352,8 @@ class _TaskRunner:
     @detail_span("_execute_task")
     def run(cls, ti: RuntimeTaskInstance, context: Context, log: Logger):
         """Run the task specified by *ti* with *context*."""
+        if isinstance(ti.task, LangSdkProviderOperator):
+            return ti.task.execute(context)
         if ti.task.is_stub:
             return cls._run_handler(ti, context, log)
         return cls._run_operator(ti, context, log)

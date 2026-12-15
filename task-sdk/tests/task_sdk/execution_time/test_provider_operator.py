@@ -23,7 +23,7 @@ from unittest import mock
 import pytest
 import structlog
 
-from airflow.sdk import BaseOperator
+from airflow.sdk import BaseOperator, LangSdkProviderOperator
 from airflow.sdk.api.datamodels._generated import TaskArgBinding, TaskInstanceState, TIProviderOperator
 from airflow.sdk.definitions.xcom_arg import PlainXComArg
 from airflow.sdk.execution_time.comms import GetXCom, XComResult
@@ -55,6 +55,16 @@ class StubbedOperator(BaseOperator):
     """The description of an operator that a Lang SDK runtime runs."""
 
     is_stub = True
+
+
+class WrapperOperator(LangSdkProviderOperator):
+    """A generated Python class for an operator that a Lang SDK implements."""
+
+    operator_params = ("text",)
+
+    def __init__(self, *, text: str = "", **kwargs):
+        super().__init__(**kwargs)
+        self.text = text
 
 
 NOT_AN_OPERATOR = object()
@@ -260,9 +270,10 @@ class TestBuildProviderOperator:
         with pytest.raises(ProviderOperatorError, match="is not an operator class"):
             build(make_operator(classpath=f"{__name__}.{name}"))
 
-    def test_an_operator_that_a_lang_sdk_runtime_implements_is_refused(self):
+    @pytest.mark.parametrize("name", ["StubbedOperator", "WrapperOperator"])
+    def test_an_operator_that_a_lang_sdk_runtime_implements_is_refused(self, name):
         with pytest.raises(ProviderOperatorError, match="implemented in a Lang SDK runtime"):
-            build(make_operator(classpath=f"{__name__}.StubbedOperator"))
+            build(make_operator(classpath=f"{__name__}.{name}"))
 
 
 def test_s3_round_trip_with_moto(monkeypatch, create_runtime_ti, mock_supervisor_comms):

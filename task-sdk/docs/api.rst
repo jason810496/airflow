@@ -94,6 +94,8 @@ Bases
 
 .. autoapiclass:: airflow.sdk.BaseOperatorLink
 
+.. autoclass:: airflow.sdk.LangSdkProviderOperator
+
 .. autoapiclass:: airflow.sdk.BaseXCom
 
 .. autoapiclass:: airflow.sdk.bases.xcom.XComCoordinate

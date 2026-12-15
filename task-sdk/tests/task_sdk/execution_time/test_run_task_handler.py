@@ -22,12 +22,14 @@ from unittest import mock
 
 import pytest
 
+from airflow.sdk import LangSdkProviderOperator
 from airflow.sdk.api.datamodels._generated import (
     LiteralArgBinding,
     TaskArgBinding,
     XComArgBinding,
 )
 from airflow.sdk.coordinators.python import PythonCoordinator
+from airflow.sdk.exceptions import AirflowFailException
 from airflow.sdk.execution_time.task_runner import _TaskRunner
 
 
@@ -147,3 +149,24 @@ def test_handler_runs_through_execute_callable(monkeypatch):
 
     assert _run(ti) == "eu"
     assert seen["task"] is ti.task
+
+
+def test_lang_sdk_provider_operator_fails_with_a_message_about_its_queue(monkeypatch):
+    class ListOperator(LangSdkProviderOperator):
+        operator_params = ("bucket",)
+
+        def __init__(self, *, bucket, **kwargs):
+            super().__init__(**kwargs)
+            self.bucket = bucket
+
+    handler_runs = []
+    monkeypatch.setattr(
+        _TaskRunner, "_run_handler", classmethod(lambda cls, ti, context, log: handler_runs.append(ti))
+    )
+    ti = _fake_ti(arg_bindings=None)
+    ti.task = ListOperator(task_id="transform", bucket="b")
+
+    with pytest.raises(AirflowFailException, match="queue_to_coordinator"):
+        _run(ti)
+
+    assert handler_runs == []
