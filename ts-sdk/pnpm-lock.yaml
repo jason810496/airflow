@@ -50,7 +50,7 @@ importers:
     dependencies:
       '@apache-airflow/ts-sdk':
         specifier: file:..
-        version: file:(esbuild@0.28.2)
+        version: file:(esbuild@0.28.2)(typescript@6.0.3)
     devDependencies:
       '@types/node':
         specifier: ^26.1.2
@@ -61,6 +61,22 @@ importers:
       js-yaml:
         specifier: ^5.4.1
         version: 5.5.0
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.3
+
+  providers/amazon:
+    dependencies:
+      opendal:
+        specifier: 0.49.13
+        version: 0.49.13
+    devDependencies:
+      '@apache-airflow/ts-sdk':
+        specifier: workspace:*
+        version: link:../..
+      '@types/node':
+        specifier: ^26.1.2
+        version: 26.6.6
       typescript:
         specifier: ^6.0.2
         version: 6.0.3
@@ -113,8 +129,11 @@ packages:
     hasBin: true
     peerDependencies:
       esbuild: ^0.28.2
+      typescript: ^6.0.2
     peerDependenciesMeta:
       esbuild:
+        optional: true
+      typescript:
         optional: true
 
   '@apidevtools/json-schema-ref-parser@11.9.3':
@@ -1199,11 +1218,12 @@ packages:
 
 snapshots:
 
-  '@apache-airflow/ts-sdk@file:(esbuild@0.28.2)':
+  '@apache-airflow/ts-sdk@file:(esbuild@0.28.2)(typescript@6.0.3)':
     dependencies:
       '@msgpack/msgpack': 3.1.3
     optionalDependencies:
       esbuild: 0.28.2
+      typescript: 6.0.3
 
   '@apidevtools/json-schema-ref-parser@11.9.3':
     dependencies:

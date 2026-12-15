@@ -19,6 +19,7 @@
 packages:
   - example
   - storage
+  - providers/amazon
   - providers/python/*
 
 # Give the ecosystem time to identify and remove compromised releases before

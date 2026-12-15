@@ -1,0 +1,69 @@
+{
+  "spec_version": "1.0",
+  "package": "@apache-airflow/providers-amazon",
+  "version": "1.1.0",
+  "operators": {
+    "airflow.providers.ts.amazon.operators.s3.S3CreateObjectOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["aws_conn_id", "data", "s3_bucket", "s3_key"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "s3_bucket": {"type": ["string", "null"]},
+          "s3_key": {"type": "string"},
+          "data": {"type": "string"},
+          "replace": {"type": "boolean", "default": false},
+          "aws_conn_id": {"type": "string", "default": "aws_default"}
+        },
+        "required": ["s3_key", "data"]
+      }
+    },
+    "airflow.providers.ts.amazon.operators.s3.S3ListOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "ui_color": "#ffd700",
+      "template_fields": ["aws_conn_id", "bucket", "delimiter", "prefix"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "bucket": {"type": "string"},
+          "prefix": {"type": "string", "default": ""},
+          "delimiter": {"type": "string", "default": ""},
+          "aws_conn_id": {"type": "string", "default": "aws_default"}
+        },
+        "required": ["bucket"]
+      }
+    },
+    "airflow.providers.ts.amazon.operators.s3.S3ReadObjectOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["aws_conn_id", "s3_bucket", "s3_key"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "s3_bucket": {"type": ["string", "null"]},
+          "s3_key": {"type": "string"},
+          "aws_conn_id": {"type": "string", "default": "aws_default"}
+        },
+        "required": ["s3_key"]
+      }
+    },
+    "airflow.providers.ts.amazon.sensors.s3.S3KeySensor": {
+      "is_sensor": true,
+      "can_skip_downstream": false,
+      "ui_color": "#e6f1f2",
+      "template_fields": ["aws_conn_id", "bucket_key", "bucket_name"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "bucket_key": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
+          "bucket_name": {"type": ["string", "null"]},
+          "wildcard_match": {"type": "boolean", "default": false},
+          "aws_conn_id": {"type": "string", "default": "aws_default"}
+        },
+        "required": ["bucket_key"]
+      }
+    }
+  }
+}

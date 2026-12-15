@@ -47,6 +47,8 @@
     "example/src/**/*.ts",
     "storage/src/**/*.ts",
     "storage/tests/**/*.ts",
+    "providers/amazon/src/**/*.ts",
+    "providers/amazon/tests/**/*.ts",
     "providers/python/*/src/**/*.ts"
   ]
 }

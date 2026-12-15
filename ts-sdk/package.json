@@ -47,10 +47,10 @@
   ],
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "lint": "eslint api-docs scripts src tests storage/src storage/tests",
-    "lint:fix": "eslint api-docs scripts src tests storage/src storage/tests --fix",
-    "format:check": "prettier --check api-docs scripts src tests storage/src storage/tests",
-    "format": "prettier --write api-docs scripts src tests storage/src storage/tests",
+    "lint": "eslint api-docs scripts src tests storage/src storage/tests providers/amazon/src providers/amazon/tests",
+    "lint:fix": "eslint api-docs scripts src tests storage/src storage/tests providers/amazon/src providers/amazon/tests --fix",
+    "format:check": "prettier --check api-docs scripts src tests storage/src storage/tests providers/amazon/src providers/amazon/tests",
+    "format": "prettier --write api-docs scripts src tests storage/src storage/tests providers/amazon/src providers/amazon/tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -60,7 +60,9 @@
     "generate:supervisor": "node scripts/generate-supervisor.mjs",
     "generate:dag-schema": "node scripts/generate-dag-schema.mjs",
     "generate:providers": "node scripts/generate-providers.mjs",
-    "check:providers": "node scripts/generate-providers.mjs --check"
+    "check:providers": "node scripts/generate-providers.mjs --check",
+    "generate:spec": "tsx src/cli/provider-spec/main.ts --project providers/amazon",
+    "check:spec": "tsx src/cli/provider-spec/main.ts --project providers/amazon --check"
   },
   "keywords": [
     "airflow",

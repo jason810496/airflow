@@ -91,15 +91,15 @@ repos:
           (?x)
           ^src/.*\.ts$|
           ^storage/src/.*\.ts$|
-          ^providers/python/[^/]+/src/.*\.ts$|
+          ^providers/(amazon|python/[^/]+)/src/.*\.ts$|
           ^package\.json$|
           ^storage/package\.json$|
-          ^providers/python/[^/]+/package\.json$|
+          ^providers/(amazon|python/[^/]+)/package\.json$|
           ^pnpm-lock\.yaml$|
           ^pnpm-workspace\.yaml$|
           ^tsconfig(\.build)?\.json$|
           ^storage/tsconfig\.build\.json$|
-          ^providers/python/[^/]+/tsconfig\.build\.json$
+          ^providers/(amazon|python/[^/]+)/tsconfig\.build\.json$
         additional_dependencies: ['pnpm@10.28.1']
         pass_filenames: false
         require_serial: true

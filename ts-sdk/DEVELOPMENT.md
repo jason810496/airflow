@@ -41,6 +41,10 @@ providers. They are generated from `providers/<provider>/operator-spec.json` and
 the spec changes, run `pnpm run generate:providers`. `pnpm run check:providers` reports what
 differs, and a unit test fails on the same drift. Build them like `storage`.
 
+`providers/amazon` is the TypeScript Amazon provider, a workspace member that depends on `opendal`.
+It builds like `storage`. Its `operator-spec.json` is written by `airflow-ts-provider-spec`: run
+`pnpm run generate:spec` after changing an operator, and `pnpm run check:spec` to see drift.
+
 The committed lockfile and `pnpm-workspace.yaml` define the dependency security
 policy. Newly released dependency versions must age for 14 days before they
 can enter the lockfile, transitive dependencies cannot use Git or arbitrary

@@ -39,6 +39,8 @@ export default tseslint.config(
       "tests/**/*.ts",
       "storage/src/**/*.ts",
       "storage/tests/**/*.ts",
+      "providers/amazon/src/**/*.ts",
+      "providers/amazon/tests/**/*.ts",
     ],
     rules: {
       "@typescript-eslint/no-explicit-any": "error",

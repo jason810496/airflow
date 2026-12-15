@@ -35,5 +35,10 @@ if __name__ == "__main__":
     run_command(["pnpm", "install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], cwd=directory)
     run_command(["pnpm", "run", "build"], cwd=directory)
     python_providers = sorted((directory / "providers" / "python").glob("*/package.json"))
-    for package_dir in [directory / "storage", *(path.parent for path in python_providers)]:
+    package_dirs = [
+        directory / "storage",
+        *(path.parent for path in python_providers),
+        directory / "providers" / "amazon",
+    ]
+    for package_dir in package_dirs:
         run_command(["pnpm", "run", "build"], cwd=package_dir)
