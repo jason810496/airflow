@@ -33,6 +33,24 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Task callbacks and email never run for a stub task, which executes on a Lang SDK runtime.
+# email_on_failure and email_on_retry are not listed: they default to True and only matter with email.
+_CALLBACK_FIELDS = (
+    "on_execute_callback",
+    "on_success_callback",
+    "on_failure_callback",
+    "on_retry_callback",
+    "on_skipped_callback",
+)
+_REJECTED_FIELDS = (*_CALLBACK_FIELDS, "email")
+
+
+def _is_set(value: Any) -> bool:
+    """Return whether a field holds a value: not ``None`` and not an empty callback list."""
+    if isinstance(value, (list, tuple)):
+        return bool(value)
+    return value is not None
+
 
 def _drop_default_args_fields(task: DecoratedOperator, fields: Sequence[str]) -> None:
     """
@@ -41,11 +59,11 @@ def _drop_default_args_fields(task: DecoratedOperator, fields: Sequence[str]) ->
     Call it after ``__init__`` and after rejecting the fields the task set itself, so a value that is
     still set can only come from ``default_args``.
     """
-    dropped = [field for field in fields if getattr(task, field, None) is not None]
+    dropped = [field for field in fields if _is_set(getattr(task, field, None))]
     if not dropped:
         return
     for field in dropped:
-        setattr(task, field, None)
+        setattr(task, field, [] if field in _CALLBACK_FIELDS else None)
     log.warning(
         "Ignoring %s from default_args for stub task %r: it runs on a Lang SDK runtime that "
         "does not evaluate it.",
@@ -78,12 +96,19 @@ class _StubOperator(DecoratedOperator):
                 "tasks execute on a lang-sdk runtime and never evaluate the policy. Use `retries` "
                 "instead."
             )
+        rejected = [field for field in _REJECTED_FIELDS if _is_set(kwargs.get(field))]
+        if rejected:
+            raise ValueError(
+                f"@task.stub does not support {', '.join(f'`{field}`' for field in rejected)}: stub "
+                "tasks run on a Lang SDK runtime, where Python callbacks and email never run. "
+                "Declare the callback on the Dag instead."
+            )
         super().__init__(
             python_callable=python_callable,
             task_id=task_id,
             **kwargs,
         )
-        _drop_default_args_fields(self, ("retry_policy",))
+        _drop_default_args_fields(self, ("retry_policy", *_REJECTED_FIELDS))
         # Validate python callable
         module = ast.parse(self.get_python_source())
 

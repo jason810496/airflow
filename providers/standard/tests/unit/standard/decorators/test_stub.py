@@ -155,6 +155,139 @@ class TestStubRetryPolicyFromDefaultArgs:
         assert "Ignoring" not in caplog.text
 
 
+def _callback(context): ...
+
+
+CALLBACK_FIELDS = [
+    "on_execute_callback",
+    "on_success_callback",
+    "on_failure_callback",
+    "on_retry_callback",
+    "on_skipped_callback",
+]
+
+
+class TestStubRejectsCallbacksAndEmail:
+    @pytest.mark.parametrize("field", CALLBACK_FIELDS)
+    def test_callback_is_rejected(self, field):
+        with pytest.raises(ValueError, match=f"does not support `{field}`"):
+            stub(fn_pass, **{field: _callback})()
+
+    @pytest.mark.parametrize("field", CALLBACK_FIELDS)
+    def test_callback_list_is_rejected(self, field):
+        with pytest.raises(ValueError, match=f"does not support `{field}`"):
+            stub(fn_pass, **{field: [_callback]})()
+
+    def test_email_is_rejected(self):
+        with pytest.raises(ValueError, match="does not support `email`"):
+            stub(fn_pass, email="a@example.com")()
+
+    def test_message_names_every_rejected_field(self):
+        with pytest.raises(ValueError, match="`on_failure_callback`, `email`"):
+            stub(fn_pass, on_failure_callback=_callback, email=["a@example.com"])()
+
+    def test_message_points_to_the_dag(self):
+        with pytest.raises(ValueError, match="Lang SDK runtime.*Declare the callback on the Dag"):
+            stub(fn_pass, on_failure_callback=_callback)()
+
+    def test_empty_values_are_accepted(self):
+        stub(fn_pass, on_failure_callback=[], on_retry_callback=None, email=None)()
+
+    def test_email_flags_are_accepted(self):
+        stub(fn_pass, email_on_failure=False, email_on_retry=False)()
+
+    def test_dag_callbacks_are_untouched(self):
+        with DAG(dag_id="d", on_failure_callback=_callback, on_success_callback=_callback) as dag:
+            stub(fn_pass)()
+
+        assert dag.on_failure_callback is _callback
+        assert dag.on_success_callback is _callback
+
+
+class TestStubCallbacksAndEmailFromDefaultArgs:
+    @pytest.mark.parametrize("field", CALLBACK_FIELDS)
+    def test_dag_default_args_callback_is_dropped(self, field, caplog):
+        @task
+        def sibling(): ...
+
+        with DAG(dag_id="d", default_args={field: _callback}):
+            stub_task = stub(fn_pass)()
+            sibling_task = sibling()
+
+        assert not getattr(stub_task.operator, field)
+        assert getattr(sibling_task.operator, field)
+        assert f"Ignoring {field} from default_args for stub task 'fn_pass'" in caplog.text
+
+    def test_dag_default_args_email_is_dropped(self, caplog):
+        with DAG(dag_id="d", default_args={"email": ["a@example.com"]}):
+            stub_task = stub(fn_pass)()
+
+        assert stub_task.operator.email is None
+        assert "Ignoring email from default_args for stub task 'fn_pass'" in caplog.text
+
+    def test_one_warning_lists_every_dropped_field(self, caplog):
+        default_args = {"on_failure_callback": _callback, "on_retry_callback": [_callback], "retries": 2}
+        with DAG(dag_id="d", default_args=default_args):
+            stub_task = stub(fn_pass)()
+
+        assert stub_task.operator.retries == 2
+        assert caplog.text.count("Ignoring on_failure_callback, on_retry_callback from default_args") == 1
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="stub tasks serialize arg_bindings from Airflow 3.4")
+    def test_dropped_callbacks_are_not_serialized(self):
+        @task
+        def sibling(): ...
+
+        with DAG(dag_id="d", default_args={"on_failure_callback": _callback}) as dag:
+            stub(fn_pass)()
+            sibling()
+
+        tasks = _round_trip(dag).task_dict
+        assert tasks["fn_pass"].has_on_failure_callback is False
+        assert tasks["sibling"].has_on_failure_callback is True
+
+    def test_task_default_args_callback_is_dropped(self, caplog):
+        with DAG(dag_id="d"):
+            stub_task = stub(fn_pass, default_args={"on_failure_callback": _callback})()
+
+        assert not stub_task.operator.on_failure_callback
+        assert "Ignoring on_failure_callback from default_args" in caplog.text
+
+    def test_task_group_default_args_callback_is_dropped(self, caplog):
+        with DAG(dag_id="d"):
+            with TaskGroup(group_id="g", default_args={"on_failure_callback": _callback}):
+                stub_task = stub(fn_pass)()
+
+        assert not stub_task.operator.on_failure_callback
+        assert "Ignoring on_failure_callback from default_args" in caplog.text
+
+    def test_own_callback_still_rejected_next_to_default_args_callback(self):
+        with DAG(dag_id="d", default_args={"on_failure_callback": _callback}):
+            with pytest.raises(ValueError, match="does not support `on_failure_callback`"):
+                stub(fn_pass, on_failure_callback=_callback)()
+
+    def test_explicit_empty_value_overrides_default_args_without_warning(self, caplog):
+        with DAG(dag_id="d", default_args={"on_failure_callback": _callback}):
+            stub_task = stub(fn_pass, on_failure_callback=[])()
+
+        assert not stub_task.operator.on_failure_callback
+        assert "Ignoring" not in caplog.text
+
+    def test_email_flags_from_default_args_are_kept_without_warning(self, caplog):
+        with DAG(dag_id="d", default_args={"email_on_failure": False, "email_on_retry": False}):
+            stub_task = stub(fn_pass)()
+
+        assert stub_task.operator.email_on_failure is False
+        assert stub_task.operator.email_on_retry is False
+        assert "Ignoring" not in caplog.text
+
+    def test_no_warning_without_callbacks_or_email(self, caplog):
+        with DAG(dag_id="d", default_args={"retries": 2}):
+            stub(fn_pass)()
+
+        assert "Ignoring" not in caplog.text
+
+
 def test_stub_allows_retries():
     stub(fn_pass, retries=5)()
 
