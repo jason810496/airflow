@@ -2271,7 +2271,8 @@ type XComResult struct {
 	Value interface{} `msgpack:"value"`
 }
 
-// A mapped producer's whole output, read as a lazy sequence.
+// The whole output of a mapped producer, or every iteration of a loop task read
+// from outside its loop.
 type XComSequenceArgBinding struct {
 	// Kind corresponds to the JSON schema field "kind".
 	Kind string `msgpack:"kind"`

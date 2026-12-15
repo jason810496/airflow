@@ -45,7 +45,9 @@ def normalize_loops(data: dict[str, Any], dag: SerializedDAG) -> None:
 
     *dag* is *data* deserialized. The edges are changed in *data*, which is what gets stored: the
     terminal task is put before the gate, and an edge from a body task to a task outside the loop
-    leaves from the gate instead, as Python's ``create_loop`` does.
+    leaves from the gate instead, as Python's ``create_loop`` does. An ``xcom`` binding to a task of a
+    loop, from a task outside that loop, becomes a ``sequence`` binding, since that read always gets every
+    iteration.
     """
     groups = dag.task_group.get_task_group_dict().values()
     loops = [group for group in groups if isinstance(group, SerializedLoopTaskGroup)]
@@ -70,6 +72,7 @@ def normalize_loops(data: dict[str, Any], dag: SerializedDAG) -> None:
             task[Encoding.VAR]["downstream_task_ids"] = sorted(edges)
         else:
             task[Encoding.VAR].pop("downstream_task_ids", None)
+    _normalize_sequence_bindings(data, dag)
 
 
 def _check_gates_are_in_their_loops(dag: SerializedDAG) -> None:
@@ -172,3 +175,18 @@ def _rewire_edges_out(
         outside = downstream[task_id] - members
         downstream[task_id] -= outside
         downstream[gate] |= outside
+
+
+def _normalize_sequence_bindings(data: dict[str, Any], dag: SerializedDAG) -> None:
+    """Turn the ``xcom`` binding of a loop task read from outside its loop into a ``sequence`` binding."""
+    for encoded in data["dag"]["tasks"]:
+        task = encoded[Encoding.VAR]
+        if not (entries := task.get("_arg_bindings")):
+            continue
+        consumer_loop = enclosing_loop(dag.get_task(task["task_id"]))
+        for entry in entries:
+            if entry.get("kind") != "xcom" or (producer := dag.task_dict.get(entry["task_id"])) is None:
+                continue
+            loop = enclosing_loop(producer)
+            if loop is not None and (consumer_loop is None or consumer_loop.group_id != loop.group_id):
+                entry["kind"] = "sequence"

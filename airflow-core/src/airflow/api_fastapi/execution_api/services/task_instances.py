@@ -92,7 +92,8 @@ def bindings_need_newer_client(task: SerializedOperator) -> bool:
     Whether *task* is a stub whose arg spec the request's client cannot read.
 
     That is every mapped stub with a spec, whose parameters are ``param`` or ``kwargs`` entries, and an
-    unmapped stub holding any kind besides ``xcom`` and ``literal``, such as a reduce's ``sequence``.
+    unmapped stub holding any kind besides ``xcom`` and ``literal``, such as the ``sequence`` of a reduce
+    or of a loop task read from outside its loop.
     A mapped stub with no spec has nothing to send and runs as before.
     """
     if not task.is_stub or client_supports_mapped_arg_bindings() or not (bindings := task.arg_bindings):

@@ -770,7 +770,7 @@ export interface ArgValueSchema {
   [k: string]: JsonValue;
 }
 /**
- * A mapped producer's whole output, read as a lazy sequence.
+ * The whole output of a mapped producer, or every iteration of a loop task read from outside its loop.
  *
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
  * via the `definition` "XComSequenceArgBinding".

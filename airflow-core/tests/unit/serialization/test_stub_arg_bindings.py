@@ -26,6 +26,7 @@ import pytest
 
 from airflow.providers.standard.decorators.stub import stub
 from airflow.sdk import DAG, task_group
+from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.stub_arg_bindings import (
     _infer_value_schema,
     build_arg_bindings,
@@ -186,6 +187,15 @@ def fn_transform(country: str, extracted: dict, retries_num: int = 3): ...
 
 
 def fn_untyped(a, b): ...
+
+
+def fn_evaluate(): ...
+
+
+def fn_review(evaluated: dict): ...
+
+
+def fn_report(evaluated: list): ...
 
 
 class TestMappedStubArgBindings:
@@ -700,3 +710,73 @@ def test_expand_kwargs_whole_map_mapping_rejected():
 
     with pytest.raises(ValueError, match=r"receives a whole map\(\), zip\(\) or concat\(\) result"):
         build_mapped_arg_bindings(result.operator)
+
+
+class TestLoopStubArgBindings:
+    """A task of a loop is read as a ``sequence`` by a stub outside that loop and as ``xcom`` inside it."""
+
+    @staticmethod
+    def get_binding(op):
+        (entry,) = build_arg_bindings(op.operator)
+        return entry["kind"], entry["task_id"]
+
+    def test_stub_outside_the_loop_reads_a_body_task_as_a_sequence(self):
+        captured = {}
+
+        @task_group
+        def body():
+            captured["evaluate"] = stub(fn_evaluate)()
+
+        with DAG(dag_id="d"):
+            create_loop(body, max_iterations=3)
+            report = stub(fn_report)(captured["evaluate"])
+
+        (entry,) = build_arg_bindings(report.operator)
+        assert entry == {
+            "name": "evaluated",
+            "kind": "sequence",
+            "task_id": "body.fn_evaluate",
+            "value_schema": {"type": "array", "items": {}},
+        }
+
+    def test_stub_in_the_same_loop_reads_a_body_task_as_xcom(self):
+        captured = {}
+
+        @task_group
+        def body():
+            captured["review"] = stub(fn_review)(stub(fn_evaluate)())
+
+        with DAG(dag_id="d"):
+            create_loop(body, max_iterations=3)
+
+        assert self.get_binding(captured["review"]) == ("xcom", "body.fn_evaluate")
+
+    def test_stub_in_another_loop_reads_a_body_task_as_a_sequence(self):
+        captured = {}
+
+        @task_group
+        def first():
+            captured["evaluate"] = stub(fn_evaluate)()
+
+        @task_group
+        def second():
+            captured["report"] = stub(fn_report)(captured["evaluate"])
+
+        with DAG(dag_id="d"):
+            create_loop(first, max_iterations=2)
+            create_loop(second, max_iterations=2)
+
+        assert self.get_binding(captured["report"]) == ("sequence", "first.fn_evaluate")
+
+    def test_stub_reading_a_task_outside_any_loop_reads_xcom(self):
+        captured = {}
+
+        @task_group
+        def body():
+            captured["review"] = stub(fn_review)(extracted)
+
+        with DAG(dag_id="d"):
+            extracted = stub(fn_extract)()
+            create_loop(body, max_iterations=3)
+
+        assert self.get_binding(captured["review"]) == ("xcom", "fn_extract")

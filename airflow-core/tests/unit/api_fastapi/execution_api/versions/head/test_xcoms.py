@@ -567,6 +567,69 @@ def test_outside_caller_cannot_read_a_single_value_of_a_loop_task(client, outsid
     assert client.get(get_loop_url(dr, "body.step")).status_code == 400
 
 
+def test_stub_outside_the_loop_reads_every_iteration_of_a_loop_task(
+    client, dag_maker, session, authenticate_as
+):
+    @task.stub
+    def draft(): ...
+
+    @task.stub
+    def report(drafts: list): ...
+
+    captured = {}
+
+    @task_group
+    def body():
+        captured["draft"] = draft()
+
+    with dag_maker(serialized=True) as dag:
+        create_loop(body, max_iterations=2)
+        report(captured["draft"])
+    dr = dag_maker.create_dagrun()
+    root = session.scalar(
+        select(DynamicRegion).where(
+            DynamicRegion.dag_id == dr.dag_id,
+            DynamicRegion.run_id == dr.run_id,
+            DynamicRegion.node_id == "body",
+        )
+    )
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    drafts = [tis["body.draft"]]
+    drafts.append(
+        TaskInstance(
+            dag.get_task("body.draft"),
+            dr.created_dag_version_id,
+            run_id=dr.run_id,
+            region_id=root.id,
+            region_index=2,
+        )
+    )
+    session.add(drafts[1])
+    session.flush()
+    for iteration, ti in enumerate(drafts, start=1):
+        XComModel.set_for_attempt(
+            task_instance_id=ti.id,
+            key=XCOM_RETURN_KEY,
+            value=f"draft-{iteration}",
+            serialize=False,
+            session=session,
+        )
+    session.commit()
+    assert tis["report"].is_stub is True
+    authenticate_as(tis["report"])
+    url = f"/execution/xcoms/{dr.dag_id}/{dr.run_id}/body.draft/{XCOM_RETURN_KEY}"
+
+    assert client.head(url).headers["Content-Range"] == "map_indexes 2"
+    assert client.get(f"{url}/slice").json() == ["draft-1", "draft-2"]
+    assert client.get(f"{url}/item/-1").json() == "draft-2"
+    response = client.get(url)
+    assert response.status_code == 400
+    assert (
+        response.json()["detail"]
+        == "A loop producer requires an explicit scope or a consumer inside the loop"
+    )
+
+
 @pytest.mark.parametrize("iteration", [1, 2, 3])
 def test_outside_caller_reads_one_pass_of_a_loop_task_it_names(client, outside_loop_run, iteration):
     """

@@ -377,3 +377,91 @@ def test_a_mapped_task_can_expand_over_a_task_of_its_own_loop():
     _normalize(data)
 
     assert _get_downstream(data)["body.consume"] == ["body.__loop_gate"]
+
+
+def _set_arg_bindings(data: dict, task_id: str, bindings: list[dict]) -> None:
+    _set_task_field(data, task_id, "_arg_bindings", bindings)
+
+
+def _get_arg_bindings(data: dict, task_id: str) -> list[dict]:
+    task = next(task for task in data["dag"]["tasks"] if task["__var"]["task_id"] == task_id)
+    return task["__var"]["_arg_bindings"]
+
+
+def _serialize_loop_dag_with_a_task_before_it() -> dict:
+    @task_group
+    def body():
+        BaseOperator(task_id="first") >> BaseOperator(task_id="terminal")
+
+    with DAG("looped", schedule=None) as dag:
+        (
+            BaseOperator(task_id="before")
+            >> create_loop(body, max_iterations=2)
+            >> BaseOperator(task_id="outside")
+        )
+    return DagSerialization.to_dict(dag)
+
+
+def test_an_xcom_binding_to_a_loop_task_from_outside_the_loop_becomes_a_sequence():
+    data = _serialize_loop_dag()
+    _set_arg_bindings(
+        data,
+        "outside",
+        [
+            {"name": "last", "kind": "xcom", "task_id": "body.terminal", "value_schema": {"type": "string"}},
+            {"name": "first", "kind": "xcom", "task_id": "body.first"},
+            {"name": "limit", "kind": "literal", "value": 3},
+        ],
+    )
+
+    _normalize(data)
+
+    assert _get_arg_bindings(data, "outside") == [
+        {"name": "last", "kind": "sequence", "task_id": "body.terminal", "value_schema": {"type": "string"}},
+        {"name": "first", "kind": "sequence", "task_id": "body.first"},
+        {"name": "limit", "kind": "literal", "value": 3},
+    ]
+
+
+def test_an_xcom_binding_between_tasks_of_the_same_loop_is_left_as_it_is():
+    data = _serialize_loop_dag()
+    bindings = [{"name": "seed", "kind": "xcom", "task_id": "body.first"}]
+    _set_arg_bindings(data, "body.terminal", copy.deepcopy(bindings))
+
+    _normalize(data)
+
+    assert _get_arg_bindings(data, "body.terminal") == bindings
+
+
+def test_an_xcom_binding_to_a_task_outside_any_loop_is_left_as_it_is():
+    data = _serialize_loop_dag_with_a_task_before_it()
+    bindings = [{"name": "seed", "kind": "xcom", "task_id": "before"}]
+    _set_arg_bindings(data, "outside", copy.deepcopy(bindings))
+    _set_arg_bindings(data, "body.first", copy.deepcopy(bindings))
+
+    _normalize(data)
+
+    assert _get_arg_bindings(data, "outside") == bindings
+    assert _get_arg_bindings(data, "body.first") == bindings
+
+
+def test_an_xcom_binding_to_an_unknown_task_is_left_for_other_checks():
+    data = _serialize_loop_dag()
+    bindings = [{"name": "seed", "kind": "xcom", "task_id": "missing"}]
+    _set_arg_bindings(data, "outside", copy.deepcopy(bindings))
+
+    _normalize(data)
+
+    assert _get_arg_bindings(data, "outside") == bindings
+
+
+def test_an_xcom_binding_in_a_dag_with_no_loop_is_left_as_it_is():
+    with DAG("plain", schedule=None) as dag:
+        BaseOperator(task_id="first") >> BaseOperator(task_id="second")
+    data = DagSerialization.to_dict(dag)
+    bindings = [{"name": "seed", "kind": "xcom", "task_id": "first"}]
+    _set_arg_bindings(data, "second", copy.deepcopy(bindings))
+
+    _normalize(data)
+
+    assert _get_arg_bindings(data, "second") == bindings

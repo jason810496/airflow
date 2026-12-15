@@ -22,10 +22,12 @@ import { describe, expect, it, vi } from "vitest";
 import { foldArgName, resolveArgs, type BoundArgs } from "../../src/coordinator/arg-binding.js";
 import type { CoordinatorClient, XComEntry } from "../../src/coordinator/client.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
+import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
 import type { ArgBindings } from "../../src/generated/supervisor.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import type { GetXComOpts } from "../../src/sdk/client-types.js";
 import { Dag } from "../../src/sdk/dag.js";
+import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 
 function literal(name: string, value: unknown, extra: Record<string, unknown> = {}) {
   return { name, kind: "literal" as const, value, ...extra };
@@ -463,11 +465,6 @@ describe("resolveArgs", () => {
   });
 
   it.each([
-    [
-      "sequence",
-      { name: "totals", kind: "sequence", task_id: "transform" },
-      /"totals" has binding kind "sequence"/,
-    ],
     ["param", { name: "row", kind: "param" }, /"row" has binding kind "param"/],
     ["kwargs", { kind: "kwargs" }, /A task argument has binding kind "kwargs"/],
   ])(
@@ -476,6 +473,66 @@ describe("resolveArgs", () => {
       await expect(bind([binding] as unknown as ArgBindings)).rejects.toThrowError(message);
     },
   );
+
+  describe("a sequence binding", () => {
+    function makeSequenceClient() {
+      const getXComEntry = vi.fn();
+      const getXComCount = vi.fn(async () => 3);
+      const getXComSequenceSlice = vi.fn(async () => [1, 2, 3]);
+      const client = {
+        getXComEntry,
+        getXComCount,
+        getXComSequenceSlice,
+      } as unknown as CoordinatorClient;
+      return { client, getXComEntry, getXComCount, getXComSequenceSlice };
+    }
+
+    it("hands the handler a sequence and fetches nothing until it is read", async () => {
+      const { client, getXComEntry, getXComCount, getXComSequenceSlice } = makeSequenceClient();
+      const { logs } = makeLogs();
+
+      const { args, names } = await resolveArgs(
+        [{ name: "history", kind: "sequence", task_id: "refine.evaluate" }],
+        { client, signal: new AbortController().signal, logs, argNames: NO_RENAMES },
+      );
+      const history = (args as { history: XComSequence<number> }).history;
+
+      expect(names).toEqual(["history"]);
+      expect(history).toBeInstanceOf(LazyXComSequence);
+      expect(getXComEntry).not.toHaveBeenCalled();
+      expect(getXComCount).not.toHaveBeenCalled();
+
+      expect(await history.length()).toBe(3);
+      expect(await history.slice()).toEqual([1, 2, 3]);
+      expect(getXComEntry).not.toHaveBeenCalled();
+      expect(getXComCount).toHaveBeenCalledWith({ key: "return_value", taskId: "refine.evaluate" });
+      expect(getXComSequenceSlice).toHaveBeenCalledWith({
+        key: "return_value",
+        taskId: "refine.evaluate",
+      });
+    });
+
+    it("binds beside a pulled value and a literal", async () => {
+      const { client, getXComEntry } = makeSequenceClient();
+      getXComEntry.mockResolvedValue({ found: true, value: 7 });
+      const { logs } = makeLogs();
+
+      const { args } = await resolveArgs(
+        [
+          xcom("total", "make_total"),
+          { name: "history", kind: "sequence", task_id: "refine.evaluate" },
+          literal("label", "nightly"),
+        ] as ArgBindings,
+        { client, signal: new AbortController().signal, logs, argNames: NO_RENAMES },
+      );
+
+      const bound = args as { total: number; history: unknown; label: string };
+      expect(bound.total).toBe(7);
+      expect(bound.history).toBeInstanceOf(LazyXComSequence);
+      expect(bound.label).toBe("nightly");
+      expect(getXComEntry).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it("refuses a mapped binding before pulling an upstream output", async () => {
     const mapped = { name: "row", kind: "param" };

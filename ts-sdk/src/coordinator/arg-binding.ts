@@ -37,12 +37,13 @@ import type {
   LiteralArgBinding,
   TaskArgBinding,
   XComArgBinding,
+  XComSequenceArgBinding,
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import type { XComSequence } from "../sdk/xcom-sequence.js";
 
 /** The kinds this SDK binds; the rest of the wire union needs mapped task support. */
-type BindableArg = XComArgBinding | LiteralArgBinding;
+type BindableArg = XComArgBinding | LiteralArgBinding | XComSequenceArgBinding;
 
 /** What Airflow stamps on an argument the Dag declared as a Python `int`. */
 const INT64_FORMAT = "int64";
@@ -139,12 +140,12 @@ export async function resolveArgs(
     Promise.all(
       bindable.map(async (binding): Promise<[string, BoundValue]> => [
         binding.name,
-        binding.kind === "xcom"
-          ? deps.allIterationsArgs?.has(binding.name)
+        binding.kind === "literal"
+          ? literalValue(binding.value)
+          : binding.kind === "sequence" || deps.allIterationsArgs?.has(binding.name)
             ? // Nothing is fetched until the handler reads it, as Python's LazyXComSequence does.
               new LazyXComSequence(deps.client, { key: XCOM_RETURN_KEY, taskId: binding.task_id })
-            : await pullXComArg(binding, deps.client)
-          : literalValue(binding.value),
+            : await pullXComArg(binding, deps.client),
       ]),
     );
   // Literals need no request, so only a call that pulls races the abort signal.
@@ -160,7 +161,7 @@ function literalValue(value: unknown): JsonValue {
 
 /** Refuse a binding this SDK cannot honour, before any of them is resolved. */
 function checkBindable(binding: TaskArgBinding): BindableArg {
-  if (binding.kind === "xcom") return binding;
+  if (binding.kind === "xcom" || binding.kind === "sequence") return binding;
   if (binding.kind === "literal") {
     checkExactInteger(binding.name, literalValue(binding.value), binding.value_schema);
     return binding;

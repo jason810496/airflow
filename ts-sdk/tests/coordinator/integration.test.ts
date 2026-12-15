@@ -2465,6 +2465,44 @@ describe("coordinator runtime integration", () => {
       });
     });
 
+    it("hands a stub task outside the loop every iteration of a body task as a sequence", async () => {
+      let history: XComSequence<number> | undefined;
+      bundle.register(
+        new TaskHandler(
+          "py_dag",
+          "report",
+          async ({ history: all }: { history: XComSequence<number> }) => {
+            history = all;
+            return (await all.slice()).reduce((sum, value) => sum + value, 0);
+          },
+        ),
+      );
+      const responder: Responder = (msgType) =>
+        msgType === "GetXComSequenceSlice"
+          ? { body: { type: "XComSequenceSliceResult", root: [1, 2, 3] } }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("report", "py_dag", "r1", {
+          arg_bindings: [{ name: "history", kind: "sequence", task_id: "refine.evaluate" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(history).toBeInstanceOf(LazyXComSequence);
+      // A single-value read of a loop task from outside the loop is refused by the server.
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+      expect(requestsOf(result, "GetXComSequenceSlice")).toEqual([
+        expect.objectContaining({
+          dag_id: "py_dag",
+          task_id: "refine.evaluate",
+          key: "return_value",
+        }),
+      ]);
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ dag_id: "py_dag", value: 6 });
+    });
+
     it("reads a mapped terminal's previous result as a sequence", async () => {
       let previous: unknown;
       const group = testDag.taskGroup("refine");

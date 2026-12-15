@@ -75,13 +75,13 @@ class LiteralArgBinding(_ArgBindingBase):
 
 
 class XComSequenceArgBinding(_ArgBindingBase):
-    """A mapped producer's whole output, read as a lazy sequence."""
+    """The whole output of a mapped producer, or every iteration of a loop task read from outside its loop."""
 
     kind: Literal["sequence"]
     """No default, for the same generated-client reason as ``XComArgBinding.kind``."""
 
     task_id: str
-    """The mapped task whose output is read."""
+    """The mapped or loop task whose output is read."""
 
 
 class GroupArg(BaseModel):

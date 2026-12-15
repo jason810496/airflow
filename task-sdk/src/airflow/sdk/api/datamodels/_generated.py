@@ -1183,7 +1183,7 @@ class XComArgBinding(BaseModel):
 
 class XComSequenceArgBinding(BaseModel):
     """
-    A mapped producer's whole output, read as a lazy sequence.
+    The whole output of a mapped producer, or every iteration of a loop task read from outside its loop.
     """
 
     name: Annotated[str, Field(title="Name")]
