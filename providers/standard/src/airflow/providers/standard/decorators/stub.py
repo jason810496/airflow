@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import (
@@ -29,6 +30,28 @@ from airflow.providers.common.compat.sdk import (
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
+
+log = logging.getLogger(__name__)
+
+
+def _drop_default_args_fields(task: DecoratedOperator, fields: Sequence[str]) -> None:
+    """
+    Reset ``fields`` that the task took from ``default_args``, and warn.
+
+    Call it after ``__init__`` and after rejecting the fields the task set itself, so a value that is
+    still set can only come from ``default_args``.
+    """
+    dropped = [field for field in fields if getattr(task, field, None) is not None]
+    if not dropped:
+        return
+    for field in dropped:
+        setattr(task, field, None)
+    log.warning(
+        "Ignoring %s from default_args for stub task %r: it runs on a Lang SDK runtime that "
+        "does not evaluate it.",
+        ", ".join(dropped),
+        task.task_id,
+    )
 
 
 class _StubOperator(DecoratedOperator):
@@ -44,21 +67,23 @@ class _StubOperator(DecoratedOperator):
         task_id: str,
         **kwargs,
     ) -> None:
-        super().__init__(
-            python_callable=python_callable,
-            task_id=task_id,
-            **kwargs,
-        )
         # A retry_policy is user Python evaluated in-process by the task runner. Stub tasks
         # execute on a remote/native worker via the Task Execution Interface and never run the
-        # Python task runner, so the policy would silently never fire. Reject it up front.
+        # Python task runner, so the policy would silently never fire. Reject one set on the task,
+        # and drop one inherited from default_args so a Dag-wide default does not break the Dag.
         # (retries is fine -- the server computes retry eligibility regardless of runtime.)
-        if getattr(self, "retry_policy", None) is not None:
+        if kwargs.get("retry_policy") is not None:
             raise ValueError(
                 "@task.stub does not support `retry_policy`: it runs Python in-process, but stub "
                 "tasks execute on a lang-sdk runtime and never evaluate the policy. Use `retries` "
                 "instead."
             )
+        super().__init__(
+            python_callable=python_callable,
+            task_id=task_id,
+            **kwargs,
+        )
+        _drop_default_args_fields(self, ("retry_policy",))
         # Validate python callable
         module = ast.parse(self.get_python_source())
 

@@ -22,7 +22,7 @@ import datetime
 import pytest
 
 from airflow.exceptions import SerializationError
-from airflow.providers.common.compat.sdk import DAG, task_group
+from airflow.providers.common.compat.sdk import DAG, TaskGroup, task, task_group
 from airflow.providers.standard.decorators.stub import stub
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS, AIRFLOW_V_3_5_PLUS
@@ -82,6 +82,77 @@ def test_stub_rejects_retry_policy():
 
     with pytest.raises(ValueError, match="does not support `retry_policy`"):
         stub(fn_pass, retry_policy=ExceptionRetryPolicy(rules=[]))()
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="retry_policy added in Airflow 3.3")
+class TestStubRetryPolicyFromDefaultArgs:
+    @staticmethod
+    def _policy():
+        from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
+
+        return ExceptionRetryPolicy(rules=[])
+
+    def test_dag_default_args_policy_is_dropped(self, caplog):
+        policy = self._policy()
+
+        @task
+        def sibling(): ...
+
+        with DAG(dag_id="d", default_args={"retry_policy": policy}):
+            stub_task = stub(fn_pass)()
+            sibling_task = sibling()
+
+        assert stub_task.operator.retry_policy is None
+        assert sibling_task.operator.retry_policy is policy
+        assert "Ignoring retry_policy from default_args for stub task 'fn_pass'" in caplog.text
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="stub tasks serialize arg_bindings from Airflow 3.4")
+    def test_dropped_policy_is_not_serialized(self):
+        @task
+        def sibling(): ...
+
+        with DAG(dag_id="d", default_args={"retry_policy": self._policy()}) as dag:
+            stub(fn_pass)()
+            sibling()
+
+        tasks = _round_trip(dag).task_dict
+        assert tasks["fn_pass"].has_retry_policy is False
+        assert tasks["sibling"].has_retry_policy is True
+
+    def test_task_default_args_policy_is_dropped(self, caplog):
+        with DAG(dag_id="d"):
+            stub_task = stub(fn_pass, default_args={"retry_policy": self._policy()})()
+
+        assert stub_task.operator.retry_policy is None
+        assert "Ignoring retry_policy from default_args" in caplog.text
+
+    def test_task_group_default_args_policy_is_dropped(self, caplog):
+        with DAG(dag_id="d"):
+            with TaskGroup(group_id="g", default_args={"retry_policy": self._policy()}):
+                stub_task = stub(fn_pass)()
+
+        assert stub_task.operator.retry_policy is None
+        assert "Ignoring retry_policy from default_args" in caplog.text
+
+    def test_own_policy_still_rejected_next_to_default_args_policy(self):
+        policy = self._policy()
+        with DAG(dag_id="d", default_args={"retry_policy": policy}):
+            with pytest.raises(ValueError, match="does not support `retry_policy`"):
+                stub(fn_pass, retry_policy=policy)()
+
+    def test_explicit_none_overrides_default_args_without_warning(self, caplog):
+        with DAG(dag_id="d", default_args={"retry_policy": self._policy()}):
+            stub_task = stub(fn_pass, retry_policy=None)()
+
+        assert stub_task.operator.retry_policy is None
+        assert "Ignoring retry_policy" not in caplog.text
+
+    def test_no_warning_without_a_policy(self, caplog):
+        with DAG(dag_id="d", default_args={"retries": 2}):
+            stub_task = stub(fn_pass)()
+
+        assert stub_task.operator.retries == 2
+        assert "Ignoring" not in caplog.text
 
 
 def test_stub_allows_retries():
