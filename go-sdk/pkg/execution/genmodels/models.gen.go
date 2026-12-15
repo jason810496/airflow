@@ -1901,6 +1901,61 @@ type TICount struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+type TaskArgBinding interface{}
+
+type TriggerKwargs map[string]interface{}
+
+type Warnings []interface{}
+
+type TaskParamSource string
+
+const TaskParamSourceDag TaskParamSource = "dag"
+const TaskParamSourceTask TaskParamSource = "task"
+
+// One param of a stub task, as its serialized Dag stores it.
+type TaskParam struct {
+	// Description corresponds to the JSON schema field "description".
+	Description interface{} `msgpack:"description,omitempty"`
+
+	// JsonSchema corresponds to the JSON schema field "json_schema".
+	JsonSchema JsonSchema `msgpack:"json_schema,omitempty"`
+
+	// Required corresponds to the JSON schema field "required".
+	Required bool `msgpack:"required,omitempty"`
+
+	// Source corresponds to the JSON schema field "source".
+	Source interface{} `msgpack:"source,omitempty"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value JsonValue `msgpack:"value,omitempty"`
+}
+
+type TaskParams map[string]TaskParam
+
+// The assets a task of a Lang SDK Dag declares, and the assets its Dag is
+// scheduled on.
+type TaskAssets struct {
+	// Inlets corresponds to the JSON schema field "inlets".
+	Inlets []AssetProfile `msgpack:"inlets,omitempty"`
+
+	// Outlets corresponds to the JSON schema field "outlets".
+	Outlets []AssetProfile `msgpack:"outlets,omitempty"`
+
+	// ScheduleAssets corresponds to the JSON schema field "schedule_assets".
+	ScheduleAssets []AssetProfile `msgpack:"schedule_assets,omitempty"`
+}
+
+type TaskIds []string
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
 // Response schema for TaskInstance run context.
 type TIRunContext struct {
 	// ArgBindings corresponds to the JSON schema field "arg_bindings".
@@ -1952,6 +2007,9 @@ type TIRunContext struct {
 	// StartDate corresponds to the JSON schema field "start_date".
 	StartDate *Time `msgpack:"start_date,omitempty"`
 
+	// TaskAssets corresponds to the JSON schema field "task_assets".
+	TaskAssets *TaskAssets `msgpack:"task_assets,omitempty"`
+
 	// TaskRescheduleCount corresponds to the JSON schema field
 	// "task_reschedule_count".
 	TaskRescheduleCount int `msgpack:"task_reschedule_count,omitempty"`
@@ -1963,54 +2021,21 @@ type TIRunContext struct {
 	XcomKeysToClear []string `msgpack:"xcom_keys_to_clear,omitempty"`
 }
 
-type TaskArgBinding interface{}
+const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
+const TaskInstanceStateDeferred TaskInstanceState = "deferred"
+const TaskInstanceStateSkipped TaskInstanceState = "skipped"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+const TaskInstanceStateSuccess TaskInstanceState = "success"
+const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
 
-type TaskBreadcrumbsResult struct {
-	// Breadcrumbs corresponds to the JSON schema field "breadcrumbs".
-	Breadcrumbs []TaskBreadcrumbsResultBreadcrumbsElem `msgpack:"breadcrumbs"`
-
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
-}
-
-type TaskBreadcrumbsResultBreadcrumbsElem map[string]interface{}
-
-// Task callback status information.
-//
-// A Class with information about the success/failure TI callback to be executed.
-// Currently, only failure
-// callbacks when tasks are externally killed or experience heartbeat timeouts are
-// run via DagFileProcessorProcess.
-type TaskCallbackRequest struct {
-	// BundleName corresponds to the JSON schema field "bundle_name".
-	BundleName string `msgpack:"bundle_name"`
-
-	// BundleVersion corresponds to the JSON schema field "bundle_version".
-	BundleVersion interface{} `msgpack:"bundle_version"`
-
-	// ContextFromServer corresponds to the JSON schema field "context_from_server".
-	ContextFromServer *TIRunContext `msgpack:"context_from_server,omitempty"`
-
-	// Filepath corresponds to the JSON schema field "filepath".
-	Filepath string `msgpack:"filepath"`
-
-	// Msg corresponds to the JSON schema field "msg".
-	Msg interface{} `msgpack:"msg,omitempty"`
-
-	// TaskCallbackType corresponds to the JSON schema field "task_callback_type".
-	TaskCallbackType interface{} `msgpack:"task_callback_type,omitempty"`
-
-	// TI corresponds to the JSON schema field "ti".
-	TI TaskInstance `msgpack:"ti"`
-
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
-
-	// VersionData corresponds to the JSON schema field "version_data".
-	VersionData *VersionData `msgpack:"version_data,omitempty"`
-}
-
-type TaskIds []string
+type TaskInstanceState string
 
 // Schema for TaskInstance model with minimal required fields needed for Runtime.
 type TaskInstance struct {
@@ -2051,64 +2076,54 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
-// One param of a stub task, as its serialized Dag stores it.
-type TaskParam struct {
-	// Description corresponds to the JSON schema field "description".
-	Description interface{} `msgpack:"description,omitempty"`
-
-	// JsonSchema corresponds to the JSON schema field "json_schema".
-	JsonSchema JsonSchema `msgpack:"json_schema,omitempty"`
-
-	// Required corresponds to the JSON schema field "required".
-	Required bool `msgpack:"required,omitempty"`
-
-	// Source corresponds to the JSON schema field "source".
-	Source interface{} `msgpack:"source,omitempty"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value JsonValue `msgpack:"value,omitempty"`
-}
-
-const TaskParamSourceTask TaskParamSource = "task"
-
-type TaskParams map[string]TaskParam
-
-const TaskParamSourceDag TaskParamSource = "dag"
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-type TaskParamSource string
-
-const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
-const TaskInstanceStateDeferred TaskInstanceState = "deferred"
-const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
-const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-
-type TaskInstanceState string
-
 type TaskOutlets []AssetProfile
 
 type VersionData map[string]interface{}
 
-type Warnings []interface{}
+type TaskBreadcrumbsResultBreadcrumbsElem map[string]interface{}
 
-type TriggerKwargs map[string]interface{}
+type TaskBreadcrumbsResult struct {
+	// Breadcrumbs corresponds to the JSON schema field "breadcrumbs".
+	Breadcrumbs []TaskBreadcrumbsResultBreadcrumbsElem `msgpack:"breadcrumbs"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// Task callback status information.
+//
+// A Class with information about the success/failure TI callback to be executed.
+// Currently, only failure
+// callbacks when tasks are externally killed or experience heartbeat timeouts are
+// run via DagFileProcessorProcess.
+type TaskCallbackRequest struct {
+	// BundleName corresponds to the JSON schema field "bundle_name".
+	BundleName string `msgpack:"bundle_name"`
+
+	// BundleVersion corresponds to the JSON schema field "bundle_version".
+	BundleVersion interface{} `msgpack:"bundle_version"`
+
+	// ContextFromServer corresponds to the JSON schema field "context_from_server".
+	ContextFromServer *TIRunContext `msgpack:"context_from_server,omitempty"`
+
+	// Filepath corresponds to the JSON schema field "filepath".
+	Filepath string `msgpack:"filepath"`
+
+	// Msg corresponds to the JSON schema field "msg".
+	Msg interface{} `msgpack:"msg,omitempty"`
+
+	// TaskCallbackType corresponds to the JSON schema field "task_callback_type".
+	TaskCallbackType interface{} `msgpack:"task_callback_type,omitempty"`
+
+	// TI corresponds to the JSON schema field "ti".
+	TI TaskInstance `msgpack:"ti"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// VersionData corresponds to the JSON schema field "version_data".
+	VersionData *VersionData `msgpack:"version_data,omitempty"`
+}
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {
