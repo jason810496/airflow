@@ -77,6 +77,7 @@ The [TypeScript SDK guide][guide] covers:
 | `approval` and `hitl` tasks that wait for a person                                                        | [Human-in-the-loop tasks][human-in-the-loop-tasks]             |
 | `getContext()`, `getClient()` and the `TaskClient`                                                        | [Writing tasks][writing-tasks]                                 |
 | `executeResumable`, which makes a retry reconnect to an external job instead of submitting it again       | [Resumable jobs][resumable-jobs]                               |
+| `dag.sensor` and `TaskHandler.sensor`, which wait for a condition in `poke` or `reschedule` mode           | [Sensors][sensors]                                             |
 | `ObjectStoragePath` and the storage package for S3, Google Cloud Storage and Azure                        | [Object storage][object-storage]                               |
 | Building a bundle with `airflow-ts-pack`                                                                  | [Building a bundle][building-a-bundle]                         |
 | Where to deploy a bundle, and the `NodeCoordinator` options                                               | [Deploying][deploying]                                         |
@@ -89,6 +90,7 @@ See [`example/`](https://github.com/apache/airflow/tree/main/ts-sdk/example) for
 [human-in-the-loop-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#human-in-the-loop-tasks
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#writing-tasks
 [resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#resumable-jobs
+[sensors]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#sensors
 [object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#object-storage
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#deploying
@@ -144,7 +146,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✓ | 3.5.0 | 1.1.0 | returnsDagResult task option |
-| capability: `sensors` | MAY † | ✗ | – | – | no sensor API yet |
+| capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | dag.sensor, and a BaseSensor class in poke and reschedule mode |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
@@ -153,7 +155,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✓ | 3.5.0 | 1.1.0 | a Python @result on a @task.stub |
-| capability: `sensors` | MAY | ✗ | – | – | no sensor API yet |
+| capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | TaskHandler.sensor |
 | **Task runtime** |  |  |  |  |  |
 | capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | structured records over the log socket |
 | capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 | getXCom / setXCom |
@@ -172,9 +174,9 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
-| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | SkipError, and triggerDagRun with skipWhenAlreadyExists |
-| state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with deferrable only |
-| state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
+| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | triggerDagRun, sensors with softFail or neverFail, SkipError |
+| state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with deferrable only; no author-facing deferral |
+| state: `up_for_reschedule` | MAY | ✓ | 3.5.0 | 1.1.0 | sensors in reschedule mode |
 | state: `awaiting_input` | MAY | ✓ | 3.4.0 | 1.0.0 | approval() / hitl() in a Dag definition |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 

@@ -46,6 +46,8 @@ import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
+import { BaseSensor } from "../../src/sdk/sensor.js";
+import type { PokeResult } from "../../src/sdk/sensor-settings.js";
 import {
   getClient,
   getContext,
@@ -1527,6 +1529,419 @@ describe("coordinator runtime integration", () => {
         { type: "GetTaskRescheduleStartDate", ti_id: "ti-1", try_number: 1 },
       ]);
       expect(fetched).toEqual(new Date("2026-04-22T23:58:00Z"));
+    });
+  });
+
+  describe("a sensor task", () => {
+    const SECOND = 1000;
+    const outcomeOf = (result: MockResult) => result.firstResponse!.body as Record<string, unknown>;
+    const xcomValues = (result: MockResult) =>
+      requestsOf(result, "SetXCom").map((request) => [request["key"], request["value"]]);
+
+    it("succeeds in poke mode once the poke is done, and pushes its value as return_value", async () => {
+      let pokes = 0;
+      testDag.sensor(
+        "wait",
+        async () => {
+          pokes += 1;
+          return pokes < 3 ? false : { done: true, value: { pokes } };
+        },
+        { pokeInterval: 0 },
+      )();
+
+      const result = await driveSupervisor(makeStartupDetails("wait"));
+
+      expect(outcomeOf(result)).toMatchObject({ type: "SucceedTask" });
+      expect(pokes).toBe(3);
+      expect(xcomValues(result)).toEqual([["return_value", { pokes: 3 }]]);
+    });
+
+    it("writes the poke loop's records to the task log at their level", async () => {
+      let pokes = 0;
+      testDag.sensor(
+        "wait",
+        async () => {
+          pokes += 1;
+          if (pokes === 1) throw new Error("backend down");
+          return pokes > 2;
+        },
+        { pokeInterval: 0, silentFail: true },
+      )();
+
+      const result = await driveSupervisor(makeStartupDetails("wait"));
+
+      expect(outcomeOf(result)).toMatchObject({ type: "SucceedTask" });
+      const records = result.logRecords.map((r) => [r["level"], r["event"]]);
+      expect(records).toContainEqual([
+        "error",
+        expect.stringContaining("[ts-sdk.runtime] Sensor poke failed:") as string,
+      ]);
+      expect(records).toContainEqual(["info", "[ts-sdk.runtime] Success criteria met. Exiting."]);
+    });
+
+    it("pushes no XCom when the poke is done without a value", async () => {
+      testDag.sensor("wait", async () => true)();
+
+      const result = await driveSupervisor(makeStartupDetails("wait"));
+
+      expect(outcomeOf(result)).toMatchObject({ type: "SucceedTask" });
+      expect(xcomValues(result)).toEqual([]);
+    });
+
+    it("pushes no XCom when the sensor sets doXcomPush to false", async () => {
+      testDag.sensor("wait", async () => ({ done: true, value: 1 }), { doXcomPush: false })();
+
+      const result = await driveSupervisor(makeStartupDetails("wait"));
+
+      expect(outcomeOf(result)).toMatchObject({ type: "SucceedTask" });
+      expect(xcomValues(result)).toEqual([]);
+    });
+
+    it("hands the poke the arguments its Dag's call bound", async () => {
+      let seen: unknown;
+      testDag.sensor("wait", async ({ path, minSize }: { path: string; minSize: number }) => {
+        seen = { path, minSize };
+        return true;
+      })({ path: "/data/report.csv", minSize: 10 });
+
+      await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", {
+          arg_bindings: [
+            { name: "path", kind: "literal", value: "/data/report.csv" },
+            { name: "min_size", kind: "literal", value: 10 },
+          ],
+        }),
+      );
+
+      expect(seen).toEqual({ path: "/data/report.csv", minSize: 10 });
+    });
+
+    it("honours the renames of a poke wrapped in withArgNames", async () => {
+      let seen: unknown;
+      testDag.sensor(
+        "wait",
+        withArgNames({ path: "file_path" }, async ({ path }: { path: string }) => {
+          seen = path;
+          return true;
+        }),
+      )({ path: "/data/report.csv" });
+
+      await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", {
+          arg_bindings: [{ name: "file_path", kind: "literal", value: "/data/report.csv" }],
+        }),
+      );
+
+      expect(seen).toBe("/data/report.csv");
+    });
+
+    it("reschedules in reschedule mode when the poke is not done, with no retry or XCom", async () => {
+      testDag.sensor("wait", async () => false, { mode: "reschedule", pokeInterval: 300 })();
+
+      const before = Date.now();
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", { should_retry: true }),
+      );
+      const after = Date.now();
+
+      expect(outcomeOf(result)).toMatchObject({
+        type: "RescheduleTask",
+        state: "up_for_reschedule",
+      });
+      const at = Date.parse(outcomeOf(result)["reschedule_date"] as string);
+      expect(at).toBeGreaterThanOrEqual(before + 300 * SECOND);
+      expect(at).toBeLessThanOrEqual(after + 300 * SECOND);
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+      expect(requestsOf(result, "GetTaskRescheduleStartDate")).toEqual([]);
+    });
+
+    it("succeeds on a later run when the poke is done, and pushes its value", async () => {
+      testDag.sensor("wait", async () => ({ done: true, value: "found" }), {
+        mode: "reschedule",
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", {
+          task_reschedule_count: 2,
+          first_task_reschedule_start_date: new Date(Date.now() - 60 * SECOND),
+        }),
+      );
+
+      expect(outcomeOf(result)).toMatchObject({ type: "SucceedTask" });
+      expect(xcomValues(result)).toEqual([["return_value", "found"]]);
+    });
+
+    it("fails without retry once the timeout counted from the first reschedule has passed", async () => {
+      testDag.sensor("wait", async () => false, { mode: "reschedule", timeout: 60 })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", {
+          should_retry: true,
+          task_reschedule_count: 2,
+          first_task_reschedule_start_date: new Date(Date.now() - 120 * SECOND),
+        }),
+      );
+
+      expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some(
+          (r) =>
+            r["event"] === "[ts-sdk.runtime] Sensor timed out" &&
+            String(r["error"]).includes("exceeds the specified timeout of 60"),
+        ),
+      ).toBe(true);
+    });
+
+    it("reschedules, not times out, while the first reschedule is within the timeout", async () => {
+      testDag.sensor("wait", async () => false, {
+        mode: "reschedule",
+        timeout: 600,
+        pokeInterval: 30,
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", {
+          task_reschedule_count: 2,
+          first_task_reschedule_start_date: new Date(Date.now() - 120 * SECOND),
+        }),
+      );
+
+      expect(outcomeOf(result)).toMatchObject({ type: "RescheduleTask" });
+    });
+
+    it("asks the supervisor for the first reschedule date when the run context lacks it", async () => {
+      testDag.sensor("wait", async () => false, { mode: "reschedule", timeout: 60 })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", { task_reschedule_count: 1 }),
+        (type) =>
+          type === "GetTaskRescheduleStartDate"
+            ? {
+                body: {
+                  type: "TaskRescheduleStartDate",
+                  start_date: new Date(Date.now() - 120 * SECOND),
+                },
+              }
+            : null,
+      );
+
+      expect(requestsOf(result, "GetTaskRescheduleStartDate")).toHaveLength(1);
+      expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("skips the task when it times out with softFail", async () => {
+      testDag.sensor("wait", async () => false, {
+        mode: "reschedule",
+        timeout: 60,
+        softFail: true,
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", {
+          task_reschedule_count: 1,
+          first_task_reschedule_start_date: new Date(Date.now() - 120 * SECOND),
+        }),
+      );
+
+      expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "skipped" });
+    });
+
+    it("keeps poking after a poke error with silentFail, and fails the task without it", async () => {
+      let pokes = 0;
+      const flaky = async () => {
+        pokes += 1;
+        if (pokes < 3) throw new Error(`flaky poke ${pokes}`);
+        return { done: true, value: pokes };
+      };
+      testDag.sensor("silent", flaky, { pokeInterval: 0, silentFail: true })();
+      testDag.sensor("loud", async () => {
+        throw new Error("broken poke");
+      })();
+
+      const silent = await driveSupervisor(makeStartupDetails("silent"));
+      const loud = await driveSupervisor(makeStartupDetails("loud"));
+
+      expect(outcomeOf(silent)).toMatchObject({ type: "SucceedTask" });
+      expect(pokes).toBe(3);
+      expect(outcomeOf(loud)).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("skips the task when a poke throws and neverFail is set", async () => {
+      testDag.sensor(
+        "wait",
+        async () => {
+          throw new Error("always broken");
+        },
+        { neverFail: true },
+      )();
+
+      const result = await driveSupervisor(makeStartupDetails("wait"));
+
+      expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "skipped" });
+    });
+
+    it("retries a failing poke as a task function is retried", async () => {
+      testDag.sensor("wait", async () => {
+        throw new Error("broken poke");
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", { should_retry: true }),
+      );
+
+      expect(outcomeOf(result)).toMatchObject({ type: "RetryTask" });
+    });
+
+    it("fails the task when the poke returns something that is not a poke result", async () => {
+      testDag.sensor("wait", (() => undefined) as never)();
+
+      const result = await driveSupervisor(makeStartupDetails("wait"));
+
+      expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some((r) => String(r["error"]).includes("must return a boolean")),
+      ).toBe(true);
+    });
+
+    it("fails a sensor that starts with a next_method, without running the poke", async () => {
+      let pokes = 0;
+      testDag.sensor("wait", async () => {
+        pokes += 1;
+        return true;
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("wait", "test_dag", "r1", { next_method: "resume_me" }),
+      );
+
+      expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(pokes).toBe(0);
+    });
+
+    describe("of a Python Dag", () => {
+      it("reschedules a stub TaskHandler sensor that is not done", async () => {
+        bundle.register(
+          TaskHandler.sensor("py_dag", "wait_for_report", async () => false, {
+            mode: "reschedule",
+            pokeInterval: 120,
+          }),
+        );
+
+        const before = Date.now();
+        const result = await driveSupervisor(makeStartupDetails("wait_for_report", "py_dag"));
+
+        expect(outcomeOf(result)).toMatchObject({ type: "RescheduleTask" });
+        const at = Date.parse(outcomeOf(result)["reschedule_date"] as string);
+        expect(at).toBeGreaterThanOrEqual(before + 120 * SECOND);
+        expect(requestsOf(result, "SetXCom")).toEqual([]);
+      });
+
+      it("succeeds with the poke value when the stub TaskHandler sensor is done", async () => {
+        bundle.register(
+          TaskHandler.sensor("py_dag", "wait_for_report", async () => ({
+            done: true,
+            value: "report.csv",
+          })),
+        );
+
+        const result = await driveSupervisor(makeStartupDetails("wait_for_report", "py_dag"));
+
+        expect(outcomeOf(result)).toMatchObject({ type: "SucceedTask" });
+        expect(xcomValues(result)).toEqual([["return_value", "report.csv"]]);
+      });
+
+      it("fails a stub TaskHandler sensor without retry once its timeout has passed", async () => {
+        bundle.register(
+          TaskHandler.sensor("py_dag", "wait_for_report", async () => false, {
+            mode: "reschedule",
+            timeout: 30,
+          }),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("wait_for_report", "py_dag", "r1", {
+            should_retry: true,
+            task_reschedule_count: 3,
+            first_task_reschedule_start_date: new Date(Date.now() - 60 * SECOND),
+          }),
+        );
+
+        expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "failed" });
+      });
+
+      it("hands the poke of a stub TaskHandler sensor the arguments Airflow bound", async () => {
+        let seen: unknown;
+        bundle.register(
+          TaskHandler.sensor(
+            "py_dag",
+            "wait_for_file",
+            async ({ filePath }: { filePath: string }) => {
+              seen = filePath;
+              return true;
+            },
+          ),
+        );
+
+        await driveSupervisor(
+          makeStartupDetails("wait_for_file", "py_dag", "r1", {
+            arg_bindings: [{ name: "file_path", kind: "literal", value: "/data/x.csv" }],
+          }),
+        );
+
+        expect(seen).toBe("/data/x.csv");
+      });
+    });
+
+    describe("of an operator class", () => {
+      class FileReady extends BaseSensor<void, string> {
+        override settings() {
+          return { mode: "reschedule", pokeInterval: 45 } as const;
+        }
+
+        poke(): PokeResult<string> {
+          return false;
+        }
+      }
+      const FileReadyOperator = defineProviderOperator<void, string | undefined>(
+        { module: "my_company.sensors", className: "FileReady", params: {} },
+        FileReady,
+      );
+
+      it("runs with the settings of its class", async () => {
+        testDag.task("ready", FileReadyOperator())();
+
+        const before = Date.now();
+        const result = await driveSupervisor(makeStartupDetails("ready"));
+
+        expect(outcomeOf(result)).toMatchObject({ type: "RescheduleTask" });
+        const at = Date.parse(outcomeOf(result)["reschedule_date"] as string);
+        expect(at).toBeGreaterThanOrEqual(before + 45 * SECOND);
+        expect(at).toBeLessThanOrEqual(Date.now() + 45 * SECOND);
+      });
+
+      it("runs with the options of the task over the settings of its class", async () => {
+        testDag.task("ready", FileReadyOperator(), { pokeInterval: 200 })();
+
+        const before = Date.now();
+        const result = await driveSupervisor(makeStartupDetails("ready"));
+
+        expect(outcomeOf(result)).toMatchObject({ type: "RescheduleTask" });
+        const at = Date.parse(outcomeOf(result)["reschedule_date"] as string);
+        expect(at).toBeGreaterThanOrEqual(before + 200 * SECOND);
+      });
+
+      it("honours the timeout the options of the task set", async () => {
+        testDag.task("ready", FileReadyOperator(), { timeout: 30 })();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("ready", "test_dag", "r1", {
+            task_reschedule_count: 2,
+            first_task_reschedule_start_date: new Date(Date.now() - 90 * SECOND),
+          }),
+        );
+
+        expect(outcomeOf(result)).toMatchObject({ type: "TaskState", state: "failed" });
+      });
     });
   });
 

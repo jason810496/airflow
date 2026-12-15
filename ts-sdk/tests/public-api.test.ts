@@ -375,6 +375,34 @@ describe("public API", () => {
     void rejectsUnknownMode;
   });
 
+  it("declares a sensor with dag.sensor, a group's sensor and TaskHandler.sensor", () => {
+    const poke = async (): Promise<PokeResult<string>> => false;
+    const dag = new Dag("sensor_api_dag");
+    const group = dag.taskGroup("checks");
+
+    // The factory returns the poke value, or undefined while the sensor has none.
+    expectTypeOf(dag.sensor("wait", poke, { mode: "reschedule", retries: 1 })).toEqualTypeOf<
+      TaskFactory<void, string | undefined>
+    >();
+    expectTypeOf(group.sensor("wait", poke, { pokeInterval: 5 })).toEqualTypeOf<
+      TaskFactory<void, string | undefined>
+    >();
+    expectTypeOf(TaskHandler.sensor("py_dag", "wait", poke, { timeout: 60 })).toEqualTypeOf<
+      TaskHandler<void, string | undefined>
+    >();
+    // The settings of a sensor are options of a sensor, and of no other task.
+    const rejectedByTypes = () => {
+      // @ts-expect-error a task function takes no sensor settings.
+      dag.task("plain", async () => 1, { pokeInterval: 5 });
+      // @ts-expect-error a mode is poke or reschedule.
+      dag.sensor("bad_mode", poke, { mode: "defer" });
+      // A stub sensor takes the settings alone, and the Python Dag keeps the task's options.
+      // @ts-expect-error retries belong to the Python Dag.
+      TaskHandler.sensor("py_dag", "wait", poke, { retries: 1 });
+    };
+    void rejectedByTypes;
+  });
+
   it("exports withArgNames for a name the Python side never used", () => {
     interface ReportArgs {
       label: string;
@@ -585,6 +613,7 @@ describe("public API", () => {
       | "dagId"
       | "groupId"
       | "task"
+      | "sensor"
       | "setup"
       | "teardown"
       | "taskGroup"

@@ -44,15 +44,17 @@ states:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "SkipError, and triggerDagRun with skipWhenAlreadyExists"
+    note: "triggerDagRun, sensors with softFail or neverFail, SkipError"
   deferred:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "triggerDagRun with deferrable only"
+    note: "triggerDagRun with deferrable only; no author-facing deferral"
   up_for_reschedule:
-    supported: false
-    note: "runtime does not emit RescheduleTask yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "sensors in reschedule mode"
   awaiting_input:
     supported: true
     since: "3.4.0"
@@ -277,8 +279,12 @@ capabilities:
       note: "a Python @result on a @task.stub"
   sensors:
     dag-definition:
-      supported: false
-      note: "no sensor API yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "dag.sensor, and a BaseSensor class in poke and reschedule mode"
     stub-task-handler:
-      supported: false
-      note: "no sensor API yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "TaskHandler.sensor"

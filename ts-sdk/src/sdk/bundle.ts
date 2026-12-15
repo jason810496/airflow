@@ -21,13 +21,25 @@
 
 import { brand, DUPLICATE_COPY_HINT, hasBrand } from "./brand.js";
 import { Dag, finalizeDag, getDagTaskRecords, isDag } from "./dag.js";
-import { getTaskHandlerFunction, isTaskHandler, TaskHandler } from "./task-handler.js";
+import {
+  getTaskHandlerFunction,
+  getTaskHandlerSensor,
+  isTaskHandler,
+  TaskHandler,
+} from "./task-handler.js";
 import type { Operator } from "./operator.js";
+import type { ResolvedSensorSettings } from "./sensor-settings.js";
 import type { TaskFunction } from "./task.js";
+
+/** A registered handler: its function, and the sensor settings when it is a sensor's poke. */
+interface HandlerEntry {
+  readonly fn: TaskFunction;
+  readonly sensor?: ResolvedSensorSettings;
+}
 
 // Assigned inside Bundle's static block, as Dag does for its tasks.
 let dagsOf: (bundle: Bundle) => ReadonlyMap<string, Dag>;
-let taskHandlersOf: (bundle: Bundle) => ReadonlyMap<string, ReadonlyMap<string, TaskFunction>>;
+let taskHandlersOf: (bundle: Bundle) => ReadonlyMap<string, ReadonlyMap<string, HandlerEntry>>;
 
 /**
  * What {@link Bundle.register} and the {@link Bundle} constructor accept: a
@@ -72,7 +84,7 @@ export class Bundle {
   #dags = new Map<string, Dag>();
   // Handlers for the tasks a Python Dag declares, keyed by dag_id and then by
   // task_id, both in registration order.
-  #taskHandlers = new Map<string, Map<string, TaskFunction>>();
+  #taskHandlers = new Map<string, Map<string, HandlerEntry>>();
 
   static {
     dagsOf = (bundle) => bundle.#dags;
@@ -150,11 +162,11 @@ export class Bundle {
 
   /** Look up a registered handler, the way the runtime dispatches a task.
    *  Returns `undefined` when no handler exists, as for a task the SDK runs itself,
-   *  such as a loop's gate. */
+   *  such as a loop's gate. For a sensor it is the poke function. */
   getTaskHandler(dagId: string, taskId: string): TaskFunction | undefined {
     const dag = this.#dags.get(dagId);
     return dag === undefined
-      ? this.#taskHandlers.get(dagId)?.get(taskId)
+      ? this.#taskHandlers.get(dagId)?.get(taskId)?.fn
       : getDagTaskRecords(dag).get(taskId)?.fn;
   }
 }
@@ -166,7 +178,7 @@ export class Bundle {
 
 function stageDag(
   dags: Map<string, Dag>,
-  taskHandlers: ReadonlyMap<string, ReadonlyMap<string, TaskFunction>>,
+  taskHandlers: ReadonlyMap<string, ReadonlyMap<string, HandlerEntry>>,
   dag: Dag,
 ): void {
   if (taskHandlers.has(dag.dagId)) {
@@ -183,7 +195,7 @@ function stageDag(
 
 function stageTaskHandler(
   dags: ReadonlyMap<string, Dag>,
-  taskHandlers: Map<string, Map<string, TaskFunction>>,
+  taskHandlers: Map<string, Map<string, HandlerEntry>>,
   handler: TaskHandler,
 ): void {
   if (dags.has(handler.dagId)) {
@@ -192,13 +204,17 @@ function stageTaskHandler(
         "dag.task(...) rather than registering task handlers for them",
     );
   }
-  const forDag = taskHandlers.get(handler.dagId) ?? new Map<string, TaskFunction>();
+  const forDag = taskHandlers.get(handler.dagId) ?? new Map<string, HandlerEntry>();
   if (forDag.has(handler.taskId)) {
     throw new Error(
       `A handler for Dag "${handler.dagId}" task "${handler.taskId}" is already registered`,
     );
   }
-  forDag.set(handler.taskId, getTaskHandlerFunction(handler));
+  const sensor = getTaskHandlerSensor(handler);
+  forDag.set(handler.taskId, {
+    fn: getTaskHandlerFunction(handler),
+    ...(sensor !== undefined && { sensor }),
+  });
   taskHandlers.set(handler.dagId, forDag);
 }
 
@@ -218,14 +234,21 @@ export function validateOwnBundle(value: unknown, accessor: string): asserts val
  *
  * A `handler` runs the author's function; `dag` is absent for a handler of a Python Dag's task. An
  * `operator` is one the SDK runs itself, such as a loop's gate: its options come from the factory
- * the task was declared with.
+ * the task was declared with. A `sensor` is set for a task that is a sensor, and holds its settings:
+ * a handler's function is then its poke.
  */
 export type BundleTask =
-  | { readonly kind: typeof BundleTaskKind.HANDLER; readonly fn: TaskFunction; readonly dag?: Dag }
+  | {
+      readonly kind: typeof BundleTaskKind.HANDLER;
+      readonly fn: TaskFunction;
+      readonly dag?: Dag;
+      readonly sensor?: ResolvedSensorSettings;
+    }
   | {
       readonly kind: typeof BundleTaskKind.OPERATOR;
       readonly operator: Operator<never, unknown>;
       readonly dag: Dag;
+      readonly sensor?: ResolvedSensorSettings;
     };
 
 /** Internal: the kinds of {@link BundleTask}. */
@@ -246,16 +269,19 @@ export function getBundleTask(
   const dag = dagsOf(bundle).get(dagId);
   if (dag === undefined) {
     // A Dag declared in Python: the bundle holds only handlers for its stub tasks.
-    const fn = taskHandlersOf(bundle).get(dagId)?.get(taskId);
-    return fn === undefined ? undefined : { kind: BundleTaskKind.HANDLER, fn };
+    const entry = taskHandlersOf(bundle).get(dagId)?.get(taskId);
+    return entry === undefined ? undefined : { kind: BundleTaskKind.HANDLER, ...entry };
   }
   // A Dag declared in TypeScript: the task's record says what runs it. A loop's gate is only added
   // when the Dag is read.
   finalizeDag(dag);
   const record = getDagTaskRecords(dag).get(taskId);
   if (record === undefined) return undefined;
-  if (record.operator) return { kind: BundleTaskKind.OPERATOR, operator: record.operator, dag };
-  return { kind: BundleTaskKind.HANDLER, fn: record.fn, dag };
+  const sensor = record.sensor === undefined ? {} : { sensor: record.sensor };
+  if (record.operator) {
+    return { kind: BundleTaskKind.OPERATOR, operator: record.operator, dag, ...sensor };
+  }
+  return { kind: BundleTaskKind.HANDLER, fn: record.fn, dag, ...sensor };
 }
 
 /** Internal: finalize every Dag this bundle declared in TypeScript, so no task

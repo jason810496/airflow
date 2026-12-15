@@ -1166,6 +1166,121 @@ Three limits to know:
 * The ID expires like any other key written without a ``retention``. A ``retryDelay`` longer than the default
   retention can lose it.
 
+.. _typescript-sdk/sensors:
+
+Sensors
+-------
+
+A sensor waits for a condition. Write a ``poke`` function that checks it, and Airflow calls it until it reports
+done. It behaves as a Python :doc:`sensor </core-concepts/sensors>` does, with the same settings. ``dag.sensor``
+declares one in a Dag definition:
+
+.. code-block:: typescript
+
+    const dag = new Dag("reports", { schedule: "@daily" });
+
+    const waitForReport = dag.sensor(
+      "wait_for_report",
+      async () => ((await exists(reportPath)) ? { done: true, value: reportPath } : false),
+      { mode: "reschedule", pokeInterval: 300, timeout: 6 * 3600, retries: 1 },
+    )();
+
+    dag.task("load", async ({ path }: { path: string | undefined }) => load(path))({ path: waitForReport });
+
+``poke`` takes the arguments of a task function and returns a boolean, or an object with ``done`` and an optional
+``value``. ``true`` and ``{ done: true }`` end the sensor, and ``false`` and ``{ done: false }`` poke again. A
+``value`` is pushed as the task's ``return_value``, unless it is ``undefined`` or ``null``. A poke that returns
+anything else is an error. The options hold the sensor settings next to the usual task options, such as
+``retries``. A group's ``sensor`` works the same way, and its id carries the group prefix.
+
+The settings are the arguments of a Python sensor, in camel case. Durations are seconds.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Setting
+     - Default
+     - Meaning
+   * - ``pokeInterval``
+     - ``60``
+     - Seconds between pokes.
+   * - ``timeout``
+     - ``[sensors] default_timeout``
+     - Seconds from the first run until the sensor fails. The default is
+       :ref:`[sensors] default_timeout <config:sensors__default_timeout>`, 7 days unless you changed it.
+   * - ``mode``
+     - ``"poke"``
+     - ``"poke"`` or ``"reschedule"``, as described below.
+   * - ``exponentialBackoff``
+     - ``false``
+     - Wait longer after each poke, up to ``maxWait`` and the time left before ``timeout``.
+   * - ``maxWait``
+     - none
+     - The longest wait between pokes with ``exponentialBackoff``, in seconds.
+   * - ``softFail``
+     - ``false``
+     - Skip the task, in place of failing it, when the sensor times out.
+   * - ``neverFail``
+     - ``false``
+     - Skip the task when a poke throws. It cannot be set with ``softFail``.
+   * - ``silentFail``
+     - ``false``
+     - Log an error a poke throws and poke again, in place of failing the task.
+
+In ``poke`` mode the task keeps its worker slot and sleeps between pokes. In ``reschedule`` mode a poke that is not
+done ends the run and frees the slot, and Airflow runs the task again, as a new process, after ``pokeInterval``. A
+reschedule-mode sensor keeps nothing in memory between pokes, so read what it needs from the run context, a variable
+or an external system. The task instance is ``up_for_reschedule`` between pokes, and
+``getContext().ti.taskRescheduleCount`` is the number of reschedules so far. Use ``reschedule`` mode for intervals of
+a minute or more, since every poke starts a Node.js process.
+
+``timeout`` counts from the first run in both modes. A sensor that times out fails without a retry, or is skipped
+with ``softFail``. A poke can also skip the task by throwing ``SkipError``. Other errors fail the task, or retry it
+when it has retries left, unless ``silentFail`` or ``neverFail`` handles them. ``executionTimeout`` bounds each run,
+and a run that passes it fails, or retries, even with ``softFail``.
+
+A task of a Python Dag with a ``@task.stub`` becomes a sensor with ``TaskHandler.sensor``. The settings are its
+last argument, and a bundle registers it like any other handler:
+
+.. code-block:: typescript
+
+    bundle.register(
+      TaskHandler.sensor("reports", "wait_for_report", fileExists, { mode: "reschedule", pokeInterval: 300 }),
+    );
+
+The Python Dag keeps the task's other options. Airflow holds a task in ``up_for_reschedule`` until its next poke
+time whether or not the Dag marks it as a sensor, so a stub task needs no extra declaration.
+
+Write a class when a sensor needs shared helpers or comes from a package. It extends ``BaseSensor``, writes ``poke``
+and may override ``settings()`` for its defaults. ``defineProviderOperator`` declares it as an operator class does
+(see :ref:`typescript-sdk/operators`), and the task options of ``dag.task`` take the sensor settings, which win over
+``settings()``:
+
+.. code-block:: typescript
+
+    class ReportReady extends BaseSensor<{ path: string }, string> {
+      override settings(): SensorSettings {
+        return { mode: "reschedule", pokeInterval: 300 };
+      }
+
+      async poke({ path }: { path: string }): Promise<PokeResult<string>> {
+        return (await exists(path)) ? { done: true, value: path } : false;
+      }
+    }
+
+    const ReportReadyOperator = defineProviderOperator<{ path: string }, string | undefined>(
+      { module: "my_company.sensors", className: "ReportReady", params: { path: { name: "path", required: true } } },
+      ReportReady,
+    );
+
+    dag.task("wait_for_report", ReportReadyOperator({ path: "/data/report.csv" }), { timeout: 3600 })();
+
+A sensor setting on a task that is not a sensor fails when the Dag is loaded.
+
+A task written in TypeScript cannot defer, so a long wait holds a worker slot. Use ``reschedule`` mode, or split the
+work into several tasks. See :ref:`language-sdks/sensors`.
+
 .. _typescript-sdk/object-storage:
 
 Object storage

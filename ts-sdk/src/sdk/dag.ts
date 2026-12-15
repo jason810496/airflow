@@ -66,6 +66,15 @@ import {
   type OwnerLinks,
 } from "./dag-fields.js";
 import { checkParams, type Params } from "./params.js";
+import { BaseSensor } from "./sensor.js";
+import {
+  resolveSensorSettings,
+  splitSensorOptions,
+  type PokeFunction,
+  type ResolvedSensorSettings,
+  type SensorOptions,
+  type SensorSettings,
+} from "./sensor-settings.js";
 import { getClient, type DagRunType, type TaskFunction } from "./task.js";
 
 /** Internal: whether `value` is an object literal, not an array or a class instance. */
@@ -325,15 +334,18 @@ export interface TaskGroupRef extends Node {
   readonly dagId: string;
   /** Group ID, including any enclosing group's prefix. */
   readonly groupId: string;
-  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  /**
+   * Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. An
+   * operator that is a sensor takes sensor settings in its options.
+   */
   task<TArgs extends object | void = void, TResult = unknown>(
     taskId: string,
     operator: Operator<TArgs, TResult>,
-    options?: TaskOptions,
+    options?: SensorOptions,
   ): TaskFactory<TArgs, TResult>;
   task<TArgs extends object | void = void, TResult = unknown>(
     operator: Operator<TArgs, TResult>,
-    options: TaskOptions,
+    options: SensorOptions,
   ): TaskFactory<TArgs, TResult>;
   /** Declare a task in this group; its id carries the group prefix unless it is turned off. */
   task<TArgs extends object | void = void, TReturn = unknown>(
@@ -346,6 +358,12 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
+  /** Declare a sensor in this group, as {@link Dag.sensor} does; its id carries the group prefix. */
+  sensor<TArgs extends object | void = void, TValue = unknown>(
+    taskId: string,
+    poke: PokeFunction<TArgs, TValue>,
+    options?: SensorOptions,
+  ): TaskFactory<TArgs, TValue | undefined>;
   /** Declare a setup task in this group, as {@link Dag.setup} does; its id carries the group prefix. */
   setup<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
@@ -888,6 +906,8 @@ export type TaskRecord = {
   readonly canSkipDownstream?: boolean;
   /** Set by `setup()` and `teardown()`; a task declared with `task()` has none. */
   readonly role?: TaskRole;
+  /** Set for a sensor: its settings, with every default applied. */
+  readonly sensor?: ResolvedSensorSettings;
 } & TaskBody;
 
 /** What `setup()` and `teardown()` declare a task as. */
@@ -1087,16 +1107,17 @@ export class Dag {
   // than as a handler that is not an Operator.
   /**
    * Declare a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result are the
-   * operator's own. It has no handler to take an id from, so the id is required.
+   * operator's own. It has no handler to take an id from, so the id is required. An operator that
+   * is a sensor takes the sensor settings in its options, and they override its own `settings()`.
    */
   task<TArgs extends object | void = void, TResult = unknown>(
     taskId: string,
     operator: Operator<TArgs, TResult>,
-    options?: TaskOptions,
+    options?: SensorOptions,
   ): TaskFactory<TArgs, TResult>;
   task<TArgs extends object | void = void, TResult = unknown>(
     operator: Operator<TArgs, TResult>,
-    options: TaskOptions,
+    options: SensorOptions,
   ): TaskFactory<TArgs, TResult>;
   /**
    * Declare a task of this Dag, and return the factory that places it.
@@ -1132,10 +1153,37 @@ export class Dag {
     taskIdOrHandler:
       string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
     handlerOrOptions?:
-      ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
-    maybeOptions?: TaskOptions,
+      ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | SensorOptions,
+    maybeOptions?: SensorOptions,
   ): TaskFactory<TArgs, TReturn> {
     return this.#addTask(undefined, taskIdOrHandler, handlerOrOptions, maybeOptions);
+  }
+
+  /**
+   * Declare a sensor, as Python's `@task.sensor` does: a task that calls `poke` until it reports
+   * done. `poke` takes the arguments of a task function, and returns `true` or `{ done: true, value }`
+   * to end the sensor, and `false` to poke again. A `value` becomes the task's `return_value` XCom.
+   * The options are the task's own, plus the sensor settings.
+   *
+   * ```ts
+   * const fileExists = async () => ((await exists(path)) ? { done: true, value: path } : false);
+   * const ready = dag.sensor("wait_for_file", fileExists, {
+   *   mode: "reschedule",
+   *   pokeInterval: 300,
+   *   timeout: 6 * 3600,
+   * })();
+   * ```
+   *
+   * In `poke` mode the sensor keeps its worker slot and sleeps between pokes. In `reschedule` mode a
+   * poke that is not done ends the run, and Airflow runs the task again after `pokeInterval`. The
+   * `timeout` counts from the first run, and a sensor without one uses `[sensors] default_timeout`.
+   */
+  sensor<TArgs extends object | void = void, TValue = unknown>(
+    taskId: string,
+    poke: PokeFunction<TArgs, TValue>,
+    options?: SensorOptions,
+  ): TaskFactory<TArgs, TValue | undefined> {
+    return this.#addSensor(undefined, taskId, poke, options);
   }
 
   /**
@@ -1422,14 +1470,65 @@ export class Dag {
     return this.#addGroup(undefined, groupId, options);
   }
 
+  #addSensor<TArgs extends object | void, TValue>(
+    groupId: string | undefined,
+    taskId: string,
+    poke: PokeFunction<TArgs, TValue>,
+    options?: SensorOptions,
+  ): TaskFactory<TArgs, TValue | undefined> {
+    // Only a poke function can be the body, so `sensor(poke)` and `sensor(operator)` are errors.
+    if (typeof taskId !== "string" || typeof poke !== "function") {
+      throw new Error(
+        `A sensor of Dag "${this.dagId}" needs an id and a poke function: dag.sensor("my_sensor", poke)`,
+      );
+    }
+    return this.#addTask<TArgs, TValue | undefined>(
+      groupId,
+      taskId,
+      poke as unknown as (args: TArgs) => Promise<TValue | undefined>,
+      options,
+      undefined,
+      true,
+    );
+  }
+
+  /**
+   * The settings of the task being added, when it is a sensor: one `dag.sensor` declares, or an
+   * operator class that extends `BaseSensor`. The sensor settings in `given` are checked here, and
+   * on a task that is not a sensor they are an error.
+   */
+  #sensorOf(
+    taskId: string,
+    operator: Operator<never, unknown> | undefined,
+    declaredSensor: boolean,
+    given: SensorSettings,
+  ): ResolvedSensorSettings | undefined {
+    const label = `Dag "${this.dagId}" task "${taskId}"`;
+    if (declaredSensor) return resolveSensorSettings(label, given);
+    // The class is only known from an instance, which is made here once and not kept.
+    const instance = operator?.lifecycle?.create();
+    if (instance instanceof BaseSensor) {
+      return resolveSensorSettings(label, instance.settings(), given);
+    }
+    const stray = Object.entries(given).find(([, value]) => value !== undefined);
+    if (stray !== undefined) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" is not a sensor, so it takes no sensor setting ` +
+          `"${stray[0]}"`,
+      );
+    }
+    return undefined;
+  }
+
   #addTask<TArgs extends object | void, TReturn>(
     groupId: string | undefined,
     taskIdOrHandler:
       string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
     handlerOrOptions?:
-      ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
-    maybeOptions?: TaskOptions,
+      ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | SensorOptions,
+    maybeOptions?: SensorOptions,
     role?: TaskRole,
+    declaredSensor = false,
   ): TaskFactory<TArgs, TReturn> {
     const idGiven = typeof taskIdOrHandler === "string";
     const body = idGiven ? handlerOrOptions : taskIdOrHandler;
@@ -1440,7 +1539,7 @@ export class Dag {
       );
     }
     const handler = body as (args: TArgs) => TReturn | Promise<TReturn>;
-    const given = idGiven ? maybeOptions : (handlerOrOptions as TaskOptions | undefined);
+    const given = idGiven ? maybeOptions : (handlerOrOptions as SensorOptions | undefined);
     // Defaulted only when absent: an explicit `null` is a bad spec, not an
     // omitted one, and #taskSpecOf is what reports it.
     const options = given === undefined ? {} : given;
@@ -1513,7 +1612,10 @@ export class Dag {
           `not an operator; declare the operator with task()`,
       );
     }
-    const declaredSpec = this.#taskSpecOf(taskId, options);
+    // Sensor settings are not task options, so they are split off before the spec reads the rest.
+    const split = isPlainRecord(options) ? splitSensorOptions(options) : undefined;
+    const sensor = this.#sensorOf(taskId, operator, declaredSensor, split?.settings ?? {});
+    const declaredSpec = this.#taskSpecOf(taskId, (split?.taskOptions ?? options) as TaskOptions);
     const spec = this.#applyRole(taskId, declaredSpec, role);
     if (
       operator?.executionTimeoutAlternative !== undefined &&
@@ -1537,6 +1639,7 @@ export class Dag {
       task,
       ...runs,
       ...(role !== undefined && { role }),
+      ...(sensor !== undefined && { sensor }),
       spec: freezeSpec(spec, () => `The spec for Dag "${this.dagId}" task "${taskId}"`),
     });
     const factory = ((...inputs: unknown[]) => {
@@ -1900,9 +2003,14 @@ export class Dag {
         taskIdOrHandler:
           string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
         handlerOrOptions?:
-          ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
-        maybeOptions?: TaskOptions,
+          ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | SensorOptions,
+        maybeOptions?: SensorOptions,
       ) => this.#addTask<TArgs, TReturn>(groupId, taskIdOrHandler, handlerOrOptions, maybeOptions),
+      sensor: <TArgs extends object | void, TValue>(
+        taskId: string,
+        poke: PokeFunction<TArgs, TValue>,
+        options?: SensorOptions,
+      ) => this.#addSensor<TArgs, TValue>(groupId, taskId, poke, options),
       setup: <TArgs extends object | void, TReturn>(
         taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
         handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,

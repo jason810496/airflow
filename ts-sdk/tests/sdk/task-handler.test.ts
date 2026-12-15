@@ -17,11 +17,20 @@
  * under the License.
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import { Bundle, bundleDagTaskIds } from "../../src/sdk/bundle.js";
+import { Bundle, bundleDagTaskIds, getBundleTask, BundleTaskKind } from "../../src/sdk/bundle.js";
 import { Dag } from "../../src/sdk/dag.js";
-import { getTaskHandlerFunction, TaskHandler } from "../../src/sdk/task-handler.js";
+import type { PokeResult } from "../../src/sdk/sensor-settings.js";
+import {
+  getTaskHandlerFunction,
+  getTaskHandlerSensor,
+  TaskHandler,
+} from "../../src/sdk/task-handler.js";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("TaskHandler", () => {
   it("binds a function to the Python-owned task it implements", () => {
@@ -220,6 +229,115 @@ describe("a bundle of task handlers", () => {
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.TaskHandler"), { value: true });
     expect(() => new Bundle(foreign as unknown as TaskHandler)).toThrowError(
       /Task handler for Dag "etl" task "transform" comes from a different copy/,
+    );
+  });
+});
+
+describe("TaskHandler.sensor", () => {
+  const poke = async (): Promise<PokeResult<string>> => false;
+
+  it("is a TaskHandler that holds the poke function and the resolved settings", () => {
+    const handler = TaskHandler.sensor("etl", "wait", poke, {
+      mode: "reschedule",
+      pokeInterval: 5,
+      timeout: 120,
+    });
+
+    expect(handler).toBeInstanceOf(TaskHandler);
+    expect(handler.dagId).toBe("etl");
+    expect(handler.taskId).toBe("wait");
+    expect(getTaskHandlerFunction(handler)).toBe(poke);
+    expect(getTaskHandlerSensor(handler)).toEqual({
+      pokeInterval: 5,
+      timeout: 120,
+      mode: "reschedule",
+      exponentialBackoff: false,
+      maxWait: undefined,
+      softFail: false,
+      neverFail: false,
+      silentFail: false,
+    });
+    expectTypeOf(handler).toEqualTypeOf<TaskHandler<void, string | undefined>>();
+  });
+
+  it("takes Python's defaults, and the default timeout of the environment", () => {
+    vi.stubEnv("AIRFLOW__SENSORS__DEFAULT_TIMEOUT", "30");
+
+    expect(getTaskHandlerSensor(TaskHandler.sensor("etl", "wait", poke))).toMatchObject({
+      mode: "poke",
+      pokeInterval: 60,
+      timeout: 30,
+    });
+  });
+
+  it("is no sensor when the handler was made with the constructor", () => {
+    expect(getTaskHandlerSensor(new TaskHandler("etl", "wait", poke))).toBeUndefined();
+  });
+
+  it("is given to the runtime with its settings, and its poke as the handler", () => {
+    const bundle = new Bundle(
+      TaskHandler.sensor("etl", "wait", poke, { pokeInterval: 4 }),
+      new TaskHandler("etl", "publish", async () => "published"),
+    );
+
+    expect(getBundleTask(bundle, "etl", "wait")).toMatchObject({
+      kind: BundleTaskKind.HANDLER,
+      fn: poke,
+      sensor: { pokeInterval: 4, mode: "poke" },
+    });
+    expect(getBundleTask(bundle, "etl", "publish")).not.toHaveProperty("sensor");
+    expect(bundle.getTaskHandler("etl", "wait")).toBe(poke);
+    expect(bundleDagTaskIds(bundle).get("etl")).toEqual(["wait", "publish"]);
+  });
+
+  it("keeps the settings of two handlers apart", () => {
+    const bundle = new Bundle(
+      TaskHandler.sensor("etl", "first", poke, { pokeInterval: 1 }),
+      TaskHandler.sensor("etl", "second", poke, { pokeInterval: 2 }),
+    );
+
+    expect(getBundleTask(bundle, "etl", "first")).toMatchObject({ sensor: { pokeInterval: 1 } });
+    expect(getBundleTask(bundle, "etl", "second")).toMatchObject({ sensor: { pokeInterval: 2 } });
+  });
+
+  it("is registered once, like any handler", () => {
+    const bundle = new Bundle(TaskHandler.sensor("etl", "wait", poke));
+
+    expect(() => bundle.register(TaskHandler.sensor("etl", "wait", poke))).toThrowError(
+      /A handler for Dag "etl" task "wait" is already registered/,
+    );
+  });
+
+  it.each([
+    ["an empty dagId", "", "wait", /dagId for a task handler must be a non-empty string/],
+    ["an empty taskId", "etl", "", /taskId for a task handler must be a non-empty string/],
+  ])("rejects %s", (_name, dagId, taskId, message) => {
+    expect(() => TaskHandler.sensor(dagId, taskId, poke)).toThrowError(message);
+  });
+
+  it("rejects a poke that is not a function", () => {
+    expect(() =>
+      TaskHandler.sensor("etl", "wait", "not a function" as unknown as () => boolean),
+    ).toThrowError('poke for Dag "etl" task "wait" must be a function');
+  });
+
+  it.each([
+    ["a negative interval", { pokeInterval: -1 }, /pokeInterval must be a non-negative number/],
+    ["an unknown mode", { mode: "defer" }, /mode must be "poke" or "reschedule"/],
+    ["softFail with neverFail", { softFail: true, neverFail: true }, /mutually exclusive/],
+    ["a task option", { retries: 2 }, /unknown sensor setting "retries"/],
+  ])("rejects %s, naming the task", (_name, settings, message) => {
+    expect(() => TaskHandler.sensor("etl", "wait", poke, settings as never)).toThrowError(message);
+    expect(() => TaskHandler.sensor("etl", "wait", poke, settings as never)).toThrowError(
+      /Dag "etl" task "wait"/,
+    );
+  });
+
+  it("cannot be registered for a Dag declared in TypeScript", () => {
+    const bundle = new Bundle(new Dag("native"));
+
+    expect(() => bundle.register(TaskHandler.sensor("native", "wait", poke))).toThrowError(
+      /Dag "native" is declared in TypeScript/,
     );
   });
 });

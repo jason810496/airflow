@@ -21,10 +21,17 @@
 // Python-owned task it implements.
 
 import { brand, hasBrand } from "./brand.js";
+import {
+  resolveSensorSettings,
+  type PokeFunction,
+  type ResolvedSensorSettings,
+  type SensorSettings,
+} from "./sensor-settings.js";
 import type { TaskFunction } from "./task.js";
 
 // Assigned inside TaskHandler's static block, as Dag does for its tasks.
 let functionOf: (handler: TaskHandler<never, unknown>) => TaskFunction;
+let sensorOf: (handler: TaskHandler<never, unknown>) => ResolvedSensorSettings | undefined;
 
 /** Internal: whether `value` is a TaskHandler built by any copy of this package. */
 export function isTaskHandler(value: unknown): value is TaskHandler<never, unknown> {
@@ -68,9 +75,12 @@ export class TaskHandler<TArgs = void, TReturn = unknown> {
   /** Airflow task ID this handler implements, including any TaskGroup prefix. */
   readonly taskId: string;
   readonly #handler: TaskFunction<TArgs, TReturn>;
+  // Set by `TaskHandler.sensor`: the handler is then a poke function, run by the poke loop.
+  #sensor: ResolvedSensorSettings | undefined;
 
   static {
     functionOf = (handler) => handler.#handler as TaskFunction;
+    sensorOf = (handler) => handler.#sensor;
   }
 
   constructor(dagId: string, taskId: string, handler: TaskFunction<TArgs, TReturn>) {
@@ -81,6 +91,45 @@ export class TaskHandler<TArgs = void, TReturn = unknown> {
     }
     brand(this, "TaskHandler");
     this.#handler = handler;
+  }
+
+  /**
+   * A handler for a `@task.stub` that is a sensor: `poke` is called until it reports done, as the
+   * poke loop of a Python sensor does. `settings` are the sensor's settings, such as
+   * `{ mode: "reschedule", pokeInterval: 300 }`, and Airflow's `[sensors] default_timeout` applies
+   * when there is no `timeout`. A bundle registers it like any other handler.
+   *
+   * ```ts
+   * bundle.register(
+   *   TaskHandler.sensor("reports", "wait_for_file", fileExists, {
+   *     mode: "reschedule",
+   *     pokeInterval: 300,
+   *   }),
+   * );
+   * ```
+   *
+   * The Python Dag owns the task, so retries and the rest of its options are set there.
+   */
+  static sensor<TArgs = void, TValue = unknown>(
+    dagId: string,
+    taskId: string,
+    poke: PokeFunction<TArgs, TValue>,
+    settings?: SensorSettings,
+  ): TaskHandler<TArgs, TValue | undefined> {
+    requireId("dagId", dagId);
+    requireId("taskId", taskId);
+    if (typeof poke !== "function") {
+      throw new Error(`poke for Dag "${dagId}" task "${taskId}" must be a function`);
+    }
+    const resolved = resolveSensorSettings(`Dag "${dagId}" task "${taskId}"`, settings);
+    // A poke function is what the handler holds, and the runtime reads the settings to run it as one.
+    const handler = new TaskHandler<TArgs, TValue | undefined>(
+      dagId,
+      taskId,
+      poke as TaskFunction<TArgs, TValue | undefined>,
+    );
+    handler.#sensor = resolved;
+    return handler;
   }
 }
 
@@ -94,4 +143,11 @@ export class TaskHandler<TArgs = void, TReturn = unknown> {
  */
 export function getTaskHandlerFunction(handler: TaskHandler<never, unknown>): TaskFunction {
   return functionOf(handler);
+}
+
+/** Internal: the settings of a sensor handler, or `undefined` for a handler that is not a sensor. */
+export function getTaskHandlerSensor(
+  handler: TaskHandler<never, unknown>,
+): ResolvedSensorSettings | undefined {
+  return sensorOf(handler);
 }

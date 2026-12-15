@@ -691,7 +691,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``sensors`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -732,7 +732,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``sensors`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
 
 .. list-table:: Common to both authoring modes
    :header-rows: 1
@@ -825,7 +825,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``up_for_reschedule`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``awaiting_input`` (MAY)
      - ✗
      - ✗

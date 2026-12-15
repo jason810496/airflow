@@ -61,7 +61,10 @@ import {
   type Bundle,
   type BundleTask,
 } from "../sdk/bundle.js";
+import type { BaseOperator } from "../sdk/base-operator.js";
 import { finalizeDag, getDagTaskMappings, getDagTaskRecords, type Dag } from "../sdk/dag.js";
+import { BaseSensor, bindSensorSettings, FunctionSensor } from "../sdk/sensor.js";
+import type { PokeFunction, ResolvedSensorSettings } from "../sdk/sensor-settings.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from "./serde.js";
 import type { MappedTask } from "./mapped-args.js";
@@ -478,7 +481,11 @@ async function handleTask(
     ...(mapped && { mapped }),
   };
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runLifecycle(host, new TaskOperator(task.fn), { argNames: getArgNames(task.fn) });
+    // A sensor's function is its poke, which the poke loop of `FunctionSensor` calls.
+    const operator = task.sensor
+      ? sensorOperator(new FunctionSensor(task.fn as PokeFunction<never, unknown>), task.sensor)
+      : new TaskOperator(task.fn);
+    return runLifecycle(host, operator, { argNames: getArgNames(task.fn) });
   }
 
   try {
@@ -487,7 +494,7 @@ async function handleTask(
         // A task an operator class backs times only its `execute`, so the lifecycle owns the timeout.
         const { lifecycle } = task.operator;
         if (lifecycle) {
-          return await runLifecycle(host, lifecycle.create(), {
+          return await runLifecycle(host, sensorOperator(lifecycle.create(), task.sensor), {
             params: lifecycle.params,
             templateFields: lifecycle.templateFields,
           });
@@ -512,6 +519,17 @@ async function handleTask(
   } catch (err) {
     return outcomeOfThrown(details, logs, err);
   }
+}
+
+/** Give a sensor the settings its Dag resolved, which win over its own `settings()`. */
+function sensorOperator<T extends BaseOperator<never, unknown>>(
+  operator: T,
+  settings: ResolvedSensorSettings | undefined,
+): T {
+  if (settings !== undefined && operator instanceof BaseSensor) {
+    bindSensorSettings(operator, settings);
+  }
+  return operator;
 }
 
 /**

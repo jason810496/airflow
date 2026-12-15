@@ -17,8 +17,9 @@
  * under the License.
  */
 
-import { getNumberEnv } from "./env.js";
+import type { JsonValue } from "./client-types.js";
 import type { TaskOptions } from "./dag.js";
+import { getNumberEnv } from "./env.js";
 
 /**
  * What a poke returns. `true` or `{ done: true }` ends the sensor, and `value` becomes its
@@ -152,4 +153,43 @@ export function resolveSensorSettings(
     neverFail,
     silentFail: booleanSetting(label, "silentFail", merged["silentFail"]) ?? false,
   });
+}
+
+/** Internal: an options object split into the settings of a sensor and the options of its task. */
+export interface SplitSensorOptions {
+  readonly settings: SensorSettings;
+  readonly taskOptions: Record<PropertyKey, unknown>;
+}
+
+/** Internal: split `options` by key, into the sensor settings and everything else. */
+export function splitSensorOptions(options: Readonly<Record<string, unknown>>): SplitSensorOptions {
+  const settings: Record<string, unknown> = {};
+  const taskOptions: Record<PropertyKey, unknown> = {};
+  for (const key of Reflect.ownKeys(options)) {
+    const value = (options as Record<PropertyKey, unknown>)[key];
+    if (typeof key === "string" && SENSOR_SETTING_KEYS.has(key)) settings[key] = value;
+    else taskOptions[key] = value;
+  }
+  return { settings: settings as SensorSettings, taskOptions };
+}
+
+/**
+ * Internal: the keys a sensor adds to its serialized task, under Python's names and in seconds.
+ * `reschedule` is the flag Python writes beside `mode`. A setting at its default `false` is left
+ * out, as is a `maxWait` that is not set.
+ */
+export function serializeSensorSettings(
+  settings: ResolvedSensorSettings,
+): Record<string, JsonValue> {
+  return {
+    reschedule: settings.mode === "reschedule",
+    mode: settings.mode,
+    poke_interval: settings.pokeInterval,
+    timeout: settings.timeout,
+    ...(settings.exponentialBackoff && { exponential_backoff: true }),
+    ...(settings.maxWait !== undefined && { max_wait: settings.maxWait }),
+    ...(settings.softFail && { soft_fail: true }),
+    ...(settings.neverFail && { never_fail: true }),
+    ...(settings.silentFail && { silent_fail: true }),
+  };
 }

@@ -63,6 +63,7 @@ import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
 import { getSourceNode, isMappedTaskRef, type SourceNode } from "../sdk/mapping.js";
 import type { Param, Params } from "../sdk/params.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
+import { serializeSensorSettings } from "../sdk/sensor-settings.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
 type SerializedValue = JsonValue;
@@ -338,6 +339,12 @@ function serializeTask(
   if (record.role === "teardown") data["is_teardown"] = true;
   // A mapped task keeps its settings in `partial_kwargs`, where Python writes them.
   const partialKwargs = mapping === undefined ? undefined : serializeMapping(data, mapping, label);
+  // `_is_sensor` makes core hold the task between reschedules. The settings are the keys Python
+  // writes for a sensor, and a mapped sensor keeps them in `partial_kwargs` as its other settings.
+  if (record.sensor) {
+    data["_is_sensor"] = true;
+    Object.assign(partialKwargs ?? data, serializeSensorSettings(record.sensor));
+  }
   applySchemaFields(
     data,
     withDagQueue(record.spec, dagQueue),
