@@ -31,7 +31,12 @@ from airflow.api_fastapi.auth.tokens import JWTGenerator
 from airflow.executors import workloads
 from airflow.executors.workloads import TaskInstance, TaskInstanceDTO, WorkloadType, base as workloads_base
 from airflow.executors.workloads.base import WORKLOAD_TYPE_PRIORITY, BaseWorkloadSchema, BundleInfo
-from airflow.executors.workloads.callback import CallbackDTO, CallbackFetchMethod, ExecuteCallback
+from airflow.executors.workloads.callback import (
+    CALLBACK_BUNDLE_KEY,
+    CallbackDTO,
+    CallbackFetchMethod,
+    ExecuteCallback,
+)
 from airflow.executors.workloads.task import ExecuteTask
 from airflow.executors.workloads.trigger import RunTrigger
 from airflow.executors.workloads.types import (
@@ -571,3 +576,48 @@ class TestExecuteCallbackMakeVersionData:
 
         assert workload.bundle_info.version == "abc123"
         assert workload.bundle_info.version_data is None
+
+
+class TestExecuteCallbackMakeBundleKey:
+    """A callback whose ``bundle`` key is false carries no bundle info, so the worker initializes no bundle."""
+
+    @staticmethod
+    def _build(data, **make_kwargs):
+        callback, dag_run = TestExecuteCallbackMakeVersionData._make_mocks(
+            bundle_version="abc123", version_data=None
+        )
+        callback.data = data
+        return ExecuteCallback.make(callback=callback, dag_run=dag_run, **make_kwargs)
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            pytest.param({"path": "my_module.my_callback"}, id="key-absent"),
+            pytest.param({"path": "my_module.my_callback", CALLBACK_BUNDLE_KEY: True}, id="true"),
+        ],
+    )
+    def test_a_callback_needs_its_bundle_unless_the_key_is_false(self, data):
+        workload = self._build(data)
+
+        assert workload.bundle_info == BundleInfo(name="test-bundle", version="abc123")
+
+    def test_a_false_key_leaves_out_the_bundle_info(self):
+        workload = self._build({"path": "my_module.my_callback", CALLBACK_BUNDLE_KEY: False})
+
+        assert workload.bundle_info is None
+        assert str(workload.dag_rel_path) == "dags/test_dag.py"
+
+    def test_the_workload_without_bundle_info_survives_serialization(self):
+        workload = self._build({"path": "my_module.my_callback", CALLBACK_BUNDLE_KEY: False})
+
+        restored = ExecuteCallback.model_validate_json(workload.model_dump_json())
+
+        assert restored.bundle_info is None
+        assert restored.callback.data == {"path": "my_module.my_callback", CALLBACK_BUNDLE_KEY: False}
+
+    def test_a_bundle_info_passed_in_wins(self):
+        given = BundleInfo(name="other-bundle")
+
+        workload = self._build({"path": "p", CALLBACK_BUNDLE_KEY: False}, bundle_info=given)
+
+        assert workload.bundle_info == given

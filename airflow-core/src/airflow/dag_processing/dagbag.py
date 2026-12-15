@@ -123,8 +123,40 @@ def _get_bundle_team_name(bundle_name: str | None) -> str | None:
     return DagBundlesManager()._bundle_config[bundle_name].team_name
 
 
+def _iter_callback_executors(dag: DAG | SerializedDAG) -> Iterator[tuple[str, str]]:
+    """
+    Yield ``(owner, executor)`` for each executor the callbacks of *dag* name.
+
+    These are the executor of its deadline callbacks, the ``callback_executor`` of a Lang SDK Dag, and the
+    executor of the Python references in the ``callback_defs`` of a Lang SDK Dag and its tasks.
+    """
+    from airflow.sdk.serde import DATA  # noqa: SDK001
+    from airflow.serialization.decoders import decode_deadline_alert
+
+    if executor := getattr(dag, "callback_executor", None):
+        yield f"The callback_executor of Dag '{dag.dag_id}'", executor
+
+    alerts: Any = dag.deadline or []
+    for alert in alerts if isinstance(alerts, list) else [alerts]:
+        callback = decode_deadline_alert(alert).callback if isinstance(alert, dict) else alert.callback
+        if executor := getattr(callback, "executor", None):
+            yield f"A deadline callback of Dag '{dag.dag_id}'", executor
+
+    owners = [(f"Dag '{dag.dag_id}'", getattr(dag, "callback_defs", None))]
+    owners.extend((f"Task '{task.task_id}'", getattr(task, "callback_defs", None)) for task in dag.tasks)
+    for owner, callback_defs in owners:
+        for callback_type, entries in (callback_defs or {}).items():
+            for entry in entries:
+                if executor := entry[DATA].get("executor"):
+                    yield f"The {callback_type} of {owner}", executor
+
+
 def _validate_executor_fields(dag: DAG | SerializedDAG, bundle_name: str | None = None) -> None:
-    """Validate that executors specified in tasks are available and owned by the same team as the dag bundle."""
+    """
+    Validate that the executors of the tasks and callbacks of a Dag are available to the team that owns its bundle.
+
+    :raises UnknownExecutorException: if an executor is not available to the team or globally.
+    """
     import logging
 
     log = logging.getLogger(__name__)
@@ -133,24 +165,24 @@ def _validate_executor_fields(dag: DAG | SerializedDAG, bundle_name: str | None 
     if dag_team_name:
         log.debug("Found team '%s' for DAG '%s' via bundle '%s'", dag_team_name, dag.dag_id, bundle_name)
 
-    for task in dag.tasks:
-        if not task.executor:
+    named = [(f"Task '{task.task_id}'", task.executor, "task's") for task in dag.tasks if task.executor]
+    named.extend((owner, executor, "callback's") for owner, executor in _iter_callback_executors(dag))
+    for owner, executor, noun in named:
+        if _executor_exists(executor, dag_team_name):
             continue
-
-        if not _executor_exists(task.executor, dag_team_name):
-            if dag_team_name:
-                raise UnknownExecutorException(
-                    f"Task '{task.task_id}' specifies executor '{task.executor}', which is not available "
-                    f"for team '{dag_team_name}' (the team associated with DAG '{dag.dag_id}') or as a global executor. "
-                    f"Make sure '{task.executor}' is configured for team '{dag_team_name}' or globally in your "
-                    "[core] executor configuration, or update the task's executor to use one of the "
-                    f"configured executors for team '{dag_team_name}' or available global executors."
-                )
+        if dag_team_name:
             raise UnknownExecutorException(
-                f"Task '{task.task_id}' specifies executor '{task.executor}', which is not available. "
-                "Make sure it is listed in your [core] executor configuration, or update the task's "
-                "executor to use one of the configured executors."
+                f"{owner} specifies executor '{executor}', which is not available "
+                f"for team '{dag_team_name}' (the team associated with DAG '{dag.dag_id}') or as a global executor. "
+                f"Make sure '{executor}' is configured for team '{dag_team_name}' or globally in your "
+                f"[core] executor configuration, or update the {noun} executor to use one of the "
+                f"configured executors for team '{dag_team_name}' or available global executors."
             )
+        raise UnknownExecutorException(
+            f"{owner} specifies executor '{executor}', which is not available. "
+            f"Make sure it is listed in your [core] executor configuration, or update the {noun} "
+            "executor to use one of the configured executors."
+        )
 
 
 def _assign_default_team_pools(

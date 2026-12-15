@@ -320,6 +320,7 @@ A **custom synchronous callback** might look like this:
 .. tip::
     ``SyncCallback`` accepts an optional ``executor`` parameter to target a specific executor.
     If not specified, the default executor is used.
+    A Dag that names an executor that is not configured fails to import, as it does for a task.
     It also accepts a keyword-only ``queue`` parameter for executors that have queues, such as the Celery executor.
 
     .. code-block:: python

@@ -57,6 +57,9 @@ SERDE_KWARGS_ENCODING = "serde"
 # Key in ``CallbackDTO.data`` holding what a deadline callback's context is built from where it runs,
 # such as the run id and deadline time. They are unique per deadline, so they are left out of metric tags.
 DEADLINE_CONTEXT_KEY = "deadline_context"
+# Key in ``CallbackDTO.data``. When it is ``False`` the callback needs no Dag bundle: its workload carries no
+# bundle info and the worker initializes none. Without the key, a callback needs its bundle.
+CALLBACK_BUNDLE_KEY = "bundle"
 
 
 class CallbackDTO(BaseModel):
@@ -86,6 +89,7 @@ class ExecuteCallback(BaseDagBundleWorkload):
     """Execute the given Callback."""
 
     callback: CallbackDTO
+    bundle_info: BundleInfo | None  # type: ignore[assignment]
 
     type: Literal[WorkloadType.EXECUTE_CALLBACK] = Field(init=False, default=WorkloadType.EXECUTE_CALLBACK)
 
@@ -127,7 +131,7 @@ class ExecuteCallback(BaseDagBundleWorkload):
         bundle_info: BundleInfo | None = None,
     ) -> ExecuteCallback:
         """Create an ExecuteCallback workload from a Callback ORM model."""
-        if not bundle_info:
+        if not bundle_info and callback.data.get(CALLBACK_BUNDLE_KEY) is not False:
             from airflow.models.dag_version import _resolve_version_data
 
             version_data = _resolve_version_data(dag_run.created_dag_version, dag_run.bundle_version)

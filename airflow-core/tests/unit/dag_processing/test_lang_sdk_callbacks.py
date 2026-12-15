@@ -38,6 +38,8 @@ from airflow.dag_processing import lang_sdk_processor
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.post_parse import PRE_VALIDATE_STEPS
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
+from airflow.exceptions import UnknownExecutorException
+from airflow.executors.executor_loader import ExecutorLoader
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG, BaseOperator, DeadlineAlert, DeadlineReference
@@ -103,6 +105,13 @@ def registered_reference():
         return_value={LANDED: UpstreamLanded},
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def lookup_executor():
+    """Make every executor these Dags name available, and let a test make one unknown."""
+    with patch.object(ExecutorLoader, "lookup_executor_name_by_str", autospec=True) as mock:
+        yield mock
 
 
 class InProcessSidecar:
@@ -636,6 +645,49 @@ class TestDeadlineAlerts:
 
         assert "AttributeError: Provided callback" in _import_error(proc)
         assert "is not awaitable" in _import_error(proc)
+
+
+def _reject_the_unknown_executor(executor_name: str, **_: Any) -> None:
+    if executor_name == "no.such.Executor":
+        raise UnknownExecutorException(executor_name)
+
+
+class TestCallbackExecutors:
+    @pytest.mark.parametrize(
+        ("dag_keys", "owner"),
+        [
+            pytest.param(
+                {"callback_executor": "no.such.Executor"},
+                "The callback_executor of Dag 'bad'",
+                id="callback_executor",
+            ),
+            pytest.param(
+                {
+                    "has_on_failure_callback": True,
+                    "callback_defs": {"on_failure_callback": [ref(NOTIFY, executor="no.such.Executor")]},
+                },
+                "The on_failure_callback of Dag 'bad'",
+                id="a reference of a Dag callback",
+            ),
+            pytest.param(
+                {"deadline": [_raw_alert(callback=ref(NOTIFY, executor="no.such.Executor"))]},
+                "A deadline callback of Dag 'bad'",
+                id="a deadline callback",
+            ),
+        ],
+    )
+    def test_an_unknown_executor_is_an_import_error_for_its_dag_only(self, lookup_executor, dag_keys, owner):
+        lookup_executor.side_effect = _reject_the_unknown_executor
+        bad = _sdk_dag("bad")
+        bad.data["dag"].update(dag_keys)
+        good = _sdk_dag("good")
+
+        proc = _parse(bad, good)
+
+        assert [d.dag_id for d in proc.parsing_result.serialized_dags] == ["good"]
+        assert _import_error(proc).startswith(
+            f"UnknownExecutorException: {owner} specifies executor 'no.such.Executor', which is not available."
+        )
 
 
 class TestStoredSteps:

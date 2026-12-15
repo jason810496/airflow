@@ -51,7 +51,8 @@ from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
 from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
-from airflow.sdk import DAG, BaseOperator, TaskGroup
+from airflow.sdk import DAG, BaseOperator, DeadlineAlert, DeadlineReference, TaskGroup
+from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME
 from airflow.sdk.exceptions import AirflowConfigException, TaskGroupCycleDeprecationWarning
 from airflow.sdk.importers import (
@@ -65,6 +66,7 @@ from airflow.sdk.importers import (
 )
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.encoders import encode_deadline_alert
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.pytest_plugin import AIRFLOW_ROOT_PATH
@@ -365,6 +367,170 @@ def test_validate_executor_field():
         BaseOperator(task_id="t1", executor="test.custom.executor")
     with patch.object(ExecutorLoader, "lookup_executor_name_by_str"):
         _validate_executor_fields(dag)
+
+
+def _stored_callback(classname: str, **data) -> dict:
+    return {
+        "__classname__": f"airflow.sdk.definitions.callback.{classname}",
+        "__version__": 0,
+        "__data__": data,
+    }
+
+
+def _lang_sdk_dag(*, dag_keys=None, task_keys=None, callback=None) -> SerializedDAG:
+    """Build a Dag as a Lang SDK writes it: a Python Dag's serialized form with the given extra keys."""
+    with DAG("lang-dag", schedule=None) as dag:
+        BaseOperator(task_id="t1")
+    data = DagSerialization.to_dict(dag)
+    data["dag"].update(dag_keys or {})
+    data["dag"]["tasks"][0]["__var"].update(task_keys or {})
+    if callback is not None:
+        alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=timedelta(minutes=5),
+            callback=SyncCallback("my_plugin.notify"),
+        )
+        data["dag"]["deadline"] = [{**encode_deadline_alert(alert), "callback": callback}]
+    return DagSerialization.from_dict(data)
+
+
+class TestValidateCallbackExecutors:
+    """The executors that callbacks name are checked as a task's executor is."""
+
+    @patch.object(ExecutorLoader, "lookup_executor_name_by_str", autospec=True)
+    def test_a_sync_deadline_callback_of_a_python_dag_is_checked(self, mock_lookup):
+        with DAG(
+            "test-dag",
+            schedule=None,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(minutes=5),
+                callback=SyncCallback("my_plugin.notify", executor="remote"),
+            ),
+        ) as dag:
+            BaseOperator(task_id="t1")
+
+        _validate_executor_fields(dag)
+
+        mock_lookup.assert_called_once_with("remote", team_name=None, validate_teams=False)
+
+    @patch.object(ExecutorLoader, "lookup_executor_name_by_str", autospec=True)
+    def test_callbacks_that_name_no_executor_are_not_checked(self, mock_lookup):
+        with DAG(
+            "test-dag",
+            schedule=None,
+            deadline=[
+                DeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                    interval=timedelta(minutes=5),
+                    callback=callback,
+                )
+                for callback in (SyncCallback("my_plugin.notify"), AsyncCallback("my_plugin.notify"))
+            ],
+        ) as dag:
+            BaseOperator(task_id="t1")
+
+        _validate_executor_fields(dag)
+
+        mock_lookup.assert_not_called()
+
+    def test_an_unknown_deadline_callback_executor_fails_the_import(self):
+        with DAG(
+            "test-dag",
+            schedule=None,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(minutes=5),
+                callback=SyncCallback("my_plugin.notify", executor="no.such.Executor"),
+            ),
+        ) as dag:
+            BaseOperator(task_id="t1")
+
+        with pytest.raises(
+            UnknownExecutorException,
+            match=re.escape(
+                "A deadline callback of Dag 'test-dag' specifies executor 'no.such.Executor', which is not "
+                "available. Make sure it is listed in your [core] executor configuration, or update the "
+                "callback's executor to use one of the configured executors."
+            ),
+        ):
+            _validate_executor_fields(dag)
+
+    @pytest.mark.parametrize(
+        ("build", "owner"),
+        [
+            pytest.param(
+                lambda: _lang_sdk_dag(dag_keys={"callback_executor": "remote"}),
+                "The callback_executor of Dag 'lang-dag'",
+                id="callback_executor",
+            ),
+            pytest.param(
+                lambda: _lang_sdk_dag(
+                    callback=_stored_callback("SyncCallback", path="a.b", executor="remote")
+                ),
+                "A deadline callback of Dag 'lang-dag'",
+                id="stored-sync-deadline-callback",
+            ),
+            pytest.param(
+                lambda: _lang_sdk_dag(
+                    callback=_stored_callback(
+                        "DeadlineAlertCallback",
+                        path="example.com/reports.Escalate",
+                        queue="ts",
+                        executor="remote",
+                    )
+                ),
+                "A deadline callback of Dag 'lang-dag'",
+                id="sdk-function-deadline-callback",
+            ),
+            pytest.param(
+                lambda: _lang_sdk_dag(
+                    dag_keys={
+                        "callback_defs": {
+                            "on_failure_callback": [
+                                _stored_callback("SyncCallback", path="a.b", executor="remote")
+                            ]
+                        }
+                    }
+                ),
+                "The on_failure_callback of Dag 'lang-dag'",
+                id="dag-callback-reference",
+            ),
+            pytest.param(
+                lambda: _lang_sdk_dag(
+                    task_keys={
+                        "callback_defs": {
+                            "on_retry_callback": [
+                                _stored_callback("SyncCallback", path="a.b", executor="remote")
+                            ]
+                        }
+                    }
+                ),
+                "The on_retry_callback of Task 't1'",
+                id="task-callback-reference",
+            ),
+        ],
+    )
+    def test_a_lang_sdk_dag_names_its_callback_executors(self, build, owner):
+        dag = build()
+
+        with patch.object(ExecutorLoader, "lookup_executor_name_by_str", autospec=True) as mock_lookup:
+            _validate_executor_fields(dag)
+        mock_lookup.assert_called_once_with("remote", team_name=None, validate_teams=False)
+
+        with pytest.raises(UnknownExecutorException, match=re.escape(f"{owner} specifies executor 'remote'")):
+            _validate_executor_fields(dag)
+
+    @patch.object(ExecutorLoader, "lookup_executor_name_by_str", autospec=True)
+    def test_a_lang_sdk_dag_without_callback_executors_checks_none(self, mock_lookup):
+        dag = _lang_sdk_dag(
+            dag_keys={"callback_queue": "ts"},
+            callback=_stored_callback("DeadlineAlertCallback", path="reports.escalate", queue="ts"),
+        )
+
+        _validate_executor_fields(dag)
+
+        mock_lookup.assert_not_called()
 
 
 def _dag_source(dag_id: str) -> str:
