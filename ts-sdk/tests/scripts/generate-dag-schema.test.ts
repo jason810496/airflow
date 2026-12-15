@@ -30,6 +30,7 @@ import {
   DAG_FIELDS,
   EXCLUDED_DAG_FIELDS,
   EXCLUDED_TASK_FIELDS,
+  TASK_FIELD_DOCS,
   UNEXPRESSIBLE_DAG_FIELDS,
   UNEXPRESSIBLE_TASK_FIELDS,
   renderModule,
@@ -153,6 +154,37 @@ describe("task field selection", () => {
     expect(UNEXPRESSIBLE_TASK_FIELDS).toHaveProperty("callback_defs");
     expect(selectTaskFields(readSchema()).map((field) => field.key)).not.toContain("callback_defs");
     expect(Object.keys(TASK_SCHEMA_FIELDS)).not.toContain("callbackDefs");
+  });
+
+  it("selects on_failure_fail_dagrun and leaves the role flags to the serializer", () => {
+    const keys = selectTaskFields(readSchema()).map((field) => field.key);
+    expect(keys).toContain("on_failure_fail_dagrun");
+    expect(keys).not.toContain("is_setup");
+    expect(keys).not.toContain("is_teardown");
+    expect(EXCLUDED_TASK_FIELDS).not.toHaveProperty("on_failure_fail_dagrun");
+    expect(EXCLUDED_TASK_FIELDS).toHaveProperty("is_setup");
+    expect(EXCLUDED_TASK_FIELDS).toHaveProperty("is_teardown");
+    expect(TASK_SCHEMA_FIELDS.onFailureFailDagrun).toEqual({
+      key: "on_failure_fail_dagrun",
+      type: "boolean",
+      default: false,
+    });
+  });
+
+  it("gives a field its doc comment from TASK_FIELD_DOCS", () => {
+    const field = selectTaskFields(readSchema()).find((f) => f.key === "on_failure_fail_dagrun");
+    expect(field).toMatchObject({ doc: TASK_FIELD_DOCS["on_failure_fail_dagrun"] });
+
+    const module = renderModule(selectDagFields(readSchema()), selectTaskFields(readSchema()));
+    expect(module).toContain(`  /** ${TASK_FIELD_DOCS["on_failure_fail_dagrun"]} */`);
+  });
+
+  it("fails when a field doc names a key that is not a selected field", () => {
+    const schema = readSchema();
+    delete schema.definitions.operator.properties["on_failure_fail_dagrun"];
+    expect(() => selectTaskFields(schema)).toThrowError(
+      /TASK_FIELD_DOCS entry "on_failure_fail_dagrun" matches no eligible schema property/,
+    );
   });
 
   it("keeps the mapped-task limit of a Dag run while dropping the label template", () => {

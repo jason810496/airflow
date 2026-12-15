@@ -123,6 +123,8 @@ export interface GeneratedTaskFields {
   readonly emailOnRetry?: boolean;
   /** Maps to the schema key `doc_md`. */
   readonly docMd?: string;
+  /** Fail the Dag run when this teardown fails. Only a teardown may set it. */
+  readonly onFailureFailDagrun?: boolean;
   /** Maps to the schema key `max_active_tis_per_dag`. */
   readonly maxActiveTisPerDag?: number;
   /** Maps to the schema key `max_active_tis_per_dagrun`. */
@@ -208,6 +210,7 @@ export const TASK_SCHEMA_FIELDS = {
   emailOnFailure: { key: "email_on_failure", type: "boolean", default: true },
   emailOnRetry: { key: "email_on_retry", type: "boolean", default: true },
   docMd: { key: "doc_md", type: "string" },
+  onFailureFailDagrun: { key: "on_failure_fail_dagrun", type: "boolean", default: false },
   maxActiveTisPerDag: { key: "max_active_tis_per_dag", type: "number" },
   maxActiveTisPerDagrun: { key: "max_active_tis_per_dagrun", type: "number" },
 } as const satisfies Readonly<Record<keyof GeneratedTaskFields, SchemaField>>;

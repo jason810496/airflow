@@ -472,7 +472,17 @@ describe("public API", () => {
     // A group is a scope and an edge endpoint, and nests the same way at
     // every depth.
     expectTypeOf<Extract<keyof TaskGroupRef, string>>().toEqualTypeOf<
-      "dagId" | "groupId" | "task" | "taskGroup" | "if" | "switch" | "loop" | "before" | "after"
+      | "dagId"
+      | "groupId"
+      | "task"
+      | "setup"
+      | "teardown"
+      | "taskGroup"
+      | "if"
+      | "switch"
+      | "loop"
+      | "before"
+      | "after"
     >();
     expectTypeOf<TaskGroupRef["groupId"]>().toEqualTypeOf<string>();
     expectTypeOf<TaskGroupRef["taskGroup"]>().toEqualTypeOf<
@@ -499,6 +509,14 @@ describe("public API", () => {
     // A helper can declare a task in either scope: both task() methods return the same factory.
     const declareIn = (scope: Dag | TaskGroupRef) => scope.task("t", async () => 1)();
     expectTypeOf(declareIn).returns.toEqualTypeOf<TaskRef<number>>();
+    // setup() and teardown() take what task() takes and return the same factory, in either scope.
+    const declareSetupIn = (scope: Dag | TaskGroupRef) => scope.setup("s", async () => 1)();
+    const declareTeardownIn = (scope: Dag | TaskGroupRef) =>
+      scope.teardown(async function t(_: { rows: number }) {}, { onFailureFailDagrun: true })({
+        rows: 1,
+      });
+    expectTypeOf(declareSetupIn).returns.toEqualTypeOf<TaskRef<number>>();
+    expectTypeOf(declareTeardownIn).returns.toEqualTypeOf<TaskRef<void>>();
     // Wiring moved to the factory call, and the spec is the trailing argument
     // itself.
     expectTypeOf<TaskOptions>().toEqualTypeOf<TaskSpec>();

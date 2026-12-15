@@ -346,6 +346,28 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
+  /** Declare a setup task in this group, as {@link Dag.setup} does; its id carries the group prefix. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  /** Declare a setup task whose id is the handler's function name, prefixed the same way. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  /** Declare a teardown task in this group, as {@link Dag.teardown} does; its id carries the group prefix. */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  /** Declare a teardown task whose id is the handler's function name, prefixed the same way. */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
   /** Nest a group inside this one. */
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
   /** Declare a condition in this group; its id is prefixed as a task's is. */
@@ -421,7 +443,7 @@ export interface TaskGroupRef extends Node {
 /** Options of a loop, the trailing argument of `loop()`: the bound, and the gate task's own spec. */
 export interface LoopOptions extends Omit<
   TaskSpec,
-  "triggerRule" | "dependsOnPast" | "startDate" | "endDate"
+  "triggerRule" | "dependsOnPast" | "startDate" | "endDate" | "onFailureFailDagrun"
 > {
   /**
    * The most iterations the loop runs, a positive integer. A loop with an `until` handler fails,
@@ -864,7 +886,12 @@ export type TaskRecord = {
   readonly spec: TaskSpec;
   /** Whether this task decides which of its downstream tasks to skip. */
   readonly canSkipDownstream?: boolean;
+  /** Set by `setup()` and `teardown()`; a task declared with `task()` has none. */
+  readonly role?: TaskRole;
 } & TaskBody;
+
+/** What `setup()` and `teardown()` declare a task as. */
+export type TaskRole = "setup" | "teardown";
 
 /** Internal: one loop of a Dag, keyed by its group. */
 export interface LoopRecord {
@@ -1112,6 +1139,73 @@ export class Dag {
   }
 
   /**
+   * Declare a setup task, as Python's `@setup` does: a task that prepares what the work after it
+   * uses, such as a cluster. It takes the arguments of {@link Dag.task} and returns the same
+   * factory. A teardown that reads its result, or runs `after` it, is paired with it.
+   *
+   * Every task after a setup, except a teardown, has to use the `all_success` trigger rule, and a
+   * setup cannot be mapped or sit inside a loop.
+   *
+   * ```ts
+   * const createCluster = dag.setup("create_cluster", async () => startCluster());
+   * ```
+   */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  /** Declare a setup task whose id is the handler's function name. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
+    handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+    maybeOptions?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn> {
+    return this.#addTask(undefined, taskIdOrHandler, handlerOrOptions, maybeOptions, "setup");
+  }
+
+  /**
+   * Declare a teardown task, as Python's `@teardown` does: a task that cleans up after the work,
+   * such as deleting a cluster. It takes the arguments of {@link Dag.task} and returns the same
+   * factory.
+   *
+   * A teardown runs once its upstream tasks are done, as long as its setup succeeded, so it runs
+   * even when the work in between failed. It always uses the `all_done_setup_success` trigger
+   * rule, and setting `triggerRule` on it is an error. A failed teardown does not fail the Dag run
+   * unless `onFailureFailDagrun` is `true`, which only a teardown may set.
+   *
+   * ```ts
+   * const deleteCluster = dag.teardown(
+   *   "delete_cluster",
+   *   async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId),
+   *   { onFailureFailDagrun: true },
+   * );
+   * deleteCluster({ clusterId }).after(queried); // clusterId comes from the setup
+   * ```
+   */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  /** Declare a teardown task whose id is the handler's function name. */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
+    handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+    maybeOptions?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn> {
+    return this.#addTask(undefined, taskIdOrHandler, handlerOrOptions, maybeOptions, "teardown");
+  }
+
+  /**
    * Declare a task whose boolean picks a branch; the side not taken is skipped.
    *
    * ```ts
@@ -1335,6 +1429,7 @@ export class Dag {
     handlerOrOptions?:
       ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
     maybeOptions?: TaskOptions,
+    role?: TaskRole,
   ): TaskFactory<TArgs, TReturn> {
     const idGiven = typeof taskIdOrHandler === "string";
     const body = idGiven ? handlerOrOptions : taskIdOrHandler;
@@ -1412,7 +1507,14 @@ export class Dag {
           "declare every task while the module is loading",
       );
     }
-    const spec = this.#taskSpecOf(taskId, options);
+    if (role !== undefined && operator !== undefined) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" is declared with ${role}(), which takes a handler, ` +
+          `not an operator; declare the operator with task()`,
+      );
+    }
+    const declaredSpec = this.#taskSpecOf(taskId, options);
+    const spec = this.#applyRole(taskId, declaredSpec, role);
     if (
       operator?.executionTimeoutAlternative !== undefined &&
       spec.executionTimeout !== undefined
@@ -1434,6 +1536,7 @@ export class Dag {
     this.#tasks.set(taskId, {
       task,
       ...runs,
+      ...(role !== undefined && { role }),
       spec: freezeSpec(spec, () => `The spec for Dag "${this.dagId}" task "${taskId}"`),
     });
     const factory = ((...inputs: unknown[]) => {
@@ -1457,6 +1560,11 @@ export class Dag {
     }) as unknown as TaskFactory<TArgs, TReturn>;
     // Each of the three is the task's one call, so a mapped task is never also called plainly.
     const assertMappable = (): void => {
+      if (role !== undefined) {
+        throw new Error(
+          `Task "${taskId}" of Dag "${this.dagId}" is a ${role} task, which cannot be mapped`,
+        );
+      }
       if (operator !== undefined) {
         throw new Error(
           `Task "${taskId}" of Dag "${this.dagId}" is a ${operator.label ?? operator.operatorName} ` +
@@ -1653,6 +1761,27 @@ export class Dag {
     return spec as TaskSpec;
   }
 
+  // Python's setter rejects `on_failure_fail_dagrun` on a task that is not a teardown, and
+  // documents the teardown's trigger rule as not configurable.
+  #applyRole(taskId: string, spec: TaskSpec, role: TaskRole | undefined): TaskSpec {
+    if (role !== "teardown") {
+      if (spec.onFailureFailDagrun === true) {
+        throw new Error(
+          `Task "${taskId}" of Dag "${this.dagId}" sets onFailureFailDagrun but is not a teardown; ` +
+            "only teardown() accepts it",
+        );
+      }
+      return spec;
+    }
+    if (spec.triggerRule !== undefined) {
+      throw new Error(
+        `Teardown "${taskId}" of Dag "${this.dagId}" sets triggerRule; a teardown always runs ` +
+          "with all_done_setup_success",
+      );
+    }
+    return { ...spec, triggerRule: "all_done_setup_success" };
+  }
+
   #addGroup(
     parentGroupId: string | undefined,
     groupId: string,
@@ -1774,6 +1903,30 @@ export class Dag {
           ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
         maybeOptions?: TaskOptions,
       ) => this.#addTask<TArgs, TReturn>(groupId, taskIdOrHandler, handlerOrOptions, maybeOptions),
+      setup: <TArgs extends object | void, TReturn>(
+        taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
+        handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+        maybeOptions?: TaskOptions,
+      ) =>
+        this.#addTask<TArgs, TReturn>(
+          groupId,
+          taskIdOrHandler,
+          handlerOrOptions,
+          maybeOptions,
+          "setup",
+        ),
+      teardown: <TArgs extends object | void, TReturn>(
+        taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
+        handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+        maybeOptions?: TaskOptions,
+      ) =>
+        this.#addTask<TArgs, TReturn>(
+          groupId,
+          taskIdOrHandler,
+          handlerOrOptions,
+          maybeOptions,
+          "teardown",
+        ),
       taskGroup: (childId: string, options?: TaskGroupOptions) =>
         this.#addGroup(groupId, childId, options),
       if: (handler: (args: never) => boolean | Promise<boolean>, ...args: readonly unknown[]) =>
@@ -1857,7 +2010,7 @@ export class Dag {
           };
     // Checked now, so a mistake in them is reported at this call rather than when the Dag is read.
     const shownId = this.#childId(groupId, "given" in gateId ? gateId.given : gateId.name);
-    this.#taskSpecOf(shownId, gateSpec as TaskOptions);
+    this.#applyRole(shownId, this.#taskSpecOf(shownId, gateSpec as TaskOptions), undefined);
     const inputs =
       until === undefined
         ? undefined

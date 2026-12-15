@@ -333,6 +333,9 @@ function serializeTask(
   if (bindings) data["_arg_bindings"] = bindings;
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
+  // The trigger rule and `on_failure_fail_dagrun` of a teardown come from its spec.
+  if (record.role === "setup") data["is_setup"] = true;
+  if (record.role === "teardown") data["is_teardown"] = true;
   // A mapped task keeps its settings in `partial_kwargs`, where Python writes them.
   const partialKwargs = mapping === undefined ? undefined : serializeMapping(data, mapping, label);
   applySchemaFields(

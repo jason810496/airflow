@@ -400,6 +400,42 @@ The same object takes the other options of Python's ``TaskGroup``: ``groupDispla
       uiColor: "#f0f0f0",
     });
 
+Setup and teardown tasks
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``dag.setup`` and ``dag.teardown`` declare the tasks that Python declares with ``@setup`` and ``@teardown``.
+They take the arguments of ``dag.task`` and return the same factory. A setup prepares something the work
+needs. A teardown cleans it up, and runs even when the work failed:
+
+.. code-block:: typescript
+
+    const createCluster = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+    const runQuery = dag.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId));
+    const deleteCluster = dag.teardown(
+      "delete_cluster",
+      async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId),
+      { onFailureFailDagrun: true },
+    );
+
+    const clusterId = createCluster();
+    const queried = runQuery({ clusterId });
+    deleteCluster({ clusterId }).after(queried);
+
+This is Python's ``create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)``. A
+teardown belongs to the setups upstream of it, so reading a setup's result, or running ``after`` it, is all the
+pairing takes.
+
+A teardown runs once its upstream tasks are done, as long as its setup succeeded. It always uses the
+``all_done_setup_success`` trigger rule, so setting ``triggerRule`` on one is an error. A failed teardown does
+not fail the Dag run unless ``onFailureFailDagrun`` is ``true``, and only a teardown may set it.
+
+The Dag processor rejects a Dag in which a task after a setup, other than a teardown, uses a trigger rule other
+than ``all_success``, or in which a setup or teardown sits inside a loop. A setup or teardown cannot be mapped.
+A task group takes ``setup`` and ``teardown`` too, and prefixes their ids as it does for ``task``.
+
+A Python Dag with stub TaskHandler marks the roles in Python, with ``@setup`` and ``@teardown`` over
+``@task.stub``. Its TypeScript handlers do not change.
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -1260,9 +1296,9 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, mapped task
-  groups and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
-  its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and mapped task
+  groups have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
+  :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and

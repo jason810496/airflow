@@ -102,13 +102,20 @@ export const EXCLUDED_TASK_FIELDS = {
   multiple_outputs: "TaskFlow (@task) dict-unpacking concern, meaningless outside Python",
   start_from_trigger:
     "deferrable-operator machinery; its start_trigger_args counterpart is an object the spec cannot express",
-  is_setup: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
-  is_teardown: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
-  on_failure_fail_dagrun: "only valid on teardown tasks, which the SDK does not model yet",
+  is_setup: "written by the serializer from the setup() verb",
+  is_teardown: "written by the serializer from the teardown() verb",
   has_retry_policy:
     "set by the serializer from the hand-written retryPolicy field, so an author cannot set the flag",
   map_index_template:
     "a Jinja template no other language renders; an instance sets its label with getClient().setRenderedMapIndex",
+};
+
+/**
+ * Doc comments for task fields whose schema key does not say how to use them,
+ * by schema key. A key that is not a selected field fails generation.
+ */
+export const TASK_FIELD_DOCS = {
+  on_failure_fail_dagrun: "Fail the Dag run when this teardown fails. Only a teardown may set it.",
 };
 
 /**
@@ -269,6 +276,7 @@ export function selectTaskFields(schema) {
   const required = new Set(operator.required ?? []);
   const matchedExclusions = new Set();
   const matchedUnexpressible = new Set();
+  const matchedDocs = new Set();
   const fields = [];
 
   for (const [key, prop] of Object.entries(operator.properties)) {
@@ -279,6 +287,10 @@ export function selectTaskFields(schema) {
     }
     const field = resolveField(key, prop);
     if (field) {
+      if (Object.hasOwn(TASK_FIELD_DOCS, key)) {
+        matchedDocs.add(key);
+        field.doc = TASK_FIELD_DOCS[key];
+      }
       fields.push(field);
       continue;
     }
@@ -297,6 +309,7 @@ export function selectTaskFields(schema) {
   checkNoStaleEntries([
     [EXCLUDED_TASK_FIELDS, matchedExclusions, "EXCLUDED_TASK_FIELDS"],
     [UNEXPRESSIBLE_TASK_FIELDS, matchedUnexpressible, "UNEXPRESSIBLE_TASK_FIELDS"],
+    [TASK_FIELD_DOCS, matchedDocs, "TASK_FIELD_DOCS"],
   ]);
   return fields;
 }
