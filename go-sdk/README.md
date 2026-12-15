@@ -136,6 +136,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.Label(text).On(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-group` | MAY † | ✓ | 3.4.0 | 1.0.0 | DagRef.TaskGroup |
+| capability: `setup-teardown` | MAY † | ✗ | – | – |  |
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun |

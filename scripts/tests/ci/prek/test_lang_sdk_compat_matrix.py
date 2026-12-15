@@ -277,6 +277,14 @@ class TestRenderMarkdownTable:
         assert set(dag_definition_names) >= matrix.SHARED_CAPABILITY_NAMES
         assert all(not row.gated for row in stub_task_handler.groups[0].rows)
 
+    def test_setup_teardown_is_a_gated_capability_of_the_dag_definition_mode_only(self):
+        dag_definition, stub_task_handler, _ = matrix.build_matrix_parts()
+
+        row = next(row for row in dag_definition.groups[0].rows if row.name == "setup-teardown")
+
+        assert (row.tier, row.gated, row.mode) == ("MAY", True, None)
+        assert "setup-teardown" not in [row.name for row in stub_task_handler.groups[0].rows]
+
     def test_shared_capability_renders_each_mode(self, capabilities_doc, capabilities_entry):
         doc = capabilities_doc()
         doc["capabilities"]["mapped-tasks"][matrix.DAG_DEFINITION_MODE] = capabilities_entry(

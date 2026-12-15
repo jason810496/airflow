@@ -131,6 +131,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | Label.of(text).on(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-group` | MAY † | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `setup-teardown` | MAY † | ✗ | – | – |  |
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagDef.If or @Airflow.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagDef.Switch or @Airflow.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | TriggerDagRun |

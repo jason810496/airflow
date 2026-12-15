@@ -150,6 +150,8 @@ capabilities:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
+  setup-teardown:
+    supported: false
   task-loops:
     dag-definition:
       supported: false

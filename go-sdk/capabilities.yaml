@@ -154,6 +154,8 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
     note: "DagRef.TaskGroup"
+  setup-teardown:
+    supported: false
   task-loops:
     dag-definition:
       supported: false

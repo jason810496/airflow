@@ -348,7 +348,8 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert mock_run.call_count == 1
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
-        "['branch', 'edge_labels', 'group_options', 'literal_inputs', 'loops', 'switch', 'trigger_dag_run'] "
+        "['branch', 'edge_labels', 'group_options', 'literal_inputs', 'loops', 'setup_teardown', "
+        "'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -431,6 +432,7 @@ KEY_FEATURES = {
     "branch": {"branch", "switch"},
     "trigger_dag_run": {"trigger_dag_run"},
     "literals": {"literal_inputs"},
+    "role": {"setup_teardown"},
 }
 
 
@@ -448,3 +450,15 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
             assert "edge_labels" in required, case["dag_id"]
         if case.get("loops"):
             assert "loops" in required, case["dag_id"]
+
+
+def test_test_dags_declare_setup_and_teardown_roles_as_python_accepts_them():
+    for case in load_test_dags():
+        for task in case["tasks"]:
+            spec = task.get("spec", {})
+            task_name = f"{case['dag_id']}.{task['task_id']}"
+            assert task.get("role") in {None, "setup", "teardown"}, task_name
+            if "on_failure_fail_dagrun" in spec:
+                assert task.get("role") == "teardown", task_name
+            if task.get("role") == "teardown":
+                assert "trigger_rule" not in spec, task_name

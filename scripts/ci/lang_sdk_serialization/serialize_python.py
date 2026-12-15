@@ -74,13 +74,23 @@ yaml.SafeLoader.add_constructor("!timedelta", construct_timedelta)
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
-    spec = task.get("spec", {})
+    spec = dict(task.get("spec", {}))
+    on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None)
     if "trigger_dag_run" in task:
-        return TriggerDagRunOperator(
+        operator = TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
-    operator = NoopBranchOperator if "branch" in task else NoopOperator
-    return operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    else:
+        operator_class = NoopBranchOperator if "branch" in task else NoopOperator
+        operator = operator_class(task_id=task_id, dag=dag, task_group=group, **spec)
+    role = task.get("role")
+    if role == "setup":
+        operator.as_setup()
+    elif role == "teardown":
+        operator.as_teardown()
+    if on_failure_fail_dagrun is not None:
+        operator.on_failure_fail_dagrun = on_failure_fail_dagrun
+    return operator
 
 
 def build_dag(case: dict[str, Any]) -> DAG:

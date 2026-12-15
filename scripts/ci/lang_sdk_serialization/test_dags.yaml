@@ -48,6 +48,10 @@
 #   get_unique_task_id numbers it. A loop is made after the `upstream` edges are drawn and before
 #   the `order_edges`, as an author draws edges from a loop once it exists. A task outside a loop may
 #   list a task of the loop in its `upstream`; it then runs after the loop's gate.
+# - setup_teardown: a task's `role` is `setup` or `teardown`. A teardown gets the all_done_setup_success
+#   trigger rule, and its `spec` may set `on_failure_fail_dagrun`, which Python only accepts on a
+#   teardown. A teardown's setups are the setups in its `upstream`. An edge out of a group leaves from
+#   the group's last tasks that are not teardowns, as TaskGroup.get_leaves finds them.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -429,3 +433,118 @@ dags:
       - task_id: finished
     order_edges:
       - [outer, finished]
+
+  # A setup, the work it prepares, and a teardown of both that fails the Dag run when it fails. The
+  # setup edge into the teardown is an order edge, as as_teardown(setups=...) draws it.
+  - dag_id: conformance_setup_teardown
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    tasks:
+      - task_id: create
+        role: setup
+      - task_id: work
+        upstream: [create]
+      - task_id: delete
+        role: teardown
+        upstream: [create, work]
+        spec:
+          on_failure_fail_dagrun: true
+
+  # The same Dag where a failed teardown leaves the Dag run state alone.
+  - dag_id: conformance_setup_teardown_plain
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    tasks:
+      - task_id: create
+        role: setup
+      - task_id: work
+        upstream: [create]
+      - task_id: delete
+        role: teardown
+        upstream: [create, work]
+
+  # A setup, work and teardown inside a group. The group's only leaf task is delete, a teardown, so
+  # report follows work instead: a leaf teardown stands for the tasks upstream of it, and never goes
+  # through the edge from its setup.
+  - dag_id: conformance_setup_teardown_group
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    groups: [job]
+    tasks:
+      - task_id: create
+        group: job
+        role: setup
+      - task_id: work
+        group: job
+        upstream: [job.create]
+      - task_id: delete
+        group: job
+        role: teardown
+        upstream: [job.create, job.work]
+        spec:
+          on_failure_fail_dagrun: true
+      - task_id: report
+    order_edges:
+      - [job, report]
+
+  # Two setups feeding one teardown, in an inner group that holds the teardown as its only leaf, so
+  # the leaf of outer is found through the inner group. An edge into outer reaches both setups,
+  # which are its roots.
+  - dag_id: conformance_setup_teardown_nested_group
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    groups: [outer, outer.inner]
+    tasks:
+      - task_id: seed
+      - task_id: create_a
+        group: outer
+        role: setup
+      - task_id: create_b
+        group: outer
+        role: setup
+      - task_id: run
+        group: outer.inner
+        upstream: [outer.create_a, outer.create_b]
+      - task_id: cleanup
+        group: outer.inner
+        role: teardown
+        upstream: [outer.create_a, outer.create_b, outer.inner.run]
+        spec:
+          on_failure_fail_dagrun: true
+      - task_id: report
+    order_edges:
+      - [seed, outer]
+      - [outer, report]
+
+  # One setup and two chained teardowns, where the leaf teardown has a teardown upstream of it. The
+  # group's leaves are found through both: extract by way of delete_a, and load directly.
+  - dag_id: conformance_two_teardowns
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    groups: [job]
+    tasks:
+      - task_id: create
+        group: job
+        role: setup
+      - task_id: extract
+        group: job
+        upstream: [job.create]
+      - task_id: load
+        group: job
+        upstream: [job.create]
+      - task_id: delete_a
+        group: job
+        role: teardown
+        upstream: [job.create, job.extract]
+      - task_id: delete_b
+        group: job
+        role: teardown
+        upstream: [job.create, job.delete_a, job.load]
+      - task_id: report
+    order_edges:
+      - [job, report]

@@ -113,6 +113,7 @@ CAPABILITY_DIMENSIONS: list[Capability] = [
     Capability("edge-labels", "MAY", "dag-definition", True),
     Capability("taskflow-dependencies", "MUST", "dag-definition", True),
     Capability("task-group", "MAY", "dag-definition", True),
+    Capability("setup-teardown", "MAY", "dag-definition", True),
     Capability("if-else-branching", "SHOULD", "dag-definition", True),
     Capability("switch-case-branching", "SHOULD", "dag-definition", True),
     Capability("trigger-dag-run", "MAY", "dag-definition", True),

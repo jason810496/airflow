@@ -531,6 +531,14 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
 ``task-group`` (MAY †)
     Tasks can be organised into task groups.
 
+``setup-teardown`` (MAY †)
+    A Dag definition can declare a task as a setup or a teardown, as Python's ``@setup`` and
+    ``@teardown`` do. The SDK emits ``is_setup``, or ``is_teardown`` with the
+    ``all_done_setup_success`` trigger rule, and ``on_failure_fail_dagrun`` only on a teardown. An
+    edge out of a task group leaves from the group's last tasks that are not teardowns. The Dag
+    processor rejects ``on_failure_fail_dagrun`` on any other task, a task after a setup that does
+    not use ``all_success`` (a teardown is exempt), and a setup or teardown inside a loop.
+
 ``if-else-branching`` (SHOULD †)
     A task can decide between two downstream paths and skip the one not taken.
 
