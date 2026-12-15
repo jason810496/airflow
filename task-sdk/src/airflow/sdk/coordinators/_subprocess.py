@@ -51,6 +51,7 @@ from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstanceState
 from airflow.sdk.bases.xcom import (
+    BaseXCom,
     XComCoordinate,
     build_loop_error,
     build_own_coordinate,
@@ -72,7 +73,14 @@ from airflow.sdk.coordinators._sidecar.jobs.xcom import (
 )
 from airflow.sdk.coordinators._sidecar.process import send_unless_exited
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
-from airflow.sdk.exceptions import AirflowConfigException, ErrorType, ParamValidationError
+from airflow.sdk.definitions.mappedoperator import is_mappable_value
+from airflow.sdk.exceptions import (
+    AirflowConfigException,
+    ErrorType,
+    ParamValidationError,
+    UnmappableXComTypePushed,
+    XComForMappingNotPushed,
+)
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
@@ -82,6 +90,7 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     RetryTask,
     SetXCom,
+    SucceedTask,
     TaskState,
     XComResult,
     XComSequenceIndexResult,
@@ -116,13 +125,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
     from typing import Self
 
-    from pydantic import BaseModel
+    from pydantic import BaseModel, JsonValue
     from structlog.typing import FilteringBoundLogger
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
-    from airflow.sdk.bases.xcom import BaseXCom, _OwnTaskInstance
+    from airflow.sdk.bases.xcom import _OwnTaskInstance
     from airflow.sdk.execution_time.comms import SetTaskStateStore
     from airflow.sdk.execution_time.supervisor import RequestResult
 
@@ -631,6 +640,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         default=attrs.Factory(_create_sidecar_client, takes_self=True), init=False, repr=False
     )
     _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
+    _needs_mapped_length: bool = attrs.field(default=False, init=False, repr=False)
+    _map_length_failure: Exception | None = attrs.field(default=None, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -643,6 +654,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
         is on for this worker, then each param is validated. An invalid param fails this try before
         anything is cleared or started.
+
+        When ``ti_context.needs_mapped_length`` is set, the supervisor measures the task's return value
+        itself and clears the flag, so the runtime never sees it.
         """
         resolved_params = None
         if ti_context.params is not None:
@@ -698,10 +712,19 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # The supervisor has already deleted the listed XComs, so it sends the runtime an empty list.
         # If a runtime also deletes these XComs itself, the empty list keeps the runtime from deleting
         # them a second time.
-        update: dict[str, Any] = {"xcom_keys_to_clear": [], "execution_timeout": execution_timeout}
+        update: dict[str, Any] = {
+            "xcom_keys_to_clear": [],
+            "execution_timeout": execution_timeout,
+            "needs_mapped_length": None,
+        }
         if resolved_params is not None:
             update["params"] = resolved_params
-        return ti_context.model_copy(update=update)
+        self._needs_mapped_length = bool(ti_context.needs_mapped_length)
+        if self._needs_mapped_length:
+            self._map_length_failure = XComForMappingNotPushed()
+        prepared = ti_context.model_copy(update=update)
+        prepared.model_fields_set.discard("needs_mapped_length")
+        return prepared
 
     def _fail_before_start(self, ti_context: TIRunContext, reason: str) -> None:
         end_date = datetime.now(tz=UTC)
@@ -840,6 +863,24 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _handle_set_xcom(
         self, msg: SetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
+        if (
+            self._needs_mapped_length
+            and msg.key == BaseXCom.XCOM_RETURN_KEY
+            and msg.resolved_map_index == -1
+            and is_own_xcom(
+                cast("_OwnTaskInstance", self.ti), msg.dag_id, msg.run_id, msg.task_id, msg.resolved_map_index
+            )
+        ):
+            # Measured on the JSON value, before the XCom backend stores it.
+            measured = _measure_map_length(msg.value)
+            if isinstance(measured, Exception):
+                self._map_length_failure = measured
+                self.send_msg(
+                    None, request_id=req_id, error=_build_request_error(measured, ErrorType.GENERIC_ERROR)
+                )
+                return ResponseSent.ALREADY_SENT
+            self._map_length_failure = None
+            msg = msg.model_copy(update={"mapped_length": measured})
         xcom = _get_xcom_backend()
         if not (is_stored_through_backend(msg.key) and not _is_extra_link(msg.key) and runs_in_sidecar(xcom)):
             return handle_set_xcom(self.client, msg)
@@ -861,6 +902,27 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             lambda stored: handle_set_xcom(self.client, msg.model_copy(update={"value": stored.value})),
             req_id,
         )
+
+    def _handle_finished_task(
+        self, msg: SucceedTask, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult:
+        # A consumer would otherwise end up upstream_failed with no reason.
+        if self._map_length_failure is None:
+            return super()._handle_finished_task(msg, log, req_id)
+        reason = f"Cannot map over the return value: {self._map_length_failure}"
+        outcome: TaskState | RetryTask
+        if self._should_retry:
+            outcome = RetryTask(
+                end_date=msg.end_date, rendered_map_index=msg.rendered_map_index, retry_reason=reason
+            )
+        else:
+            outcome = TaskState(
+                state=TaskInstanceState.FAILED,
+                end_date=msg.end_date,
+                rendered_map_index=msg.rendered_map_index,
+                retry_reason=reason,
+            )
+        return self._handle_task_state(outcome, log, req_id)
 
     def _handle_get_xcom(
         self, msg: GetXCom, log: FilteringBoundLogger, req_id: int
@@ -953,9 +1015,19 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
                 register_request_method(GetXComSequenceSlice, _handle_get_xcom_sequence_slice),
                 register_request_method(SetXCom, _handle_set_xcom),
+                register_request_method(SucceedTask, _handle_finished_task),
             ]
         ),
     }
+
+
+def _measure_map_length(value: JsonValue) -> int | Exception:
+    """Return the length a mapped task expands over, or why it cannot, as a Python task reports it."""
+    if value is None:
+        return XComForMappingNotPushed()
+    if not is_mappable_value(value):
+        return UnmappableXComTypePushed(value)
+    return len(value)
 
 
 def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
