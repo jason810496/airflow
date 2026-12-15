@@ -56,7 +56,8 @@ function isPlainObject(value: unknown): value is { [key: string]: unknown } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function describeError(error: unknown): string {
+/** The message of a thrown value, for log lines. */
+export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 

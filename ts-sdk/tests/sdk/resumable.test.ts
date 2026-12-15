@@ -36,7 +36,11 @@ interface Harness {
 
 // Every store call and job call lands in `calls`, so a test reads the order of events off one list.
 // Reads of the durable record are left out, and a write of it shows as `durable:<decision>:<status>`.
-function harness(initial: Record<string, JsonValue> = {}, tryNumber = 1): Harness {
+function harness(
+  initial: Record<string, JsonValue> = {},
+  tryNumber = 1,
+  signal: AbortSignal = new AbortController().signal,
+): Harness {
   const calls: string[] = [];
   const data = new Map<string, JsonValue>(Object.entries(initial));
   const store = {
@@ -64,7 +68,7 @@ function harness(initial: Record<string, JsonValue> = {}, tryNumber = 1): Harnes
     },
   } as unknown as TaskStateStore;
   const scope = {
-    ctx: { ti: { tryNumber }, signal: new AbortController().signal } as unknown as TaskContext,
+    ctx: { ti: { tryNumber }, signal } as unknown as TaskContext,
     client: { taskStateStore: store } as unknown as TaskClient,
   };
   return { calls, data, store, run: (fn) => runInTaskScope(scope, fn) };
@@ -544,6 +548,439 @@ describe("executeResumable durable record", () => {
         status: "success",
         submitted_at: NOW,
         saved_seconds: 600,
+      },
+    ]);
+  });
+});
+
+describe("executeResumable with resumeFailedJob", () => {
+  const SUBMITTED_AT = "2026-12-01T09:10:15.123Z";
+
+  type Try = Record<string, JsonValue>;
+  type Resume = (
+    id: NonNullable<JsonValue>,
+    status: string,
+  ) => Promise<NonNullable<JsonValue> | null>;
+
+  const tryRecords = (h: Harness): Try[] => (h.data.get(RESERVED_KEY) as { tries: Try[] }).tries;
+
+  const firstTry = (overrides: Try = {}): Try => ({
+    try_number: 1,
+    decision: "submitted",
+    external_id: "job-1",
+    status: null,
+    submitted_at: SUBMITTED_AT,
+    saved_seconds: null,
+    ...overrides,
+  });
+
+  // A failed job, a hook, and the statuses the job reports after the first read.
+  function resumingJob(
+    calls: string[],
+    resume: Resume,
+    options: JobOptions & { readonly statuses?: string[] } = {},
+  ) {
+    const { statuses = [], ...jobOptions } = options;
+    const job = makeJob(calls, { status: "FAILED", ...jobOptions });
+    for (const status of statuses) {
+      job.getJobStatus.mockImplementationOnce(async (id) => {
+        calls.push(`status:${JSON.stringify(id)}`);
+        return status;
+      });
+    }
+    return Object.assign(job, { resumeFailedJob: vi.fn(resume) });
+  }
+
+  const seedRecord = (tries: Try[]): Record<string, JsonValue> => ({
+    remote_job_id: "job-1",
+    [RESERVED_KEY]: { tries },
+  });
+
+  let warn: ReturnType<typeof vi.spyOn>;
+  let error: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date("2026-12-01T09:30:15.123Z"));
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("resumes the stored job in place: no new ID, no submit, the job is watched", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(h.calls, async (id) => id);
+
+    const result = await h.run(() => executeResumable(job));
+
+    expect(result).toBe("done");
+    expect(job.resumeFailedJob).toHaveBeenCalledExactlyOnceWith("job-1", "FAILED");
+    expect(job.submitJob).not.toHaveBeenCalled();
+    expect(h.calls).toEqual([
+      "get:remote_job_id",
+      'status:"job-1"',
+      "durable:resumed:running",
+      'poll:"job-1"',
+      'status:"job-1"',
+      "durable:resumed:success",
+      'result:"job-1"',
+    ]);
+    expect(h.data.get("remote_job_id")).toBe("job-1");
+    expect(tryRecords(h)).toStrictEqual([
+      firstTry(),
+      {
+        try_number: 2,
+        decision: "resumed",
+        external_id: "job-1",
+        status: "success",
+        submitted_at: SUBMITTED_AT,
+        saved_seconds: null,
+      },
+    ]);
+    expect(info).toHaveBeenCalledWith(
+      'Resuming failed job from where it stopped externalIdKey=remote_job_id externalId="job-1" status=FAILED',
+    );
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining("resubmitting fresh"));
+  });
+
+  it("stores the new ID the job resumed under and keeps the old one in the record", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(h.calls, async () => "job-2");
+
+    await h.run(() => executeResumable(job));
+
+    expect(h.data.get("remote_job_id")).toBe("job-2");
+    expect(job.submitJob).not.toHaveBeenCalled();
+    expect(job.pollUntilComplete).toHaveBeenCalledExactlyOnceWith("job-2");
+    expect(job.getJobResult).toHaveBeenCalledExactlyOnceWith("job-2");
+    expect(h.calls.indexOf('set:remote_job_id="job-2"')).toBeLessThan(
+      h.calls.indexOf("durable:resumed:running"),
+    );
+    expect(tryRecords(h)[1]).toStrictEqual({
+      try_number: 2,
+      decision: "resumed",
+      external_id: "job-2",
+      status: "success",
+      submitted_at: null,
+      saved_seconds: null,
+      previous_external_id: "job-1",
+    });
+  });
+
+  it("leaves a resumed job recorded as running, with its old ID, when it is still active", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(h.calls, async () => "job-2", { statusAfterPoll: "RUNNING" });
+
+    await h.run(() => executeResumable(job));
+
+    expect(tryRecords(h)[1]).toMatchObject({
+      decision: "resumed",
+      external_id: "job-2",
+      status: "running",
+      previous_external_id: "job-1",
+    });
+  });
+
+  it("does not rewrite the stored ID when the job returns an equal object", async () => {
+    const stored = { cluster: "c1", run: 7 };
+    const h = harness({ remote_job_id: stored }, 2);
+    const job = resumingJob(h.calls, async () => ({ ...stored }));
+
+    await h.run(() => executeResumable(job));
+
+    expect(h.calls.filter((call) => call.startsWith("set:"))).toEqual([]);
+    expect(tryRecords(h)[0]).not.toHaveProperty("previous_external_id");
+    expect(job.pollUntilComplete).toHaveBeenCalledExactlyOnceWith(stored);
+  });
+
+  it("keeps a replaced job ID of zero in the record", async () => {
+    const h = harness({ remote_job_id: 0 }, 2);
+    const job = resumingJob(h.calls, async () => 1);
+
+    await h.run(() => executeResumable(job));
+
+    expect(tryRecords(h)[0]).toMatchObject({ external_id: 1, previous_external_id: 0 });
+  });
+
+  it.each<[string, null | undefined]>([
+    ["null", null],
+    ["undefined", undefined],
+  ])("submits a new job when the hook returns %s", async (_label, answer) => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(h.calls, async () => answer as null, { ids: ["job-2"] });
+
+    await h.run(() => executeResumable(job));
+
+    expect(h.calls).toEqual([
+      "get:remote_job_id",
+      'status:"job-1"',
+      "submit",
+      'set:remote_job_id="job-2"',
+      "durable:resubmitted:-",
+      'poll:"job-2"',
+      'result:"job-2"',
+    ]);
+    expect(tryRecords(h)[1]).toMatchObject({
+      decision: "resubmitted",
+      external_id: "job-2",
+      previous_external_id: "job-1",
+    });
+    expect(info).toHaveBeenCalledWith(
+      'Prior job in terminal state, resubmitting fresh externalIdKey=remote_job_id externalId="job-1" status=FAILED',
+    );
+  });
+
+  it("does not call the hook when resumeOnRetry is false", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(h.calls, async (id) => id, { ids: ["job-2"] });
+
+    await h.run(() => executeResumable(job, { resumeOnRetry: false }));
+
+    expect(job.resumeFailedJob).not.toHaveBeenCalled();
+    expect(job.submitJob).toHaveBeenCalledOnce();
+    expect(h.data.get("remote_job_id")).toBe("job-2");
+    expect(tryRecords(h)[1]).toMatchObject({
+      decision: "resubmitted",
+      previous_external_id: "job-1",
+    });
+  });
+
+  it("calls the hook on the first retry of a job with no durable record yet", async () => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = resumingJob(h.calls, async (id) => id);
+
+    await h.run(() => executeResumable(job));
+
+    expect(job.resumeFailedJob).toHaveBeenCalledOnce();
+    expect(tryRecords(h)).toMatchObject([{ decision: "resumed", submitted_at: null }]);
+  });
+
+  it.each(["RUNNING", "SUCCEEDED"])("never calls the hook for a job that is %s", async (status) => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = resumingJob(h.calls, async (id) => id, { status });
+
+    await h.run(() => executeResumable(job));
+
+    expect(job.resumeFailedJob).not.toHaveBeenCalled();
+  });
+
+  it("never calls the hook on a first try", async () => {
+    const h = harness();
+    const job = resumingJob(h.calls, async (id) => id);
+
+    await h.run(() => executeResumable(job));
+
+    expect(job.resumeFailedJob).not.toHaveBeenCalled();
+    expect(job.submitJob).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a resumeFailedJob that is not a function", async () => {
+    const h = harness({ remote_job_id: "job-1" }, 2);
+    const job = Object.assign(makeJob(h.calls, { ids: ["job-2"], status: "FAILED" }), {
+      resumeFailedJob: "not a function",
+    });
+
+    await h.run(() => executeResumable(job as unknown as ResumableJob<string, unknown>));
+
+    expect(job.submitJob).toHaveBeenCalledOnce();
+  });
+
+  it("records a resumed job that fails again as failed, and keeps its ID for the next retry", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(h.calls, async () => "job-2");
+    job.pollUntilComplete.mockRejectedValueOnce(new Error("job failed again"));
+
+    await expect(h.run(() => executeResumable(job))).rejects.toThrow("job failed again");
+
+    expect(h.data.get("remote_job_id")).toBe("job-2");
+    expect(tryRecords(h)[1]).toMatchObject({
+      decision: "resumed",
+      external_id: "job-2",
+      status: "failed",
+      previous_external_id: "job-1",
+    });
+  });
+
+  it("watches the stored job when the hook throws and the job turned out to be running", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(
+      h.calls,
+      async () => {
+        throw new Error("reply lost");
+      },
+      { statuses: ["FAILED", "RUNNING"] },
+    );
+
+    await expect(h.run(() => executeResumable(job))).resolves.toBe("done");
+
+    expect(job.submitJob).not.toHaveBeenCalled();
+    expect(job.pollUntilComplete).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(h.calls).toEqual([
+      "get:remote_job_id",
+      'status:"job-1"',
+      'status:"job-1"',
+      "durable:resumed:running",
+      'poll:"job-1"',
+      'status:"job-1"',
+      "durable:resumed:success",
+      'result:"job-1"',
+    ]);
+    expect(tryRecords(h)[1]).not.toHaveProperty("previous_external_id");
+    expect(warn).toHaveBeenCalledWith(
+      'Resume of failed job raised, checking whether it started anyway externalIdKey=remote_job_id externalId="job-1" status=FAILED: reply lost',
+    );
+    expect(warn).toHaveBeenCalledWith(
+      'Resume raised but the job resumed anyway, watching it instead of submitting a new one externalIdKey=remote_job_id externalId="job-1" status=RUNNING',
+    );
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining("Resuming failed job"));
+  });
+
+  it("waits ten seconds between status reads and takes the result of a job that finished", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(
+      h.calls,
+      async () => {
+        throw new Error("reply lost");
+      },
+      { statuses: ["FAILED", "FAILED", "SUCCEEDED"] },
+    );
+
+    const run = h.run(() => executeResumable(job));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(job.getJobStatus).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+
+    await expect(run).resolves.toBe("done");
+    expect(job.getJobStatus).toHaveBeenCalledTimes(4);
+    expect(job.submitJob).not.toHaveBeenCalled();
+    expect(job.pollUntilComplete).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(job.getJobResult).toHaveBeenCalledExactlyOnceWith("job-1");
+  });
+
+  it("submits a new job after three failed status reads, ten seconds apart", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const job = resumingJob(
+      h.calls,
+      async () => {
+        throw new Error("reply lost");
+      },
+      { ids: ["job-2"] },
+    );
+
+    const run = h.run(() => executeResumable(job));
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(job.submitJob).not.toHaveBeenCalled();
+    expect(job.getJobStatus).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+
+    await expect(run).resolves.toBe("done");
+    expect(job.getJobStatus).toHaveBeenCalledTimes(4);
+    expect(job.resumeFailedJob).toHaveBeenCalledOnce();
+    expect(job.submitJob).toHaveBeenCalledOnce();
+    expect(h.data.get("remote_job_id")).toBe("job-2");
+    expect(tryRecords(h)[1]).toMatchObject({
+      decision: "resubmitted",
+      external_id: "job-2",
+      previous_external_id: "job-1",
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'Job still failed after its resume raised, resubmitting fresh externalIdKey=remote_job_id externalId="job-1"',
+    );
+  });
+
+  it("rethrows the hook's error without a submit when the status cannot be read", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const hookError = new Error("reply lost");
+    const job = resumingJob(h.calls, async () => {
+      throw hookError;
+    });
+    job.getJobStatus
+      .mockResolvedValueOnce("FAILED")
+      .mockRejectedValueOnce(new Error("status unavailable"));
+
+    await expect(h.run(() => executeResumable(job))).rejects.toBe(hookError);
+
+    expect(job.submitJob).not.toHaveBeenCalled();
+    expect(job.pollUntilComplete).not.toHaveBeenCalled();
+    expect(h.data.get("remote_job_id")).toBe("job-1");
+    expect(error).toHaveBeenCalledWith(
+      'Could not read job status after its resume raised, failing this try externalIdKey=remote_job_id externalId="job-1": status unavailable',
+    );
+  });
+
+  it("rethrows the hook's error when a later status read fails", async () => {
+    const h = harness(seedRecord([firstTry()]), 2);
+    const hookError = new Error("reply lost");
+    const job = resumingJob(h.calls, async () => {
+      throw hookError;
+    });
+    job.getJobStatus
+      .mockResolvedValueOnce("FAILED")
+      .mockResolvedValueOnce("FAILED")
+      .mockRejectedValueOnce(new Error("status unavailable"));
+
+    const run = expect(h.run(() => executeResumable(job))).rejects.toBe(hookError);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    await run;
+    expect(job.submitJob).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting between status reads when the task is cancelled", async () => {
+    const controller = new AbortController();
+    const h = harness(seedRecord([firstTry()]), 2, controller.signal);
+    const job = resumingJob(h.calls, async () => {
+      throw new Error("reply lost");
+    });
+
+    const run = expect(h.run(() => executeResumable(job))).rejects.toThrow("task cancelled");
+    await vi.advanceTimersByTimeAsync(5_000);
+    controller.abort(new Error("task cancelled"));
+
+    await run;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(job.getJobStatus).toHaveBeenCalledTimes(2);
+    expect(job.submitJob).not.toHaveBeenCalled();
+  });
+
+  it("does not look at the job again when the hook throws because the task was cancelled", async () => {
+    const controller = new AbortController();
+    const h = harness(seedRecord([firstTry()]), 2, controller.signal);
+    const job = resumingJob(h.calls, async () => {
+      controller.abort(new Error("task cancelled"));
+      throw new Error("request aborted");
+    });
+
+    await expect(h.run(() => executeResumable(job))).rejects.toThrow("task cancelled");
+
+    expect(job.getJobStatus).toHaveBeenCalledOnce();
+    expect(job.submitJob).not.toHaveBeenCalled();
+  });
+
+  it("writes one entry per try across the retries of a task that resumes its job", async () => {
+    const first = harness();
+    const failing = resumingJob(first.calls, async (id) => id, { status: "RUNNING" });
+    failing.pollUntilComplete.mockRejectedValueOnce(new Error("worker lost"));
+    await expect(first.run(() => executeResumable(failing))).rejects.toThrow("worker lost");
+    vi.setSystemTime(new Date("2026-12-01T09:40:15.123Z"));
+
+    const second = harness(Object.fromEntries(first.data), 2);
+    const retry = resumingJob(second.calls, async (id) => id);
+    await second.run(() => executeResumable(retry));
+
+    expect(retry.resumeFailedJob).toHaveBeenCalledExactlyOnceWith("job-1", "FAILED");
+    expect(tryRecords(second)).toStrictEqual([
+      firstTry({ submitted_at: "2026-12-01T09:30:15.123Z" }),
+      {
+        try_number: 2,
+        decision: "resumed",
+        external_id: "job-1",
+        status: "success",
+        submitted_at: "2026-12-01T09:30:15.123Z",
+        saved_seconds: null,
       },
     ]);
   });

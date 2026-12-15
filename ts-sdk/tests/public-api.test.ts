@@ -463,6 +463,10 @@ describe("public API", () => {
       | "isJobSucceeded"
       | "pollUntilComplete"
       | "getJobResult"
+      | "resumeFailedJob"
+    >();
+    expectTypeOf<ResumableJob<string, void>["resumeFailedJob"]>().toEqualTypeOf<
+      ((id: string, status: string) => Promise<string | null>) | undefined
     >();
     // A job ID is a JSON value that is never null, so a missing one cannot be mistaken for it.
     // @ts-expect-error a job ID is never null.
