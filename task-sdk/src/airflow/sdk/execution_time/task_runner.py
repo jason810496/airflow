@@ -196,6 +196,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
     from airflow.dag_processing.dagbag import BundleDagBag
+    from airflow.sdk.api.datamodels._generated import BundleInfo
     from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions.context import Context
@@ -1961,6 +1962,30 @@ def parse_bundle_dag_file(dag_absolute_path: str, bundle_path: Path, bundle_name
         bundle_path=bundle_path,
         bundle_name=bundle_name,
     )
+
+
+def load_dag_task(
+    bundle_info: BundleInfo, dag_rel_path: str, dag_id: str, task_id: str
+) -> BaseOperator | MappedOperator:
+    """
+    Import the Dag file at *dag_rel_path* from its pinned bundle, and return task *task_id* of Dag *dag_id*.
+
+    The Python sidecar uses this to resolve the arguments of a Python Dag's mapped stub task. It registers
+    the Dag's XCom model classes as :func:`parse` does, so the sidecar reads a structured upstream output.
+
+    :raises LookupError: if the file declares no such Dag or task.
+    """
+    bundle_instance = initialize_ti_bundle(bundle_info)
+    bag = parse_bundle_dag_file(
+        os.fspath(Path(bundle_instance.path, dag_rel_path)), bundle_instance.path, bundle_info.name
+    )
+    if (dag := bag.dags.get(dag_id)) is None:
+        raise LookupError(f"Dag {dag_id!r} is not in {dag_rel_path!r}")
+    task = dag.task_dict.get(task_id)
+    if not isinstance(task, (BaseOperator, MappedOperator)):
+        raise LookupError(f"Task {task_id!r} is not in Dag {dag_id!r}")
+    _register_deserialization_allowed_classes(dag, log)
+    return task
 
 
 @detail_span("parse")
