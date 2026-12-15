@@ -39,6 +39,19 @@ _RESERVED_NAMES = ("self", "context")
 
 
 @attrs.frozen
+class DeclaredWatcherTrigger:
+    """The trigger of an asset watcher in the raw data of a Dag, as an SDK writes it."""
+
+    location: str
+    """JSON pointer to the watcher's ``trigger``, from the ``dag`` object."""
+    watcher: dict[str, Any]
+    """The watcher in the Dag data, whose ``trigger`` a step replaces."""
+    classpath: str
+    kwargs: dict[str, Any]
+    queue: str | None
+
+
+@attrs.frozen
 class DeclaredAsset:
     """A concrete asset in the raw data of a Dag."""
 
@@ -73,6 +86,47 @@ def iter_declared_assets(dag: dict[str, Any]) -> Iterator[DeclaredAsset]:
             for index, item in enumerate(ports.get(port) or ()):
                 if _is_wrapped_asset(item):
                     yield DeclaredAsset(f"{base}/{port}/{index}/{_VAR}", item[_VAR])
+
+
+def iter_watcher_triggers(dag: dict[str, Any]) -> Iterator[DeclaredWatcherTrigger]:
+    """
+    Yield the trigger of each asset watcher of a concrete asset that the Dag schedules on or declares.
+
+    An SDK writes a trigger as ``{"classpath", "kwargs", "queue"}``, with ``kwargs`` the constructor
+    arguments of the class.
+
+    :raises ValueError: when a watcher or its trigger is not that shape, naming where it sits.
+    """
+    for asset in iter_declared_assets(dag):
+        watchers = asset.fields.get("watchers")
+        if watchers is None:
+            continue
+        if not isinstance(watchers, list):
+            raise ValueError(f"Invalid asset at {asset.location}: watchers must be a list")
+        for index, watcher in enumerate(watchers):
+            location = f"{asset.location}/watchers/{index}"
+            try:
+                yield _read_watcher_trigger(watcher, f"{location}/trigger")
+            except ValueError as e:
+                raise ValueError(f"Invalid asset watcher at {location}: {e}") from None
+
+
+def _read_watcher_trigger(watcher: Any, location: str) -> DeclaredWatcherTrigger:
+    if not isinstance(watcher, dict) or not isinstance(watcher.get("name"), str) or not watcher["name"]:
+        raise ValueError("a watcher needs a name")
+    trigger = watcher.get("trigger")
+    if not isinstance(trigger, dict):
+        raise ValueError("a watcher needs a trigger")
+    classpath, kwargs, queue = trigger.get("classpath"), trigger.get("kwargs", {}), trigger.get("queue")
+    if not isinstance(classpath, str) or not classpath:
+        raise ValueError("a trigger needs the classpath of its class")
+    if not isinstance(kwargs, dict):
+        raise ValueError("the kwargs of a trigger must be a map")
+    if queue is not None and not isinstance(queue, str):
+        raise ValueError("the queue of a trigger must be a string")
+    return DeclaredWatcherTrigger(
+        location=location, watcher=watcher, classpath=classpath, kwargs=kwargs, queue=queue
+    )
 
 
 def _is_wrapped_asset(item: Any) -> bool:
