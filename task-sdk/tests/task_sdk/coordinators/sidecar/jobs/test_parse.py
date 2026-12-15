@@ -19,14 +19,17 @@
 
 from __future__ import annotations
 
+import datetime
 import signal
 import time
+import warnings
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import SplitResult
 
 import pytest
 
+from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
 from airflow.sdk import Asset
 from airflow.sdk.coordinators._sidecar.app import SidecarApp
 from airflow.sdk.coordinators._sidecar.comms import SidecarCallDone, SidecarCallFailed
@@ -35,6 +38,7 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
     BuildPartitionMapperRef,
     BuildTimetableRef,
     BuildWatcherTrigger,
+    BuiltWatcherTrigger,
     NormalizeAssetUri,
     NormalizedAssetUri,
     ParseReplies,
@@ -45,6 +49,8 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
 )
 from airflow.sdk.coordinators._sidecar.process import answer_call, build_decoder, read_reply
 from airflow.sdk.exceptions import AirflowTaskTimeout
+from airflow.serialization.encoders import encode_trigger
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 
@@ -65,6 +71,45 @@ def _resolve(*requests: Any) -> list[Any]:
 
 def _lowercase_bucket(parsed: SplitResult) -> SplitResult:
     return parsed._replace(netloc=parsed.netloc.lower())
+
+
+class RecordingTrigger(BaseEventTrigger):
+    """An event trigger that keeps the arguments it was constructed with, which it stores as they are."""
+
+    def __init__(self, *, queue: str | None = None, **kwargs: Any):
+        super().__init__(queue=queue)
+        self.kwargs = kwargs
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        return f"{__name__}.RecordingTrigger", self.kwargs
+
+    async def run(self):
+        yield TriggerEvent({})
+
+
+class DeprecatingTrigger(RecordingTrigger):
+    """An event trigger that warns that its ``legacy`` argument is deprecated, whether it is given or not."""
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(**kwargs)
+        warnings.warn("`legacy` is deprecated, use `modern`", DeprecationWarning, stacklevel=2)
+
+
+class NoisyTrigger(RecordingTrigger):
+    """An event trigger whose construction warns about something that no argument caused."""
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(**kwargs)
+        warnings.warn("datetime.utcnow() is deprecated", DeprecationWarning, stacklevel=2)
+        warnings.warn("Something else is wrong", UserWarning, stacklevel=2)
+
+
+def _classpath(cls: type) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _watch(cls: type, *, ref_queue: str | None = None, **kwargs: Any) -> BuildWatcherTrigger:
+    return BuildWatcherTrigger(classpath=_classpath(cls), kwargs=kwargs, queue=ref_queue, location="/watcher")
 
 
 @pytest.fixture
@@ -127,7 +172,6 @@ def test_a_failing_request_does_not_fail_the_others():
     [
         BuildTimetableRef(import_path="pkg.Timetable", kwargs={}, location="/timetable"),
         BuildPartitionMapperRef(import_path="pkg.Mapper", kwargs={}, location="/mapper"),
-        BuildWatcherTrigger(classpath="pkg.Trigger", kwargs={}, location="/trigger"),
     ],
     ids=lambda request_: type(request_).__name__,
 )
@@ -224,3 +268,152 @@ def test_logging_a_call_or_a_reply_leaves_out_what_it_carries():
 
     for logged in (repr(call), repr(call.requests[0]), repr(call.requests[1]), repr(replies)):
         assert "hunter2" not in logged
+
+
+class TestBuildWatcherTrigger:
+    def test_a_trigger_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_watch(FileDeleteTrigger, filepath="/tmp/in.csv", poke_interval=2))
+
+        expected = encode_trigger(FileDeleteTrigger(filepath="/tmp/in.csv", poke_interval=2))
+        assert reply == BuiltWatcherTrigger(trigger=expected)
+        assert expected == {
+            "classpath": "airflow.providers.standard.triggers.file.FileDeleteTrigger",
+            "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
+        }
+
+    def test_a_wrapper_is_stored_as_the_trigger_it_wraps(self):
+        from airflow.providers.common.messaging.triggers.msg_queue import MessageQueueTrigger
+
+        arguments = {"sqs_queue": "https://sqs.us-east-1.amazonaws.com/1/q", "aws_conn_id": "aws_default"}
+
+        [reply] = _resolve(_watch(MessageQueueTrigger, scheme="sqs", **arguments))
+
+        assert reply.trigger["classpath"] == "airflow.providers.amazon.aws.triggers.sqs.SqsSensorTrigger"
+        assert reply.trigger["kwargs"]["sqs_queue"] == arguments["sqs_queue"]
+        assert "queue" not in reply.trigger
+
+    @pytest.mark.parametrize(
+        "cls",
+        [FileTrigger, Asset],
+        ids=["a trigger that is not an event trigger", "a class that is not a trigger"],
+    )
+    def test_a_class_that_is_not_an_event_trigger_is_refused_before_it_is_constructed(self, cls):
+        with patch.object(cls, "__init__", autospec=True) as init:
+            [reply] = _resolve(_watch(cls, filepath="/tmp/in.csv"))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("TypeError: ")
+        assert "is not a BaseEventTrigger" in reply.error
+        init.assert_not_called()
+
+    def test_a_path_that_is_not_a_class_is_refused(self):
+        [reply] = _resolve(BuildWatcherTrigger(classpath="os.system", kwargs={}, location="/watcher"))
+
+        assert reply == RequestError(
+            error="TypeError: os.system is not a BaseEventTrigger, which an asset watcher needs"
+        )
+
+    @pytest.mark.parametrize(
+        ("classpath", "error"),
+        [
+            ("no_such_package.Trigger", "ModuleNotFoundError: No module named 'no_such_package'"),
+            (
+                f"{__name__}.Missing",
+                f'ImportError: Module "{__name__}" does not define a "Missing" attribute/class',
+            ),
+            ("Trigger", "ImportError: Trigger doesn't look like a module path"),
+        ],
+    )
+    def test_a_class_that_cannot_be_imported_is_an_error_of_its_request(self, classpath, error):
+        [reply] = _resolve(BuildWatcherTrigger(classpath=classpath, kwargs={}, location="/watcher"))
+
+        assert reply == RequestError(error=error)
+
+    def test_a_failing_trigger_does_not_fail_the_others(self):
+        replies = _resolve(_watch(FileTrigger), _uri("gs://b/one/"), _watch(RecordingTrigger, a=1))
+
+        assert [type(reply) for reply in replies] == [RequestError, NormalizedAssetUri, BuiltWatcherTrigger]
+
+    def test_the_arguments_are_decoded_before_the_class_gets_them(self):
+        kwargs = {
+            "path": "/tmp/in.csv",
+            "options": {"__type": "dict", "__var": {"depth": 2, "tags": ["a", "b"]}},
+            "since": {"__type": "datetime", "__var": 1_700_000_000.0},
+            "every": {"__type": "timedelta", "__var": 90.5},
+            "asset": {"__type": "asset", "name": "orders", "uri": "HTTP://example.com/orders/?b=2&a=1"},
+        }
+
+        with (
+            patch.object(RecordingTrigger, "__init__", autospec=True, return_value=None) as init,
+            patch.object(RecordingTrigger, "serialize", autospec=True, return_value=("x.Y", {})),
+        ):
+            _resolve(_watch(RecordingTrigger, **kwargs))
+
+        received = init.call_args.kwargs
+        assert received["path"] == "/tmp/in.csv"
+        assert received["options"] == {"depth": 2, "tags": ["a", "b"]}
+        assert received["since"] == datetime.datetime(2023, 11, 14, 22, 13, 20, tzinfo=datetime.UTC)
+        assert received["every"] == datetime.timedelta(seconds=90.5)
+        assert received["asset"] == Asset(name="orders", uri="http://example.com/orders?a=1&b=2")
+
+    def test_an_argument_that_python_has_no_value_for_is_an_error_of_its_request(self):
+        [reply] = _resolve(_watch(RecordingTrigger, options={"depth": 2}))
+
+        assert reply == RequestError(
+            error="ValueError: options: a map must be wrapped as {'__type': 'dict', '__var': {...}}"
+        )
+
+    @pytest.mark.parametrize(
+        ("kwargs", "queue", "stored"),
+        [
+            pytest.param({}, "fast", "fast", id="the queue of the reference"),
+            pytest.param({"queue": "slow"}, None, "slow", id="the queue of the trigger"),
+            pytest.param({"queue": "same"}, "same", "same", id="the same queue twice"),
+            pytest.param({}, None, None, id="no queue"),
+        ],
+    )
+    def test_the_stored_queue_is_the_one_either_side_sets(self, kwargs, queue, stored):
+        [reply] = _resolve(_watch(RecordingTrigger, ref_queue=queue, **kwargs))
+
+        assert reply.trigger.get("queue") == stored
+
+    def test_two_different_queues_are_an_error(self):
+        [reply] = _resolve(_watch(RecordingTrigger, ref_queue="fast", queue="slow"))
+
+        assert reply == RequestError(
+            error="ValueError: The reference has the queue 'fast' but its trigger has 'slow'"
+        )
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"legacy": "x"}, id="a deprecated argument"),
+            pytest.param({"legacy": "x", "other": 1}, id="among others"),
+        ],
+    )
+    def test_a_deprecated_argument_is_an_error(self, kwargs):
+        [reply] = _resolve(_watch(DeprecatingTrigger, **kwargs))
+
+        assert reply == RequestError(error="ValueError: `legacy` is deprecated, use `modern`")
+
+    def test_a_deprecation_of_an_argument_the_author_did_not_pass_is_not_an_error(self):
+        [reply] = _resolve(_watch(DeprecatingTrigger, other=1))
+
+        assert isinstance(reply, BuiltWatcherTrigger)
+
+    def test_a_warning_that_names_no_argument_of_the_author_is_not_an_error(self):
+        [reply] = _resolve(_watch(NoisyTrigger, path="/tmp/in.csv"))
+
+        assert isinstance(reply, BuiltWatcherTrigger)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"queue": "https://sqs.us-east-1.amazonaws.com/1/q"}, {"scheme": "sqs", "trigger_queue": "q"}],
+    )
+    def test_the_deprecated_arguments_of_a_message_queue_trigger_are_an_error(self, kwargs):
+        from airflow.providers.common.messaging.triggers.msg_queue import MessageQueueTrigger
+
+        [reply] = _resolve(_watch(MessageQueueTrigger, **kwargs))
+
+        assert isinstance(reply, RequestError)
+        assert "is deprecated" in reply.error

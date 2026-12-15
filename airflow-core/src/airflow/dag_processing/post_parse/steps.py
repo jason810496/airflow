@@ -24,11 +24,22 @@ from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.loop_checks import normalize_loops
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
-from airflow.dag_processing.post_parse.assets import complete_asset, iter_declared_assets, read_asset_key
+from airflow.dag_processing.post_parse.assets import (
+    complete_asset,
+    iter_declared_assets,
+    iter_watcher_triggers,
+    read_asset_key,
+)
 from airflow.dag_processing.post_parse.context import SidecarRequestFailed
 from airflow.dag_processing.setup_teardown_checks import check_setup_teardown
 from airflow.models.pool import Pool
-from airflow.sdk.coordinators._sidecar.jobs.parse import NormalizeAssetUri, NormalizedAssetUri, SidecarRequest
+from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildWatcherTrigger,
+    BuiltWatcherTrigger,
+    NormalizeAssetUri,
+    NormalizedAssetUri,
+    SidecarRequest,
+)
 from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import (
@@ -110,6 +121,39 @@ class NormalizeAssets(RawDagStep):
                 raise type(e)(f"Invalid asset at {asset.location}: {e}") from None
 
 
+class BuildWatcherTriggers(RawDagStep):
+    """
+    Build the trigger of each asset watcher in the Python sidecar, so it is stored as a Python Dag's is.
+
+    An SDK writes a trigger as a reference to a Python class with the arguments to construct it. Only the
+    sidecar imports the class, which must be a ``BaseEventTrigger``, so no user code runs in the Dag
+    processor. The stored trigger is what the constructed trigger serializes to, so a wrapper such as
+    ``MessageQueueTrigger`` is stored as the provider trigger it wraps.
+    """
+
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        return [
+            BuildWatcherTrigger(
+                classpath=trigger.classpath,
+                kwargs=trigger.kwargs,
+                queue=trigger.queue,
+                location=trigger.location,
+            )
+            for trigger in iter_watcher_triggers(data["dag"])
+        ]
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag_id = data["dag"]["dag_id"]
+        for trigger in iter_watcher_triggers(data["dag"]):
+            try:
+                reply = ctx.sidecar_result(dag_id, trigger.location)
+                if not isinstance(reply, BuiltWatcherTrigger):
+                    raise TypeError(f"Expected a built trigger, got {type(reply).__name__}")
+            except (TypeError, SidecarRequestFailed) as e:
+                raise type(e)(f"Invalid asset watcher at {trigger.location}: {e}") from None
+            trigger.watcher["trigger"] = reply.trigger
+
+
 class ApplyTeamRules(SerializedDagStep):
     """
     Check each task's executor and move tasks in the default pool to the team's, as the Dag bag does.
@@ -180,7 +224,7 @@ class DeriveDagDependencies(SerializedDagStep):
 
 
 # Run in list order. A step appended to a list runs after the built-in ones.
-PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), NormalizeAssets()]
+PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), NormalizeAssets(), BuildWatcherTriggers()]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [
     ApplyTeamRules(),
     NormalizeLoops(),

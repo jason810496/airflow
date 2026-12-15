@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import datetime
 import selectors
 import socket
 import uuid
@@ -29,21 +30,24 @@ from urllib.parse import SplitResult
 
 import pytest
 import structlog
+from sqlalchemy import select
 from structlog.typing import FilteringBoundLogger
 
 from airflow.dag_processing import lang_sdk_processor
 from airflow.dag_processing.collection import AssetModelOperation
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.post_parse import PostParseContext
-from airflow.dag_processing.post_parse.assets import iter_declared_assets
+from airflow.dag_processing.post_parse.assets import iter_declared_assets, iter_watcher_triggers
 from airflow.dag_processing.post_parse.steps import DeriveDagDependencies
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
 from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
 from airflow.sdk import (
     DAG,
     Asset,
     AssetAlias,
     AssetOrTimeSchedule,
+    AssetWatcher,
     BaseOperator,
     CronTriggerTimetable,
     PartitionedAssetTimetable,
@@ -437,6 +441,311 @@ class TestNormalizeAssets:
         assert proc.parsing_result.import_errors is None
 
 
+FILE_DELETE = "airflow.providers.standard.triggers.file.FileDeleteTrigger"
+MESSAGE_QUEUE = "airflow.providers.common.messaging.triggers.msg_queue.MessageQueueTrigger"
+SQS_QUEUE = "https://sqs.us-east-1.amazonaws.com/1/q"
+
+
+def _watching(trigger: Any, *, name: str = "incoming") -> Asset:
+    return Asset("orders", "gs://b/orders", watchers=[AssetWatcher(name=name, trigger=trigger)])
+
+
+def _schedule_watchers(dag: LazyDeserializedDAG) -> list[dict[str, Any]]:
+    return dag.data["dag"]["timetable"]["__var"]["asset_condition"]["objects"][0]["watchers"]
+
+
+def _stored_watchers(proc: LangSDKDagFileProcessorProcess, dag_id: str) -> list[dict[str, Any]]:
+    return _stored(proc, dag_id)["timetable"]["__var"]["asset_condition"]["objects"][0]["watchers"]
+
+
+class TestBuildWatcherTriggers:
+    def test_a_watcher_is_stored_as_a_python_dag_stores_it(self):
+        python_dag = _python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv", 2))])
+        expected = DagSerialization.to_dict(python_dag)["dag"]["timetable"]["__var"]["asset_condition"]
+        dag = _sdk_dag(python_dag)
+        _schedule_watchers(dag)[0]["trigger"] = {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
+        }
+
+        proc = _parse(dag)
+
+        assert proc.parsing_result.import_errors is None
+        stored = _stored(proc, "watched")["timetable"]["__var"]["asset_condition"]
+        assert stored == expected
+        assert stored["objects"][0]["watchers"] == [
+            {
+                "name": "incoming",
+                "trigger": {
+                    "classpath": FILE_DELETE,
+                    "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
+                },
+            }
+        ]
+
+    def test_a_wrapper_is_stored_as_the_trigger_it_wraps_with_its_queue(self):
+        from airflow.providers.common.messaging.triggers.msg_queue import MessageQueueTrigger
+
+        wrapper = MessageQueueTrigger(
+            scheme="sqs", sqs_queue=SQS_QUEUE, aws_conn_id="aws_default", queue="fast"
+        )
+        python_dag = _python_dag("watched", schedule=[_watching(wrapper)])
+        expected = DagSerialization.to_dict(python_dag)["dag"]["timetable"]["__var"]["asset_condition"]
+        dag = _sdk_dag(python_dag)
+        _schedule_watchers(dag)[0]["trigger"] = {
+            "classpath": MESSAGE_QUEUE,
+            "kwargs": {"scheme": "sqs", "sqs_queue": SQS_QUEUE, "aws_conn_id": "aws_default"},
+            "queue": "fast",
+        }
+
+        proc = _parse(dag)
+
+        assert proc.parsing_result.import_errors is None
+        [watcher] = _stored_watchers(proc, "watched")
+        assert watcher["trigger"]["classpath"] == "airflow.providers.amazon.aws.triggers.sqs.SqsSensorTrigger"
+        assert watcher["trigger"]["queue"] == "fast"
+        assert _stored(proc, "watched")["timetable"]["__var"]["asset_condition"] == expected
+
+    def test_the_arguments_of_a_reference_are_constructed_with_the_python_values(self):
+        dag = _sdk_dag(_python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+        _schedule_watchers(dag)[0]["trigger"] = {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": {"__type": "timedelta", "__var": 3}},
+        }
+
+        with patch.object(FileDeleteTrigger, "__init__", autospec=True, return_value=None) as init:
+            with patch.object(FileDeleteTrigger, "serialize", autospec=True, return_value=(FILE_DELETE, {})):
+                _parse(dag)
+
+        assert init.call_args.kwargs == {
+            "filepath": "/tmp/in.csv",
+            "poke_interval": datetime.timedelta(seconds=3),
+        }
+
+    def test_every_asset_a_watcher_sits_in_is_built(self):
+        scheduled = _watching(FileDeleteTrigger("/tmp/in.csv"), name="in")
+        produced = Asset(
+            "made",
+            "gs://b/made",
+            watchers=[AssetWatcher(name="made", trigger=FileDeleteTrigger("/tmp/out.csv"))],
+        )
+        dag = _sdk_dag(_python_dag("watched", schedule=[scheduled], outlets=[produced]))
+        _schedule_watchers(dag)[0]["trigger"] = {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/in.csv"},
+            "queue": "a",
+        }
+        dag.data["dag"]["tasks"][0]["__var"]["outlets"][0]["__var"]["watchers"][0]["trigger"] = {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/out.csv"},
+            "queue": "b",
+        }
+
+        proc = _parse(dag)
+
+        assert proc.parsing_result.import_errors is None
+        [call] = InProcessSidecar.instances[0].calls
+        assert sorted(r.location for r in call.requests if r.type == "BuildWatcherTrigger") == [
+            "/tasks/0/__var/outlets/0/__var/watchers/0/trigger",
+            "/timetable/__var/asset_condition/objects/0/watchers/0/trigger",
+        ]
+        assert _stored_watchers(proc, "watched")[0]["trigger"]["queue"] == "a"
+        outlet = _stored(proc, "watched")["tasks"][0]["__var"]["outlets"][0]["__var"]
+        assert outlet["watchers"][0]["trigger"]["queue"] == "b"
+
+    def test_the_same_trigger_in_many_places_and_dags_is_one_request(self):
+        dags = []
+        for dag_id in ("north", "south"):
+            dag = _sdk_dag(
+                _python_dag(
+                    dag_id,
+                    schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))],
+                    outlets=[_watching(FileDeleteTrigger("/tmp/in.csv"))],
+                )
+            )
+            dags.append(dag)
+
+        proc = _parse(*dags)
+
+        [call] = InProcessSidecar.instances[0].calls
+        assert [r.type for r in call.requests].count("BuildWatcherTrigger") == 1
+        assert proc.parsing_result.import_errors is None
+        assert [d.dag_id for d in proc.parsing_result.serialized_dags] == ["north", "south"]
+
+    def test_an_asset_without_watchers_asks_for_no_trigger(self):
+        proc = _parse(_sdk_dag(_python_dag("plain", schedule=[Asset("orders", "gs://b/orders")])))
+
+        [call] = InProcessSidecar.instances[0].calls
+        assert [r.type for r in call.requests] == ["NormalizeAssetUri"]
+        assert proc.parsing_result.import_errors is None
+
+    def test_a_class_that_is_not_an_event_trigger_is_an_import_error_for_its_dag_only(self):
+        bad = _sdk_dag(_python_dag("bad", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+        _schedule_watchers(bad)[0]["trigger"] = {
+            "classpath": "airflow.providers.standard.triggers.file.FileTrigger",
+            "kwargs": {"filepath": "/tmp/in.csv"},
+        }
+        good = _sdk_dag(_python_dag("good", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+
+        with patch.object(FileTrigger, "__init__", autospec=True) as init:
+            proc = _parse(bad, good)
+
+        init.assert_not_called()
+        assert [d.dag_id for d in proc.parsing_result.serialized_dags] == ["good"]
+        assert proc.parsing_result.import_errors == {
+            "dag.native": "SidecarRequestFailed: Invalid asset watcher at "
+            "/timetable/__var/asset_condition/objects/0/watchers/0/trigger: "
+            "TypeError: airflow.providers.standard.triggers.file.FileTrigger is not a BaseEventTrigger, "
+            "which an asset watcher needs"
+        }
+
+    @pytest.mark.parametrize(
+        ("trigger", "error"),
+        [
+            pytest.param(
+                {"classpath": "no_such_package.Trigger", "kwargs": {}},
+                "ModuleNotFoundError: No module named 'no_such_package'",
+                id="unknown module",
+            ),
+            pytest.param(
+                {"classpath": FILE_DELETE, "kwargs": {"filepath": {"a": 1}}},
+                "ValueError: filepath: a map must be wrapped as",
+                id="an unwrapped map",
+            ),
+            pytest.param(
+                {
+                    "classpath": FILE_DELETE,
+                    "kwargs": {"filepath": "/tmp/in.csv", "bogus": {"__type": "set", "__var": []}},
+                },
+                "ValueError: bogus: the value type 'set' is not supported",
+                id="an unsupported value",
+            ),
+            pytest.param(
+                {"classpath": FILE_DELETE, "kwargs": {"filepath": "/tmp/in.csv"}, "queue": "a"},
+                None,
+                id="valid",
+            ),
+        ],
+    )
+    def test_a_trigger_that_cannot_be_built_is_an_import_error_with_the_reason(self, trigger, error):
+        dag = _sdk_dag(_python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+        _schedule_watchers(dag)[0]["trigger"] = trigger
+
+        proc = _parse(dag)
+
+        if error is None:
+            assert proc.parsing_result.import_errors is None
+            return
+        [message] = proc.parsing_result.import_errors.values()
+        assert message.startswith("SidecarRequestFailed: Invalid asset watcher at ")
+        assert error in message
+
+    @pytest.mark.parametrize(
+        ("watchers", "message"),
+        [
+            pytest.param(
+                "not a list",
+                "Invalid asset at /timetable/__var/asset_condition/objects/0: watchers must be a list",
+                id="not a list",
+            ),
+            pytest.param(["nope"], "a watcher needs a name", id="not a map"),
+            pytest.param([{"trigger": {"classpath": FILE_DELETE}}], "a watcher needs a name", id="no name"),
+            pytest.param(
+                [{"name": "", "trigger": {"classpath": FILE_DELETE}}],
+                "a watcher needs a name",
+                id="empty name",
+            ),
+            pytest.param([{"name": "w"}], "a watcher needs a trigger", id="no trigger"),
+            pytest.param(
+                [{"name": "w", "trigger": "x.Y"}], "a watcher needs a trigger", id="trigger not a map"
+            ),
+            pytest.param(
+                [{"name": "w", "trigger": {"kwargs": {}}}],
+                "a trigger needs the classpath of its class",
+                id="no classpath",
+            ),
+            pytest.param(
+                [{"name": "w", "trigger": {"classpath": 5}}],
+                "a trigger needs the classpath of its class",
+                id="classpath not a string",
+            ),
+            pytest.param(
+                [{"name": "w", "trigger": {"classpath": FILE_DELETE, "kwargs": []}}],
+                "the kwargs of a trigger must be a map",
+                id="kwargs not a map",
+            ),
+            pytest.param(
+                [{"name": "w", "trigger": {"classpath": FILE_DELETE, "queue": 5}}],
+                "the queue of a trigger must be a string",
+                id="queue not a string",
+            ),
+        ],
+    )
+    def test_a_watcher_that_is_not_the_shape_an_sdk_writes_is_an_import_error(self, watchers, message):
+        dag = _sdk_dag(_python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+        dag.data["dag"]["timetable"]["__var"]["asset_condition"]["objects"][0]["watchers"] = watchers
+
+        proc = _parse(dag)
+
+        [error] = proc.parsing_result.import_errors.values()
+        assert error.startswith("ValueError: ")
+        assert message in error
+        assert proc.parsing_result.serialized_dags == []
+
+    def test_a_trigger_without_kwargs_is_built_without_arguments(self):
+        dag = _sdk_dag(_python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+        _schedule_watchers(dag)[0]["trigger"] = {"classpath": FILE_DELETE}
+
+        proc = _parse(dag)
+
+        [error] = proc.parsing_result.import_errors.values()
+        assert "TypeError" in error
+        assert "filepath" in error
+
+    def test_the_watchers_of_the_sdk_are_listed_with_where_they_sit(self):
+        dag = _sdk_dag(_python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+
+        [found] = list(iter_watcher_triggers(dag.data["dag"]))
+
+        assert found.location == "/timetable/__var/asset_condition/objects/0/watchers/0/trigger"
+        assert (found.classpath, found.queue) == (FILE_DELETE, None)
+        assert found.kwargs == {"filepath": "/tmp/in.csv", "poke_interval": 5.0}
+        assert found.watcher is _schedule_watchers(dag)[0]
+
+    @pytest.mark.db_test
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_the_trigger_rows_are_the_ones_a_python_dag_gets(self, session):
+        from airflow.dag_processing.collection import DagModelOperation
+        from airflow.models.asset import AssetModel
+
+        python_dag = _python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv", 2))])
+        dag = _sdk_dag(python_dag)
+        _schedule_watchers(dag)[0]["trigger"] = {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
+            "queue": "fast",
+        }
+        proc = _parse(dag)
+        dags = {d.dag_id: d for d in proc.parsing_result.serialized_dags}
+
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags["watched"].is_paused = False
+        orm_dags["watched"].is_stale = False
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        [trigger] = session.scalars(select(AssetModel)).one().triggers
+        assert (trigger.classpath, trigger.kwargs) == (
+            FILE_DELETE,
+            {"filepath": "/tmp/in.csv", "poke_interval": 2},
+        )
+
+
 class TestDeclaredAssets:
     def test_each_asset_is_found_at_the_pointer_it_is_reported_with(self):
         a, b = Asset("a"), Asset("b")
@@ -594,3 +903,32 @@ class TestRealSidecar:
         ]
         assert {d["dependency_type"] for d in stored.data["dag"]["dag_dependencies"]} == {"asset"}
         assert len(stored.data["dag"]["dag_dependencies"]) == 3
+
+    def test_the_watchers_of_a_file_are_built_by_the_sidecar(self, tmp_path):
+        dag = _sdk_dag(_python_dag("watched", schedule=[_watching(FileDeleteTrigger("/tmp/in.csv"))]))
+        _schedule_watchers(dag)[0]["trigger"] = {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
+            "queue": "fast",
+        }
+
+        with fake_coordinator(), patch.object(FakeCoordinator, "parse_dag", autospec=True) as parse_dag:
+            parse_dag.side_effect = play_runtime(
+                lambda request, comms: DagFileParsingResult(fileloc=request.file, serialized_dags=[dag])
+            )
+            result = LangSDKDagFileProcessorProcess.run(
+                path=write_native_file(tmp_path / "dag.native"),
+                bundle_path=tmp_path,
+                bundle_name=BUNDLE_NAME,
+                dag_file_rel_path="dag.native",
+                logger=structlog.get_logger(),
+            )
+
+        assert result.import_errors is None
+        [stored] = result.serialized_dags
+        [watcher] = stored.data["dag"]["timetable"]["__var"]["asset_condition"]["objects"][0]["watchers"]
+        assert watcher["trigger"] == {
+            "classpath": FILE_DELETE,
+            "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
+            "queue": "fast",
+        }

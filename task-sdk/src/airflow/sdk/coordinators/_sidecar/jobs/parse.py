@@ -29,6 +29,8 @@ to put the answer back. The sidecar does not read it.
 
 from __future__ import annotations
 
+import re
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -151,8 +153,55 @@ def _normalize_asset_uri(request: NormalizeAssetUri) -> NormalizedAssetUri:
     return NormalizedAssetUri(uri=_sanitize_uri(request.uri))
 
 
+def _build_watcher_trigger(request: BuildWatcherTrigger) -> BuiltWatcherTrigger:
+    """
+    Construct the trigger of an asset watcher and return the form a Python Dag stores for it.
+
+    The class must be a ``BaseEventTrigger``, which is checked before it is constructed. The constructor may
+    not warn that an argument the Dag author passed is deprecated. The stored queue is the one of the
+    reference, or the trigger's own when the reference has none, and the two may not differ.
+    """
+    from airflow.sdk._shared.module_loading import import_string
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+
+    # The parse sidecar runs in the Dag processor, which has airflow-core installed.
+    from airflow.serialization.encoders import encode_trigger  # noqa: SDK002
+    from airflow.triggers.base import BaseEventTrigger  # noqa: SDK002
+
+    trigger_class = import_string(request.classpath)
+    if not (isinstance(trigger_class, type) and issubclass(trigger_class, BaseEventTrigger)):
+        raise TypeError(f"{request.classpath} is not a BaseEventTrigger, which an asset watcher needs")
+    kwargs = decode_python_kwargs(request.kwargs)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        trigger = trigger_class(**kwargs)
+    if deprecation := _find_deprecated_argument(caught, kwargs):
+        raise ValueError(deprecation)
+    own_queue = getattr(trigger, "queue", None)
+    if request.queue is not None and own_queue is not None and request.queue != own_queue:
+        raise ValueError(f"The reference has the queue {request.queue!r} but its trigger has {own_queue!r}")
+    stored = encode_trigger(trigger)
+    if request.queue is not None:
+        stored["queue"] = request.queue
+    return BuiltWatcherTrigger(trigger=stored)
+
+
+def _find_deprecated_argument(caught: list[warnings.WarningMessage], kwargs: dict[str, Any]) -> str | None:
+    """Return the text of a warning that says an argument the author passed is deprecated."""
+    for item in caught:
+        text = str(item.message)
+        if (
+            issubclass(item.category, (DeprecationWarning, UserWarning))
+            and "deprecated" in text.lower()
+            and any(re.search(rf"\b{re.escape(name)}\b", text) for name in kwargs)
+        ):
+            return text
+    return None
+
+
 _REQUEST_HANDLERS: dict[type[Any], Callable[[Any], _Answer]] = {
     NormalizeAssetUri: _normalize_asset_uri,
+    BuildWatcherTrigger: _build_watcher_trigger,
 }
 """The function that answers each request type. A request of any other type gets an error."""
 
