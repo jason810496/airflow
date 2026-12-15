@@ -1081,6 +1081,90 @@ Two behaviors to note:
 * ``[state_store] clear_on_success`` removes all of a task instance's state store keys when the task
   succeeds, the same as for Python tasks.
 
+.. _typescript-sdk/resumable-jobs:
+
+Resumable jobs
+--------------
+
+A task that submits one external job, such as a Spark application or a cloud batch run, and waits for it loses track
+of the job when its worker dies, and the retry submits a second one. ``executeResumable`` keeps the job's ID in the
+:ref:`task state store <typescript-sdk/task-state-store>`, so the retry finds the job again. It does what Python's
+:class:`~airflow.sdk.ResumableJobMixin` does, and a TypeScript task and a Python task take the same steps. The task
+holds its worker slot while it waits for the job. See :ref:`concepts-resumable-tasks` for when a resumable task fits.
+
+Describe the job as an object with six methods, and return what ``executeResumable`` returns from the task:
+
+.. code-block:: typescript
+
+    import { Dag, executeResumable, type ResumableJob } from "@apache-airflow/ts-sdk";
+
+    const dag = new Dag("spark_example");
+
+    const sparkJob: ResumableJob<string, void> = {
+      submitJob: () => spark.submit(appSpec),
+      getJobStatus: (id) => spark.status(id),
+      isJobActive: (status) => status === "SUBMITTED" || status === "RUNNING",
+      isJobSucceeded: (status) => status === "FINISHED",
+      pollUntilComplete: (id) => spark.waitFor(id),
+      getJobResult: async () => undefined,
+    };
+
+    dag.task("run_spark", () => executeResumable(sparkJob, { externalIdKey: "spark_app_id" }))();
+
+The job ID can be any JSON value except ``null``. Statuses are the strings the external system returns.
+``pollUntilComplete`` returns when the job succeeds and throws when it fails, and it should check
+``getContext().signal`` to stop waiting when the task is cancelled or times out. ``getJobResult`` returns the task's
+result. The methods take no context argument, so call ``getContext()`` and ``getClient()`` inside them.
+
+An operator class (see :ref:`typescript-sdk/operators`) calls the same helper from ``execute``:
+
+.. code-block:: typescript
+
+    class SparkSubmit extends BaseOperator<void, void> {
+      execute() {
+        return executeResumable(sparkJob, { externalIdKey: "spark_app_id" });
+      }
+    }
+
+The first try submits the job, stores its ID, waits for it and returns its result. A retry reads the ID back and calls
+``getJobStatus``:
+
+* If ``isJobActive`` accepts the status, it waits for the job and returns its result.
+* If ``isJobSucceeded`` accepts the status, it returns the result without waiting.
+* For any other status, it resumes the job with ``resumeFailedJob`` when the job defines one and ``resumeOnRetry`` is
+  not ``false``. Otherwise it submits a new job and stores its ID.
+
+A ``getJobStatus`` call that throws fails the try, because a guess could start a second job.
+
+Add ``resumeFailedJob(id, status)`` when the external system can continue a failed job from where it stopped, such as a
+Databricks run repaired in place. It returns the ID to wait for: the same ID, or a new one when the system resumes under
+a new ID, which replaces the stored one. Return ``null`` to submit a new job instead. If it throws, the helper reads the
+job's status up to three times, ten seconds apart, in case the resume went through and only the reply was lost. A job
+that is running or has succeeded is then waited for, and one that still looks failed is submitted again. If the status
+cannot be read, the try fails with the error ``resumeFailedJob`` threw.
+
+``executeResumable`` takes these options:
+
+* ``externalIdKey`` is the state store key that holds the job ID. It defaults to ``"remote_job_id"``. Use a different
+  key for each job in a task, and do not rename a key on a deployed task, or the retry loses track of jobs already
+  running. ``"__airflow_durable__"`` is reserved, and ``executeResumable`` throws a ``RangeError`` for it.
+* ``durable`` defaults to ``true``. With ``false`` the helper only submits the job, waits for it and returns its
+  result. It keeps no job ID and no history, so a retry submits the job again.
+* ``resumeOnRetry`` defaults to ``true``. With ``false`` a retry never calls ``resumeFailedJob`` and submits a new job.
+
+Each try also records what it did under the ``__airflow_durable__`` key. When a retry reconnects to a running job, uses
+the result of a finished one or resumes a failed one, the Logs tab of the task instance shows a banner saying so, as it
+does for a Python task. A record that cannot be written is logged and does not fail the task.
+
+Three limits to know:
+
+* The helper reads the task state store of the running task instance, so it works inside a task only. Called anywhere
+  else it throws, unless ``durable`` is ``false``.
+* A worker that dies after the job is submitted and before its ID is stored leaves nothing to find, so the retry
+  submits the job again.
+* The ID expires like any other key written without a ``retention``. A ``retryDelay`` longer than the default
+  retention can lose it.
+
 .. _typescript-sdk/object-storage:
 
 Object storage

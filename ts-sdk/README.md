@@ -76,6 +76,7 @@ The [TypeScript SDK guide][guide] covers:
 | Task inputs, options, order-only dependencies, task groups, task loops, branching, triggering another Dag | [Declaring a Dag in TypeScript][declaring-a-dag-in-typescript] |
 | `approval` and `hitl` tasks that wait for a person                                                        | [Human-in-the-loop tasks][human-in-the-loop-tasks]             |
 | `getContext()`, `getClient()` and the `TaskClient`                                                        | [Writing tasks][writing-tasks]                                 |
+| `executeResumable`, which makes a retry reconnect to an external job instead of submitting it again       | [Resumable jobs][resumable-jobs]                               |
 | `ObjectStoragePath` and the storage package for S3, Google Cloud Storage and Azure                        | [Object storage][object-storage]                               |
 | Building a bundle with `airflow-ts-pack`                                                                  | [Building a bundle][building-a-bundle]                         |
 | Where to deploy a bundle, and the `NodeCoordinator` options                                               | [Deploying][deploying]                                         |
@@ -87,6 +88,7 @@ See [`example/`](https://github.com/apache/airflow/tree/main/ts-sdk/example) for
 [declaring-a-dag-in-typescript]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#declaring-a-dag-in-typescript
 [human-in-the-loop-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#human-in-the-loop-tasks
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#writing-tasks
+[resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#resumable-jobs
 [object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#object-storage
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#deploying
