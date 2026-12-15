@@ -30,6 +30,7 @@ import {
 } from "../../src/coordinator/mapped-args.js";
 import type { ArgBindingsResult } from "../../src/generated/supervisor.js";
 import { Dag, finalizeDag, getDagTaskMappings, type MappingRecord } from "../../src/sdk/dag.js";
+import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
 import { SkipError } from "../../src/sdk/skip.js";
 
 type Resolved = ArgBindingsResult["bindings"][number];
@@ -118,6 +119,30 @@ describe("finishBindings", () => {
 
       expect(finished).toEqual({ name: "row", kind: "literal", value: "A" });
       expect(calls).toEqual(["trim  a ", "upper a"]);
+    });
+
+    it("hands a function the instance a path envelope stands for", () => {
+      const seen: unknown[] = [];
+      const record = recordOf((dag, src) => {
+        dag
+          .task("t", async ({ row }: { row: string }) => row)
+          .expand({
+            row: src.map((v) => {
+              seen.push(v);
+              return v;
+            }),
+          });
+      });
+      const envelope = {
+        __classname__: "airflow.sdk.io.path.ObjectStoragePath",
+        __version__: 1,
+        __data__: { path: "s3://c@b/k", conn_id: "c", kwargs: {} },
+      };
+
+      finishBindings([literal("row", envelope, { apply_map: true })], record);
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toBeInstanceOf(ObjectStoragePath);
     });
 
     it("applies each argument's functions to that argument only", () => {

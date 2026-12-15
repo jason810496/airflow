@@ -21,11 +21,31 @@ import type { JsonValue } from "./client-types.js";
 import { isPlainRecord } from "./dag.js";
 
 /**
+ * Marks a class whose instances cross the supervisor boundary as a Python serde envelope. A
+ * `toJSON` hook would also turn a `Date` into a string, so `toPlainJson` honours only this one.
+ */
+export const ENCODE_ENVELOPE = Symbol.for("@apache-airflow/ts-sdk.encodeEnvelope");
+
+/** A value that writes itself as the plain JSON its Python counterpart's serde expects. */
+export interface EnvelopeEncodable {
+  [ENCODE_ENVELOPE](): JsonValue;
+}
+
+function isEnvelopeEncodable(value: unknown): value is EnvelopeEncodable {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Partial<EnvelopeEncodable>)[ENCODE_ENVELOPE] === "function"
+  );
+}
+
+/**
  * Copy a value as plain JSON, without the `{__type, __var}` wrapper of Dag serialization.
  * It checks a literal argument, which Python writes as it is and the runtime hands to the
  * handler undecoded, and each request to the supervisor, such as an XCom push.
  *
- * A value JSON cannot carry, such as a `Date` or a `Map`, is rejected with a `TypeError`
+ * A value that writes itself as an envelope, such as an `ObjectStoragePath`, is replaced by it.
+ * Any other value JSON cannot carry, such as a `Date` or a `Map`, is rejected with a `TypeError`
  * rather than reaching the other side as something else.
  */
 export function toPlainJson(value: unknown, label: string, path = ""): JsonValue {
@@ -42,6 +62,7 @@ export function toPlainJson(value: unknown, label: string, path = ""): JsonValue
     }
     return copy;
   }
+  if (isEnvelopeEncodable(value)) return toPlainJson(value[ENCODE_ENVELOPE](), label, path);
   const where = path ? ` at ${path}` : "";
   throw new TypeError(
     `${label} holds ${describeType(value)}${where}, which JSON cannot carry; pass a string, a ` +

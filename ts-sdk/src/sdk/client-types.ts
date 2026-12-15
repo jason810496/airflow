@@ -17,6 +17,8 @@
  * under the License.
  */
 
+import type { EnvelopeEncodable } from "./plain-json.js";
+
 /** JSON-compatible value accepted by Airflow for XCom payloads. */
 export type JsonValue =
   string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -29,20 +31,25 @@ export type JsonValue =
  * and so never matches `JsonValue`'s object arm. An object survives only if
  * every property does, which leaves types JSON cannot carry — a `Date`, a
  * method — as `never`.
+ *
+ * A class that encodes itself as a serde envelope, such as `ObjectStoragePath`, is the exception.
  */
 export type JsonCompatible<T> = T extends JsonValue
   ? T
-  : // A function is an object with no keys, so it would otherwise map to `{}`
-    // and take every method of a class along with it.
-    T extends (...args: never[]) => unknown
-    ? never
-    : T extends readonly (infer TElement)[]
-      ? readonly JsonCompatible<TElement>[]
-      : T extends object
-        ? T extends { [K in keyof T]: JsonCompatible<T[K]> }
-          ? { [K in keyof T]: JsonCompatible<T[K]> }
-          : never
-        : never;
+  : // A class that writes itself as a serde envelope, such as `ObjectStoragePath`, is carried too.
+    T extends EnvelopeEncodable
+    ? T
+    : // A function is an object with no keys, so it would otherwise map to `{}`
+      // and take every method of a class along with it.
+      T extends (...args: never[]) => unknown
+      ? never
+      : T extends readonly (infer TElement)[]
+        ? readonly JsonCompatible<TElement>[]
+        : T extends object
+          ? T extends { [K in keyof T]: JsonCompatible<T[K]> }
+            ? { [K in keyof T]: JsonCompatible<T[K]> }
+            : never
+          : never;
 
 /**
  * Options for pulling an XCom value.

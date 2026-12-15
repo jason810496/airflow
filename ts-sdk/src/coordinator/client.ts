@@ -32,6 +32,7 @@ import type {
 } from "../sdk/client-types.js";
 import { NEVER_EXPIRE } from "../sdk/client-types.js";
 import { ConnectionNotFoundError, VariableNotFoundError } from "../sdk/client.js";
+import { decodeEnvelopes } from "../sdk/envelope.js";
 import { holdsXComSequence, materializeXComSequences } from "./xcom-sequence.js";
 import type {
   GetVariable,
@@ -136,7 +137,10 @@ function fromWirePreviousDagRun(body: PrevSuccessfulDagRunResult): PreviousSucce
 /** The outcome of an XCom pull, keeping an absent row distinct from a stored null. */
 export interface XComEntry {
   readonly found: boolean;
-  /** `null` both for a stored null and for an absent row. */
+  /**
+   * `null` both for a stored null and for an absent row. A Python serde envelope of a class the SDK
+   * knows, such as an `ObjectStoragePath`, is already the instance it stands for.
+   */
   readonly value: JsonValue;
 }
 
@@ -471,7 +475,7 @@ export function createCoordinatorClient(
           found: true,
           // A row storing null arrives as an XComResult carrying null, so the
           // result frame decides `found` rather than the value.
-          value: (body!.value ?? null) as JsonValue,
+          value: decodeEnvelopes((body!.value ?? null) as JsonValue) as JsonValue,
         }),
         XCOM_ABSENT_POLICY,
       );
@@ -512,7 +516,10 @@ export function createCoordinatorClient(
         "GetXComSequenceItem",
         "XComSequenceIndexResult",
         msg,
-        (body) => ({ found: true, value: (body!.root ?? null) as JsonValue }),
+        (body) => ({
+          found: true,
+          value: decodeEnvelopes((body!.root ?? null) as JsonValue) as JsonValue,
+        }),
         XCOM_ABSENT_POLICY,
       );
       return entry ?? XCOM_ABSENT;
@@ -536,7 +543,7 @@ export function createCoordinatorClient(
         "GetXComSequenceSlice",
         "XComSequenceSliceResult",
         msg,
-        (body) => (body!.root ?? []) as JsonValue[],
+        (body) => decodeEnvelopes((body!.root ?? []) as JsonValue) as JsonValue[],
         "throw",
       );
       return values!;

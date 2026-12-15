@@ -26,6 +26,7 @@ import {
   serializeValue,
   unwrapTypeEncoding,
 } from "../../src/coordinator/serde.js";
+import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
 import {
   Dag,
   Label,
@@ -462,6 +463,28 @@ describe("serializeDag", () => {
         { name: "options", kind: "literal", value: { retry: { count: 2 } } },
         { name: "rows", kind: "literal", value: [{ n: 1 }] },
         { name: "cursor", kind: "literal", value: null },
+      ]);
+    });
+
+    it("binds a path as the envelope Python's ObjectStoragePath writes", () => {
+      const dag = new Dag("d");
+      const load = dag.task("load", async (_: { dest: ObjectStoragePath }) => undefined);
+      load({ dest: new ObjectStoragePath("s3://aws_default@bucket/key/a.json") });
+
+      expect(taskMap(serializeDag(dag, "", ".") as Json).get("load")!["_arg_bindings"]).toEqual([
+        {
+          name: "dest",
+          kind: "literal",
+          value: {
+            __classname__: "airflow.sdk.io.path.ObjectStoragePath",
+            __version__: 1,
+            __data__: {
+              path: "s3://aws_default@bucket/key/a.json",
+              conn_id: "aws_default",
+              kwargs: {},
+            },
+          },
+        },
       ]);
     });
 

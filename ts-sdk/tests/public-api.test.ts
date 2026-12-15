@@ -37,6 +37,8 @@ import type {
   LoopRef,
   MappedTaskRef,
   Node,
+  ObjectStoragePathEnvelope,
+  ObjectStoragePathOptions,
   OperatorTask,
   OwnerLinks,
   Param,
@@ -79,6 +81,7 @@ import {
   isWeightRule,
   Label,
   NEVER_EXPIRE,
+  ObjectStoragePath,
   SkipError,
   SUPERVISOR_API_VERSION,
   TaskHandler,
@@ -810,6 +813,34 @@ describe("public API", () => {
       void client.taskStateStore.set("k", null);
     };
     void checksClientValues;
+  });
+
+  it("exports ObjectStoragePath as a value a task can take, return and push", () => {
+    const path = new ObjectStoragePath("s3://aws_default@bucket/key/a.json", {
+      storageOptions: { anon: true },
+    });
+    expectTypeOf<ObjectStoragePathOptions>().toEqualTypeOf<{
+      connId?: string;
+      storageOptions?: Record<string, unknown>;
+    }>();
+    expectTypeOf(path.toJSON()).toEqualTypeOf<ObjectStoragePathEnvelope>();
+    expectTypeOf<ObjectStoragePathEnvelope["__version__"]>().toEqualTypeOf<1>();
+    expectTypeOf(ObjectStoragePath.fromJSON).returns.toEqualTypeOf<ObjectStoragePath>();
+    expect(path.parent.join("a.json").toString()).toBe(path.toString());
+
+    // Never invoked: only the types are checked. A path is no JSON by type, yet it is a literal
+    // input and an XCom value, while a Date still is neither.
+    const checksPathValues = (client: TaskClient) => {
+      const dag = new Dag("object_storage_dag");
+      const make = dag.task("make", async (): Promise<ObjectStoragePath> => path);
+      const consume = dag.task("consume", async (_: { dest: ObjectStoragePath }) => undefined);
+      consume({ dest: make() });
+      consume({ dest: path });
+      void client.setXCom({ key: "files", value: { files: [path] } });
+      // @ts-expect-error a Date has no JSON form and encodes no envelope.
+      void client.setXCom({ key: "at", value: { at: new Date() } });
+    };
+    void checksPathValues;
   });
 
   it("exports what task mapping needs", () => {

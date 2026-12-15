@@ -38,6 +38,7 @@ import type {
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { isPlainRecord, type MappingRecord } from "../sdk/dag.js";
+import { decodeEnvelopes } from "../sdk/envelope.js";
 import { errorMessage } from "../sdk/error-message.js";
 import { getMapFunctions, type MapFunction } from "../sdk/mapping.js";
 import { describeType } from "../sdk/plain-json.js";
@@ -203,7 +204,8 @@ export function finishBindings(
     }
     const name = binding.name;
     const fromKwargs = binding.spread === true || binding.kwarg != null;
-    let value: unknown = binding.value ?? null;
+    // Decoded first, so a `map` function sees a path as the instance it stands for.
+    let value: unknown = decodeEnvelopes((binding.value ?? null) as JsonValue);
     if (binding.apply_map === true) {
       if (fromKwargs) {
         kwargsItem ??= {

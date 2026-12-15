@@ -20,11 +20,13 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { ConnectionNotFoundError } from "../../src/sdk/client.js";
 import { NEVER_EXPIRE } from "../../src/sdk/client-types.js";
+import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
 import {
   createCoordinatorClient,
   type CoordinatorClientOptions,
 } from "../../src/coordinator/client.js";
 import type { CommChannel } from "../../src/coordinator/comm-channel.js";
+import { decodePayload, encodeRequest } from "../../src/coordinator/frames.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
 import type { DagRun, TaskContext } from "../../src/sdk/task.js";
@@ -323,6 +325,68 @@ describe("getXComEntry", () => {
     const c = client([{ body: { type: "XComResult", key: "k", value: false } }]);
     // `false` also pins that getXCom's `?? null` does not flatten a falsy value.
     expect(await c.getXCom({ key: "k", taskId: "up" })).toBe(false);
+  });
+});
+
+const PATH_ENVELOPE = {
+  __classname__: "airflow.sdk.io.path.ObjectStoragePath",
+  __version__: 1,
+  __data__: { path: "s3://aws_default@demo/reports/a.json", conn_id: "aws_default", kwargs: {} },
+};
+
+describe("an ObjectStoragePath as an XCom value", () => {
+  const OTHER_ENVELOPE = { __classname__: "datetime.datetime", __version__: 2, __data__: {} };
+
+  it("is what getXCom returns for the envelope Python pushed", async () => {
+    const c = client([{ body: { type: "XComResult", key: "k", value: PATH_ENVELOPE } }]);
+
+    const value = await c.getXCom({ key: "k", taskId: "up" });
+
+    expect(value).toBeInstanceOf(ObjectStoragePath);
+    expect(String(value)).toBe("s3://aws_default@demo/reports/a.json");
+  });
+
+  it("is found by getXComEntry, even inside a list", async () => {
+    const c = client([{ body: { type: "XComResult", key: "k", value: [PATH_ENVELOPE] } }]);
+
+    const entry = await c.getXComEntry({ key: "k", taskId: "up" });
+
+    expect(entry.found).toBe(true);
+    expect((entry.value as unknown[])[0]).toBeInstanceOf(ObjectStoragePath);
+  });
+
+  it("leaves an envelope of another class as the object it arrived as", async () => {
+    const c = client([{ body: { type: "XComResult", key: "k", value: OTHER_ENVELOPE } }]);
+
+    expect(await c.getXCom({ key: "k", taskId: "up" })).toEqual(OTHER_ENVELOPE);
+  });
+
+  it("is read from a sequence item and a sequence slice", async () => {
+    const c = client([
+      { body: { type: "XComSequenceIndexResult", root: PATH_ENVELOPE } },
+      { body: { type: "XComSequenceSliceResult", root: [PATH_ENVELOPE, 3] } },
+    ]);
+    const opts = { key: "return_value", taskId: "up" };
+
+    expect((await c.getXComSequenceItem({ ...opts, offset: 0 })).value).toBeInstanceOf(
+      ObjectStoragePath,
+    );
+    const [first, second] = await c.getXComSequenceSlice(opts);
+    expect(first).toBeInstanceOf(ObjectStoragePath);
+    expect(second).toBe(3);
+  });
+
+  it("is sent by setXCom as the envelope Python reads", async () => {
+    const { client: c, sent } = recordingClient();
+
+    await c.setXCom({
+      key: "return_value",
+      value: { files: [new ObjectStoragePath("s3://aws_default@demo/reports/a.json")] },
+    });
+
+    // What the supervisor reads is the frame the request is written as.
+    const frame = decodePayload(encodeRequest(0, sent[0]).subarray(4));
+    expect(frame.body).toMatchObject({ type: "SetXCom", value: { files: [PATH_ENVELOPE] } });
   });
 });
 

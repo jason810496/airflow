@@ -28,6 +28,7 @@ import { Bundle } from "../../src/sdk/bundle.js";
 import type { GetXComOpts } from "../../src/sdk/client-types.js";
 import { ArgBindingFailure } from "../../src/coordinator/mapped-args.js";
 import { Dag, finalizeDag, getDagTaskMappings, type MappingRecord } from "../../src/sdk/dag.js";
+import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 
 function literal(name: string, value: unknown, extra: Record<string, unknown> = {}) {
@@ -95,6 +96,23 @@ describe("a native task's bound arguments", () => {
     await handler(args as never);
 
     expect(seen).toEqual([7]);
+  });
+});
+
+const PATH_ENVELOPE = {
+  __classname__: "airflow.sdk.io.path.ObjectStoragePath",
+  __version__: 1,
+  __data__: { path: "s3://aws_default@demo/reports/a.json", conn_id: "aws_default", kwargs: {} },
+};
+
+describe("an ObjectStoragePath argument", () => {
+  it("is bound from a literal envelope", async () => {
+    const { args } = await bind([literal("dest", PATH_ENVELOPE)]);
+
+    const { dest } = args as { dest: ObjectStoragePath };
+    expect(dest).toBeInstanceOf(ObjectStoragePath);
+    expect(dest.connId).toBe("aws_default");
+    expect(dest.key).toBe("reports/a.json");
   });
 });
 

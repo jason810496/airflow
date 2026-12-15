@@ -26,6 +26,7 @@ export { TaskHandler } from "./sdk/task-handler.js";
 export { withArgNames } from "./sdk/arg-names.js";
 export { getClient, getContext, getParams, TaskTimeoutError } from "./sdk/task.js";
 export { getLoop } from "./sdk/loop.js";
+export { ObjectStoragePath } from "./sdk/object-storage-path.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
 export { SkipError } from "./sdk/skip.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
@@ -70,6 +71,10 @@ export type {
   ZipOptions,
   ZipSource,
 } from "./sdk/mapping.js";
+export type {
+  ObjectStoragePathEnvelope,
+  ObjectStoragePathOptions,
+} from "./sdk/object-storage-path.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
   ConnectionResult,

@@ -48,6 +48,7 @@ import type {
   XComSequenceArgBinding,
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
+import { decodeEnvelopes } from "../sdk/envelope.js";
 import type { XComSequence } from "../sdk/xcom-sequence.js";
 
 /** The kinds this SDK binds. The supervisor's sidecar resolves `param` and `kwargs` into these first. */
@@ -169,9 +170,9 @@ export async function resolveArgs(
   return { args: makeArgsProxy(names, byFold, new Map(entries), deps), names };
 }
 
-/** Airflow omits `value` for a literal whose value is null. */
+/** Airflow omits `value` for a literal whose value is null. A serde envelope arrives decoded. */
 function literalValue(value: unknown): JsonValue {
-  return (value ?? null) as JsonValue;
+  return decodeEnvelopes((value ?? null) as JsonValue) as JsonValue;
 }
 
 /**
