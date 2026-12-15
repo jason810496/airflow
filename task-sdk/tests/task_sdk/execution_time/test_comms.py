@@ -30,6 +30,7 @@ from unittest import mock
 import msgspec
 import pytest
 import structlog
+from pydantic import TypeAdapter
 
 from airflow.sdk import timezone
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
@@ -40,8 +41,12 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetVariable,
     MaskSecret,
+    RenderedTemplateFieldsResult,
+    RenderTemplateFields,
     SetXCom,
     StartupDetails,
+    ToSupervisor,
+    ToTask,
     VariableResult,
     _RequestFrame,
     _ResponseFrame,
@@ -121,6 +126,26 @@ class TestCommsModels:
     def test_set_xcom_resolved_map_index(self, map_index, expected):
         msg = SetXCom(key="k", value=1, dag_id="d", run_id="r", task_id="t", map_index=map_index)
         assert msg.resolved_map_index == expected
+
+    @pytest.mark.parametrize(
+        ("union", "body"),
+        [
+            pytest.param(
+                ToSupervisor,
+                RenderTemplateFields(values={"path": "{{ ds }}", "rows": [1, {"on": True}], "none": None}),
+                id="request",
+            ),
+            pytest.param(
+                ToTask,
+                RenderedTemplateFieldsResult(values={"path": "2024-12-01", "rows": [1, {"on": True}]}),
+                id="result",
+            ),
+        ],
+    )
+    def test_template_render_message_round_trip(self, union, body):
+        wire = msgspec.msgpack.decode(msgspec.msgpack.encode(body.model_dump(mode="json")))
+
+        assert TypeAdapter(union).validate_python(wire) == body
 
 
 class TestCommsDecoder:

@@ -31,6 +31,8 @@ New bodies in this version:
 - ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
 - ``ArgBindingsFailed``: the supervisor's reply to ``ResolveArgBindings`` when they cannot be resolved,
   with how to end the task.
+- ``RenderTemplateFields``: a runtime sends the literal values of its template fields to have them rendered.
+- ``RenderedTemplateFieldsResult``: the supervisor's reply to ``RenderTemplateFields``, with the rendered values.
 """
 
 from __future__ import annotations

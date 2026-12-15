@@ -44,6 +44,7 @@ from task_sdk import FAKE_BUNDLE, make_client
 from uuid6 import uuid7
 
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
+from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
@@ -65,6 +66,11 @@ from airflow.sdk.coordinators._sidecar.comms import (
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
+from airflow.sdk.coordinators._sidecar.jobs.render import (
+    RenderedValues,
+    RenderTemplateFieldsCall,
+    TemplateRenderError,
+)
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
@@ -89,6 +95,7 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    RenderTemplateFields,
     ResolveArgBindings,
     RetryTask,
     SetTaskStateStore,
@@ -3279,6 +3286,163 @@ class TestPopenActivitySubprocessMappedArguments:
         assert sidecar.calls == []
         body = _sent_body(proc)
         assert (body["type"], body["outcome"]) == ("ArgBindingsFailed", "fail_without_retry")
+
+
+class TestPopenActivitySubprocessRenderTemplateFields:
+    """The supervisor has the Python sidecar render a runtime's template fields, and stores them for display."""
+
+    @pytest.fixture
+    def make_proc(self, make_ti_context):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(
+            sidecar: Any = None,
+            *,
+            started: bool = True,
+            is_dag_definition: bool = True,
+            ti_start_date: datetime | None = None,
+        ) -> tuple[_PopenActivitySubprocess, Any, TIRunContext]:
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=MagicMock(spec=Client),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+                is_dag_definition=is_dag_definition,
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            if sidecar is None:
+                sidecar = _InProcessXComBackend(BaseXCom)
+            proc._sidecar_client = sidecar  # type: ignore[assignment]
+            ti_context = make_ti_context(dag_id=ti.dag_id, run_id=ti.run_id)
+            ti_context = ti_context.model_copy(update={"start_date": ti_start_date})
+            if started:
+                proc._prepare_ti_context(ti, ti_context)
+            procs.append(proc)
+            return proc, sidecar, ti_context
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    @staticmethod
+    def _stored(proc: _PopenActivitySubprocess) -> list[dict[str, Any]]:
+        set_rtif = cast("MagicMock", proc.client).task_instances.set_rtif
+        return [call.args[1] for call in set_rtif.call_args_list]
+
+    @pytest.mark.parametrize("is_dag_definition", [True, False], ids=["dag-definition", "python-dag"])
+    def test_renders_the_values_in_the_template_context_of_the_task(self, make_proc, is_dag_definition):
+        proc, sidecar, ti_context = make_proc(is_dag_definition=is_dag_definition)
+
+        proc._handle_request(
+            RenderTemplateFields(values={"path": "out/{{ run_id }}/{{ ti.task_id }}.csv", "rows": 3}), log, 7
+        )
+
+        assert _sent_body(proc) == {
+            "type": "RenderedTemplateFieldsResult",
+            "values": {"path": "out/run_1/task_1.csv", "rows": 3},
+        }
+        assert self._stored(proc) == [{"path": "out/run_1/task_1.csv", "rows": 3}]
+        cast("MagicMock", proc.client).task_instances.set_rtif.assert_called_once_with(proc.id, ANY)
+        [call] = sidecar.calls
+        assert isinstance(call, RenderTemplateFieldsCall)
+        assert (call.ti, call.ti_context) == (proc.ti, ti_context)
+
+    def test_takes_the_task_instance_of_the_executors_workload(self, make_proc):
+        proc, sidecar, _ = make_proc()
+        ti = cast("TaskInstance", proc.ti)
+        proc.ti = TaskInstanceDTO(**ti.model_dump(), pool_slots=1, priority_weight=1)  # type: ignore[assignment]
+
+        proc._handle_request(RenderTemplateFields(values={"task": "{{ ti.task_id }}"}), log, 7)
+
+        assert _sent_body(proc) == {"type": "RenderedTemplateFieldsResult", "values": {"task": "task_1"}}
+        assert self._stored(proc) == [{"task": "task_1"}]
+        [call] = sidecar.calls
+        assert type(call.ti) is TaskInstance
+        assert call.ti == ti
+
+    def test_stores_the_masked_values_and_answers_with_the_rendered_ones(self, make_proc):
+        reply = RenderedValues(values={"token": "s3cret"}, rendered_fields={"token": "***"})
+        proc, _, _ = make_proc(_ScriptedSidecar(reply))
+
+        proc._handle_request(RenderTemplateFields(values={"token": "{{ var.value.token }}"}), log, 7)
+
+        assert _sent_body(proc)["values"] == {"token": "s3cret"}
+        assert self._stored(proc) == [{"token": "***"}]
+
+    def test_renders_with_the_start_date_of_a_task_that_resumed(self, make_proc):
+        resumed_at = datetime(2024, 12, 1, 1, 0, 5, tzinfo=UTC)
+        proc, sidecar, _ = make_proc(ti_start_date=resumed_at)
+
+        proc._handle_request(RenderTemplateFields(values={}), log, 7)
+
+        assert sidecar.calls[0].start_date == resumed_at
+
+    def test_renders_with_the_time_the_task_started_when_the_server_gives_none(self, make_proc):
+        before = datetime.now(tz=UTC)
+        proc, sidecar, _ = make_proc()
+
+        proc._handle_request(RenderTemplateFields(values={}), log, 7)
+        proc._handle_request(RenderTemplateFields(values={}), log, 8)
+
+        first, second = (call.start_date for call in sidecar.calls)
+        assert before <= first <= datetime.now(tz=UTC)
+        assert second == first
+
+    def test_keeps_the_fields_of_an_earlier_request(self, make_proc):
+        sidecar = _ScriptedSidecar(RenderedValues(values={"a": "1"}, rendered_fields={"a": "1"}))
+        proc, _, _ = make_proc(sidecar)
+        proc._handle_request(RenderTemplateFields(values={"a": "{{ 1 }}"}), log, 7)
+
+        sidecar.reply = RenderedValues(values={"b": "2"}, rendered_fields={"b": "2"})
+        proc._handle_request(RenderTemplateFields(values={"b": "{{ 2 }}"}), log, 8)
+
+        assert self._stored(proc) == [{"a": "1"}, {"a": "1", "b": "2"}]
+        assert _sent_body(proc)["values"] == {"b": "2"}
+
+    def test_a_render_that_fails_answers_an_error_and_stores_nothing(self, make_proc):
+        failure = "Template field 'path' failed to render: UndefinedError: 'nope' is undefined"
+        proc, _, _ = make_proc(_ScriptedSidecar(SidecarCallFailed(error=failure)))
+
+        proc._handle_request(RenderTemplateFields(values={"path": "{{ nope.x }}"}), log, 7)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["exception_type"] == TemplateRenderError.__name__
+        assert error["detail"]["message"] == failure
+        assert self._stored(proc) == []
+
+    def test_a_real_render_that_fails_names_the_field_and_stores_nothing(self, make_proc):
+        proc, _, _ = make_proc()
+
+        proc._handle_request(RenderTemplateFields(values={"path": "{{ nope.x }}"}), log, 7)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert "Template field 'path' failed to render" in error["detail"]["message"]
+        assert self._stored(proc) == []
+
+    def test_refuses_a_request_before_the_task_has_started(self, make_proc):
+        proc, sidecar, _ = make_proc(started=False)
+
+        proc._handle_request(RenderTemplateFields(values={"path": "{{ run_id }}"}), log, 7)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["message"] == "The task has not started, so its template fields cannot render"
+        assert sidecar.calls == []
+        assert self._stored(proc) == []
+
+    def test_only_a_language_sdk_supervisor_takes_the_request(self):
+        assert RenderTemplateFields in _PopenActivitySubprocess._request_handlers
+        assert RenderTemplateFields not in ActivitySubprocess._request_handlers
 
 
 class TestResolveArtifactBundle:

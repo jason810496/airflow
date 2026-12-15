@@ -2756,11 +2756,14 @@ class TestDagProcessingMessageTypes:
             "UpdateDagRunNote",
             # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
             "ResolveArgBindings",
+            # A language SDK runtime asks its supervisor's Python sidecar to render template fields.
+            "RenderTemplateFields",
         }
 
         in_task_runner_but_not_in_dag_processing_process = {
             "ArgBindingsFailed",
             "ArgBindingsResult",
+            "RenderedTemplateFieldsResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",

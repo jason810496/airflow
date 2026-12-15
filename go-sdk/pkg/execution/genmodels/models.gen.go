@@ -1615,7 +1615,30 @@ type PutVariable struct {
 	Value string `msgpack:"value"`
 }
 
+// Render template fields of the running task with the Jinja context of a Python
+// task.
+//
+// Send the literal values of the fields. A value with no template in it comes back
+// as it is. The rendered
+// fields show in the UI, and each request adds to the fields of the earlier ones.
+type RenderTemplateFields struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// Values corresponds to the JSON schema field "values".
+	Values Values `msgpack:"values"`
+}
+
 type RenderedFields map[string]JsonValue
+
+// The supervisor's reply to “RenderTemplateFields“.
+type RenderedTemplateFieldsResult struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// Values corresponds to the JSON schema field "values".
+	Values Values `msgpack:"values"`
+}
 
 // Update a task instance state to reschedule/up_for_reschedule.
 type RescheduleTask struct {
@@ -2038,23 +2061,30 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
-type TaskInstanceState string
-
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
 const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+const TaskInstanceStateSuccess TaskInstanceState = "success"
+const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
 
-type TaskOutlets []AssetProfile
+type TaskInstanceState string
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
 
 // One param of a stub task, as its serialized Dag stores it.
 type TaskParam struct {
@@ -2074,10 +2104,20 @@ type TaskParam struct {
 	Value JsonValue `msgpack:"value,omitempty"`
 }
 
+const TaskParamSourceTask TaskParamSource = "task"
+const TaskParamSourceDag TaskParamSource = "dag"
+
 type TaskParamSource string
 
-const TaskParamSourceDag TaskParamSource = "dag"
-const TaskParamSourceTask TaskParamSource = "task"
+type TriggerKwargs map[string]interface{}
+
+type TaskOutlets []AssetProfile
+
+type Warnings []interface{}
+
+type Values map[string]JsonValue
+
+type VersionData map[string]interface{}
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {
@@ -2087,6 +2127,12 @@ type TaskRescheduleStartDate struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+type TaskStateState string
+
+const TaskStateStateFailed TaskStateState = "failed"
+const TaskStateStateSkipped TaskStateState = "skipped"
+const TaskStateStateRemoved TaskStateState = "removed"
 
 // Update a task's state.
 //
@@ -2113,28 +2159,6 @@ type TaskState struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
-
-type TaskStateState string
-
-const TaskStateStateFailed TaskStateState = "failed"
-const TaskStateStateRemoved TaskStateState = "removed"
-
-type VersionData map[string]interface{}
-
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-const TaskStateStateSkipped TaskStateState = "skipped"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
 // to worker comms.

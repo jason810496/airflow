@@ -78,6 +78,8 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     PreviousTIResult,
     PutVariable,
+    RenderedTemplateFieldsResult,
+    RenderTemplateFields,
     ResolveArgBindings,
     ResolvedLiteralArgBinding,
     StartupDetails,
@@ -87,6 +89,7 @@ from airflow.sdk.execution_time.comms import (
 from airflow.sdk.execution_time.schema import (
     SchemaVersionMigrator,
     get_schema_version_migrator,
+    registered_models_by_name,
     resolve_body_class,
 )
 
@@ -563,6 +566,31 @@ class TestArgBindingsMessages:
         assert get_schema_version_migrator().upgrade(
             request.model_dump(), ResolveArgBindings, "2027-02-28"
         ) == {"type": "ResolveArgBindings", "dag": {"dag_id": "d", "tasks": []}}
+
+
+class TestTemplateRenderMessages:
+    """Both bodies are new in 2027-02-28, so a version change has nothing to convert."""
+
+    @pytest.mark.parametrize("body_class", [RenderTemplateFields, RenderedTemplateFieldsResult])
+    def test_the_body_is_in_the_registry_under_its_type(self, body_class):
+        assert registered_models_by_name()[body_class.__name__] is body_class
+
+    def test_a_render_request_is_upgraded_as_it_is(self):
+        request = RenderTemplateFields(values={"path": "{{ ds }}", "rows": 3, "none": None})
+
+        assert get_schema_version_migrator().upgrade(
+            request.model_dump(), RenderTemplateFields, "2027-02-28"
+        ) == {
+            "type": "RenderTemplateFields",
+            "values": {"path": "{{ ds }}", "rows": 3, "none": None},
+        }
+
+    def test_a_render_result_is_downgraded_as_it_is(self):
+        result = RenderedTemplateFieldsResult(values={"path": "2024-12-01", "none": None})
+
+        assert (
+            get_schema_version_migrator().downgrade(result, "2027-02-28").model_dump() == result.model_dump()
+        )
 
 
 class TestResolveBodyClass:

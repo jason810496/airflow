@@ -3885,6 +3885,52 @@
       "title": "PutVariable",
       "type": "object"
     },
+    "RenderTemplateFields": {
+      "description": "Render template fields of the running task with the Jinja context of a Python task.\n\nSend the literal values of the fields. A value with no template in it comes back as it is. The rendered\nfields show in the UI, and each request adds to the fields of the earlier ones.",
+      "properties": {
+        "type": {
+          "const": "RenderTemplateFields",
+          "default": "RenderTemplateFields",
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "title": "RenderTemplateFields",
+      "type": "object"
+    },
+    "RenderedTemplateFieldsResult": {
+      "description": "The supervisor's reply to ``RenderTemplateFields``.",
+      "properties": {
+        "type": {
+          "const": "RenderedTemplateFieldsResult",
+          "default": "RenderedTemplateFieldsResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "title": "RenderedTemplateFieldsResult",
+      "type": "object"
+    },
     "RescheduleTask": {
       "additionalProperties": false,
       "description": "Update a task instance state to reschedule/up_for_reschedule.",
