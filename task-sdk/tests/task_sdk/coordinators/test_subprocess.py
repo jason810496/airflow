@@ -1871,6 +1871,26 @@ class TestPopenActivitySubprocessXComBackend:
         assert api.requests == [("POST", f"/xcoms/tutorial_dag/run_1/task_1/{key}", value)]
         assert proc._sidecar_client.calls == []
 
+    def test_set_xcom_sends_the_null_a_mapped_instance_returns(self, make_proc):
+        api = _FakeApi()
+        proc = make_proc(BaseXCom, api, ti=_make_ti(map_index=1))
+
+        proc._handle_request(
+            SetXCom(
+                key="return_value",
+                value=None,
+                dag_id="tutorial_dag",
+                run_id="run_1",
+                task_id="task_1",
+                map_index=1,
+            ),
+            log,
+            1,
+        )
+
+        assert api.requests == [("POST", "/xcoms/tutorial_dag/run_1/task_1/return_value", None)]
+        assert api.queries == ["map_index=1"]
+
     def test_set_xcom_fails_when_the_backend_cannot_be_given_the_value(self, make_proc):
         """Sending it to the API server instead would put the payload in the database."""
         api = _FakeApi()
@@ -2030,6 +2050,63 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert _sent_body(proc)["root"] == expected
         assert proc._sidecar_client.calls == [LoadXCom(key="summary", row=item)]
+
+    @pytest.mark.parametrize("xcom", [_RefXCom, BaseXCom], ids=["backend", "default-backend"])
+    def test_get_xcom_of_a_stored_null_sends_null_and_loads_nothing(self, make_proc, xcom):
+        proc = make_proc(xcom, _FakeApi({("GET", _XCOM_PATH): (200, {"key": "summary", "value": None})}))
+
+        proc._handle_request(
+            GetXCom(key="summary", dag_id="tutorial_dag", run_id="run_1", task_id="task_1"), log, 1
+        )
+
+        assert _sent_body(proc) == {"key": "summary", "value": None, "type": "XComResult"}
+        assert proc._sidecar_client.calls == []
+
+    @pytest.mark.parametrize("xcom", [_RefXCom, BaseXCom], ids=["backend", "default-backend"])
+    def test_get_xcom_sequence_item_tells_a_stored_null_from_a_missing_row(self, make_proc, xcom):
+        api = _FakeApi(
+            {
+                ("GET", f"{_XCOM_PATH}/item/0"): (200, None),
+                ("GET", f"{_XCOM_PATH}/item/1"): (404, {"detail": {"reason": "not_found"}}),
+            }
+        )
+        proc = make_proc(xcom, api)
+        request = {"key": "summary", "dag_id": "tutorial_dag", "run_id": "run_1", "task_id": "task_1"}
+
+        proc._handle_request(GetXComSequenceItem(**request, offset=0), log, 1)
+        stored_null = _sent_body(proc)
+        proc._handle_request(GetXComSequenceItem(**request, offset=1), log, 2)
+        missing = _sent_body(proc)
+
+        assert stored_null == {"root": None, "type": "XComSequenceIndexResult"}
+        assert (missing["type"], missing["error"]) == ("ErrorResponse", ErrorType.XCOM_NOT_FOUND.value)
+
+    @pytest.mark.parametrize(
+        ("xcom", "expected"),
+        [
+            pytest.param(_RefXCom, [serialize((12, 3402.0)), None, 5], id="backend"),
+            pytest.param(BaseXCom, ["ref://task_1/None/summary", None, 5], id="default-backend"),
+        ],
+    )
+    def test_a_stored_null_stays_an_element_of_a_mapped_task_values(self, make_proc, xcom, expected):
+        _RefXCom.stored["ref://task_1/None/summary"] = (12, 3402.0)
+        rows = ["ref://task_1/None/summary", None, 5]
+        api = _FakeApi(
+            {
+                ("GET", _XCOM_PATH): (404, {"detail": "not found"}),
+                ("GET", f"{_XCOM_PATH}/slice"): (200, rows),
+            },
+            api_version=_MAP_INDEX_UNRESOLVED_API_VERSION,
+        )
+        proc = make_proc(xcom, api)
+        request = {"key": "summary", "dag_id": "tutorial_dag", "run_id": "run_1", "task_id": "task_1"}
+
+        proc._handle_request(GetXComSequenceSlice(**request, start=None, stop=None, step=None), log, 1)
+        sliced = _sent_body(proc)["root"]
+        proc._handle_request(GetXCom(**request), log, 2)
+
+        assert sliced == expected
+        assert _sent_body(proc)["value"] == expected
 
     def test_requests_that_overlap_each_get_their_own_response(self, make_proc):
         """A runtime can send several XCom requests at once, so a request may start while another runs."""
@@ -3048,6 +3125,19 @@ class TestPopenActivitySubprocessMappedArguments:
             "fallback": None,
         }
         assert "fallback" not in body["bindings"][0]
+
+    def test_forwards_a_stored_null_a_dag_definition_resolved_as_a_null_value(
+        self, make_proc, make_ti_context
+    ):
+        reply = ArgBindingsResult.model_validate(
+            {"bindings": [{"name": "path", "kind": "literal", "value": None}]}
+        )
+        proc, _ = make_proc(reply, is_dag_definition=True)
+        proc._prepare_ti_context(proc.ti, self._context(make_ti_context, _PATH_PARAM))
+
+        proc._handle_request(ResolveArgBindings(dag={}), log, 7)
+
+        assert _sent_body(proc)["bindings"] == [{"name": "path", "kind": "literal", "value": None}]
 
     def test_forwards_what_the_sidecar_says_about_a_failed_resolution(self, make_proc, make_ti_context):
         proc, _ = make_proc(ArgBindingsFailed(outcome="skip", error="not today"), is_dag_definition=True)

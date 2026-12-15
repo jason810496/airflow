@@ -232,6 +232,40 @@ def test_a_mapped_producer_given_to_partial_is_a_sequence(make_ti_context):
     ]
 
 
+def _expand_over(source: str):
+    """Build ``load``, expanded over ``rows``, a task that returns a list, or over ``producer``, a mapped task."""
+    with DAG("d"):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def producer(x):
+            return x
+
+        @task
+        def load(path): ...
+
+        upstream = rows() if source == "rows" else producer.expand(x=[1, 2, 3])
+        return load.expand(path=upstream).operator
+
+
+@pytest.mark.parametrize(
+    ("source", "xcoms"),
+    [
+        pytest.param("rows", {"rows": ["a.csv", None]}, id="a-list"),
+        pytest.param("producer", {"mapped": {"producer": ["a.csv", None]}}, id="a-mapped-task"),
+    ],
+)
+def test_a_stored_null_is_a_literal_of_its_own(source, xcoms, mock_supervisor_comms, make_ti_context):
+    _responder(mock_supervisor_comms, **xcoms)
+
+    resolved = _resolve(make_ti_context, _expand_over(source), 1, [_PARAM])
+
+    assert resolved == [{"name": "path", "kind": "literal", "value": None}]
+
+
 def _expand_kwargs(**options):
     with DAG("d"):
 
@@ -689,6 +723,20 @@ def test_the_reply_keeps_a_fallback_of_null_across_the_sidecar_process_boundary(
     with_null, without = cast("ArgBindingsResult", read).model_dump()["bindings"]
     assert with_null["fallback"] is None
     assert "fallback" not in without
+
+
+def test_the_reply_keeps_a_null_value_across_the_sidecar_process_boundary():
+    call = ResolveTaskArgs.model_construct()
+    reply = ArgBindingsResult.model_validate({"bindings": [{"name": "x", "kind": "literal", "value": None}]})
+
+    outcome = answer_call(lambda call, ctx: reply, call, _CTX)
+
+    assert isinstance(outcome, SidecarCallDone)
+    read = read_reply(call, outcome)
+    assert not isinstance(read, SidecarCallFailed)
+    assert cast("ArgBindingsResult", read).model_dump()["bindings"] == [
+        {"name": "x", "kind": "literal", "value": None}
+    ]
 
 
 def _cross_product():
