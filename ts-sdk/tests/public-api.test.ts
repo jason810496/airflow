@@ -29,6 +29,8 @@ import type {
   DagRunType,
   DagSpec,
   ExecutorConfig,
+  FileInfo,
+  FileSystem,
   GetXComOpts,
   JsonValue,
   LoopContext,
@@ -47,6 +49,9 @@ import type {
   ProviderOperator,
   ProviderOperatorMeta,
   SetXComOpts,
+  StorageBackend,
+  StorageEnv,
+  StorageErrorCode,
   TaskClient,
   Registerable,
   TaskContext,
@@ -81,8 +86,12 @@ import {
   isWeightRule,
   Label,
   NEVER_EXPIRE,
+  NoStorageBackendError,
   ObjectStoragePath,
+  registerStorageBackend,
   SkipError,
+  StorageError,
+  StorageNotFoundError,
   SUPERVISOR_API_VERSION,
   TaskHandler,
   TaskTimeoutError,
@@ -841,6 +850,41 @@ describe("public API", () => {
       void client.setXCom({ key: "at", value: { at: new Date() } });
     };
     void checksPathValues;
+  });
+
+  it("exports what a storage backend and the path I/O errors need", async () => {
+    expectTypeOf<StorageBackend["getFs"]>().parameters.toEqualTypeOf<
+      [connId: string | null, storageOptions: Readonly<Record<string, unknown>>, env: StorageEnv]
+    >();
+    expectTypeOf<FileSystem["list"]>().returns.toEqualTypeOf<AsyncIterable<FileInfo>>();
+    expectTypeOf<FileInfo["lastModified"]>().toEqualTypeOf<Date | null>();
+    expectTypeOf<StorageEnv["getConnection"]>().returns.toEqualTypeOf<Promise<ConnectionResult>>();
+    expectTypeOf<StorageError["code"]>().toEqualTypeOf<StorageErrorCode>();
+    expectTypeOf<ObjectStoragePath["iterdir"]>().returns.toEqualTypeOf<
+      AsyncIterable<ObjectStoragePath>
+    >();
+
+    expect(new StorageNotFoundError("gone")).toMatchObject({
+      name: "StorageNotFoundError",
+      code: "NotFound",
+    });
+    expect(new StorageNotFoundError("gone")).toBeInstanceOf(StorageError);
+    expect(new StorageError("bad")).toMatchObject({ name: "StorageError", code: "Other" });
+    expect(new NoStorageBackendError("s3")).toMatchObject({
+      name: "NoStorageBackendError",
+      scheme: "s3",
+    });
+
+    const backend: StorageBackend = {
+      schemes: ["public-api-scheme"],
+      getFs: async () => {
+        throw new StorageError("no file system");
+      },
+    };
+    registerStorageBackend(backend);
+    await expect(new ObjectStoragePath("public-api-scheme://b/k").exists()).rejects.toThrow(
+      "no file system",
+    );
   });
 
   it("exports what task mapping needs", () => {

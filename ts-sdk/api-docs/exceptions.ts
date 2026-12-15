@@ -21,7 +21,11 @@
 
 export {
   ConnectionNotFoundError,
+  NoStorageBackendError,
   SkipError,
+  StorageError,
+  StorageNotFoundError,
   TaskTimeoutError,
   VariableNotFoundError,
 } from "../src/index.js";
+export type { StorageErrorCode } from "../src/index.js";

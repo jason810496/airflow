@@ -25,6 +25,9 @@ import {
   toPlainJson,
   type EnvelopeEncodable,
 } from "./plain-json.js";
+import { resolveFileSystem, type FileInfo, type ResolvedPath } from "./storage.js";
+import { guardReadable, guardWritable, readAll, writeAll } from "./storage-stream.js";
+import { findTaskSignal } from "./task.js";
 
 /** The class name Python's serde gives `airflow.sdk.ObjectStoragePath`. */
 export const OBJECT_STORAGE_PATH_CLASSNAME = "airflow.sdk.io.path.ObjectStoragePath";
@@ -60,6 +63,20 @@ export interface ObjectStoragePathEnvelope {
  *
  * `file` and `memory` paths have no container: `key` holds the whole path without its leading
  * slash.
+ *
+ * The I/O methods use the backend for the path's scheme, looked up on the first call: one passed to
+ * {@link registerStorageBackend}, the built-in `file` backend, then the
+ * `@apache-airflow/ts-sdk-storage` package. A backend that needs a connection reads it through the
+ * running task's client, so such a path works inside a task only.
+ *
+ * Inside a task, an I/O call stops when the task's signal aborts: a buffered call throws the
+ * signal's reason before it starts, and a stream errors with it at its next chunk or when it is
+ * closed, so an aborted write commits nothing. A native call that is already running cannot be
+ * interrupted.
+ *
+ * @throws NoStorageBackendError from an I/O method when no backend serves the scheme.
+ * @throws StorageNotFoundError from an I/O method on a path that does not exist.
+ * @throws StorageError from an I/O method for any other storage failure.
  */
 export class ObjectStoragePath implements EnvelopeEncodable {
   readonly protocol: string;
@@ -189,6 +206,131 @@ export class ObjectStoragePath implements EnvelopeEncodable {
       ...(typeof connId === "string" && { connId }),
       storageOptions: kwargs ?? {},
     });
+  }
+
+  /** Whether the path exists. A missing path is `false`, not an error. */
+  async exists(): Promise<boolean> {
+    const { fs, fsPath } = await this.#resolve();
+    return fs.exists(fsPath);
+  }
+
+  /** @throws StorageNotFoundError when the path does not exist. */
+  async stat(): Promise<FileInfo> {
+    const { fs, fsPath } = await this.#resolve();
+    return fs.stat(fsPath);
+  }
+
+  /** The direct children of a directory, on the same connection. */
+  async *iterdir(): AsyncIterable<ObjectStoragePath> {
+    const { fs, fsPath } = await this.#resolve();
+    for await (const entry of fs.list(fsPath)) {
+      findTaskSignal()?.throwIfAborted();
+      yield this.join(trimTrailingSlashes(entry.path).split("/").pop() ?? "");
+    }
+  }
+
+  /** The whole content. Use {@link openRead} for a large object. */
+  async readBytes(): Promise<Uint8Array> {
+    return readAll(await this.openRead());
+  }
+
+  async writeBytes(data: Uint8Array): Promise<void> {
+    await writeAll(await this.openWrite(), data);
+  }
+
+  /** The content decoded as UTF-8. */
+  async readText(): Promise<string> {
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await this.readBytes());
+  }
+
+  async writeText(text: string): Promise<void> {
+    await this.writeBytes(new TextEncoder().encode(text));
+  }
+
+  /** A stream of the content in chunks of at most 1 MiB. */
+  async openRead(): Promise<ReadableStream<Uint8Array>> {
+    const { fs, fsPath } = await this.#resolve();
+    const stream = await fs.openRead(fsPath);
+    const signal = findTaskSignal();
+    return signal === undefined ? stream : guardReadable(stream, signal);
+  }
+
+  /**
+   * A stream that writes the content. Nothing is committed until it is closed, and aborting it
+   * commits nothing. A service that uploads in parts may leave an incomplete upload behind.
+   */
+  async openWrite(): Promise<WritableStream<Uint8Array>> {
+    const { fs, fsPath } = await this.#resolve();
+    const stream = await fs.openWrite(fsPath);
+    const signal = findTaskSignal();
+    return signal === undefined ? stream : guardWritable(stream, signal);
+  }
+
+  /**
+   * Create a directory and its parents. An object store has no directories, so it does nothing
+   * there.
+   *
+   * @param options.existOk Do not throw when the directory exists. Defaults to `false`.
+   * @throws StorageError with code `AlreadyExists` when the directory exists and `existOk` is not set.
+   */
+  async mkdir(options: { existOk?: boolean } = {}): Promise<void> {
+    const { fs, fsPath } = await this.#resolve();
+    await fs.mkdir(fsPath, { existOk: options.existOk ?? false });
+  }
+
+  /**
+   * Delete the file, or the directory when `recursive` is set.
+   *
+   * @throws StorageNotFoundError when the path does not exist.
+   */
+  async unlink(options: { recursive?: boolean } = {}): Promise<void> {
+    const { fs, fsPath } = await this.#resolve();
+    await fs.delete(fsPath, { recursive: options.recursive ?? false });
+  }
+
+  /**
+   * Copy to `dst`, which may be on another service or connection. Across two file systems the
+   * content streams through, so it is never held whole in memory.
+   */
+  async copy(dst: ObjectStoragePath): Promise<void> {
+    const [src, target] = await this.#resolveBoth(dst);
+    if (src.fs === target.fs) await src.fs.copy(src.fsPath, target.fsPath);
+    else await this.#streamTo(dst);
+  }
+
+  /** Move to `dst`, which may be on another service or connection. */
+  async move(dst: ObjectStoragePath): Promise<void> {
+    const [src, target] = await this.#resolveBoth(dst);
+    if (src.fs === target.fs) {
+      await src.fs.move(src.fsPath, target.fsPath);
+    } else {
+      await this.#streamTo(dst);
+      await src.fs.delete(src.fsPath);
+    }
+  }
+
+  async #resolve(): Promise<ResolvedPath> {
+    findTaskSignal()?.throwIfAborted();
+    return resolveFileSystem(this);
+  }
+
+  async #streamTo(dst: ObjectStoragePath): Promise<void> {
+    const source = await this.openRead();
+    let sink: WritableStream<Uint8Array>;
+    try {
+      sink = await dst.openWrite();
+    } catch (error) {
+      await source.cancel(error).catch(() => undefined);
+      throw error;
+    }
+    await source.pipeTo(sink);
+  }
+
+  async #resolveBoth(dst: ObjectStoragePath): Promise<[ResolvedPath, ResolvedPath]> {
+    if (!(dst instanceof ObjectStoragePath)) {
+      throw new TypeError(`The destination must be an ObjectStoragePath, not ${describeType(dst)}`);
+    }
+    return [await this.#resolve(), await dst.#resolve()];
   }
 
   #withKey(key: string): ObjectStoragePath {

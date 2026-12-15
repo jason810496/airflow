@@ -319,6 +319,34 @@ function moduleSourceTagPlugin(cwd: string): import("esbuild").Plugin {
   };
 }
 
+const STORAGE_PACKAGE_FILTER = /^@apache-airflow\/ts-sdk-storage$/;
+
+/**
+ * esbuild plugin: the SDK imports `@apache-airflow/ts-sdk-storage` when a path needs a backend, and
+ * the package is optional. It is bundled when it resolves from the entry's directory. When it does
+ * not, the import stays in the output, so a Dag that never touches object storage packs without it
+ * and one that does fails at run time with a `NoStorageBackendError` that names the package.
+ */
+function optionalStoragePlugin(resolveDir: string): import("esbuild").Plugin {
+  const resolving = Symbol("optional-storage");
+  return {
+    name: "airflow-optional-storage",
+    setup(build) {
+      build.onResolve({ filter: STORAGE_PACKAGE_FILTER }, async (args) => {
+        if (args.pluginData === resolving) return undefined;
+        const resolved = await build.resolve(args.path, {
+          kind: args.kind,
+          resolveDir,
+          pluginData: resolving,
+        });
+        return resolved.errors.length > 0
+          ? { path: args.path, external: true }
+          : { path: resolved.path };
+      });
+    },
+  };
+}
+
 /** Distinguish nested tags in the bundled output — a redeclared `const`
  *  would be a fatal SyntaxError when esbuild inlines several modules. */
 function randomLocalSuffix(): string {
@@ -377,7 +405,10 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       // Tags each author-owned file with its own path before its `new Dag(...)`
       // constructor runs, so the encoder gets one Dag-defining file per source
       // region.
-      plugins: [moduleSourceTagPlugin(cwd)],
+      plugins: [
+        moduleSourceTagPlugin(cwd),
+        optionalStoragePlugin(path.dirname(path.resolve(cwd, args.entry))),
+      ],
       // The manifest is read by running the staged bundle, so the metadata describes what ships.
       outfile: stagingPath,
     });

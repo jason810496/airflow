@@ -932,6 +932,52 @@ describe("runPack", () => {
     expect(content).toContain("new TaskHandler");
   });
 
+  describe("the optional storage package", () => {
+    const entrySource = [
+      `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+      'const dag = new Dag("storage_dag");',
+      'dag.task("noop", async () => undefined)();',
+      "await new Bundle(dag).serve();",
+    ].join("\n");
+
+    it("stays an import in the bundle when the package is not installed", async () => {
+      outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+      const entry = path.join(outdir, "entry.ts");
+      writeFileSync(entry, entrySource);
+
+      await runPack([entry, "--outdir", outdir]);
+
+      const code = readFileSync(path.join(outdir, "bundle.min.mjs"), "utf-8");
+      expect(code).toContain('import("@apache-airflow/ts-sdk-storage")');
+    });
+
+    it("is bundled when it resolves from the entry's directory", async () => {
+      outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+      const entry = path.join(outdir, "entry.ts");
+      writeFileSync(entry, entrySource);
+      const installed = path.join(outdir, "node_modules", "@apache-airflow", "ts-sdk-storage");
+      mkdirSync(installed, { recursive: true });
+      writeFileSync(
+        path.join(installed, "package.json"),
+        JSON.stringify({
+          name: "@apache-airflow/ts-sdk-storage",
+          type: "module",
+          main: "index.js",
+        }),
+      );
+      writeFileSync(
+        path.join(installed, "index.js"),
+        'export const backends = ["inlined-marker"];',
+      );
+
+      await runPack([entry, "--outdir", outdir]);
+
+      const code = readFileSync(path.join(outdir, "bundle.min.mjs"), "utf-8");
+      expect(code).toContain("inlined-marker");
+      expect(code).not.toContain('import("@apache-airflow/ts-sdk-storage")');
+    });
+  });
+
   it("embeds one source region per Dag file when Dags are spread across imports", async () => {
     outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
     const dagsDir = path.join(outdir, "src", "dags");

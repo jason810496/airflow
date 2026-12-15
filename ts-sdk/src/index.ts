@@ -27,6 +27,12 @@ export { withArgNames } from "./sdk/arg-names.js";
 export { getClient, getContext, getParams, TaskTimeoutError } from "./sdk/task.js";
 export { getLoop } from "./sdk/loop.js";
 export { ObjectStoragePath } from "./sdk/object-storage-path.js";
+export {
+  NoStorageBackendError,
+  registerStorageBackend,
+  StorageError,
+  StorageNotFoundError,
+} from "./sdk/storage.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
 export { SkipError } from "./sdk/skip.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
@@ -75,6 +81,13 @@ export type {
   ObjectStoragePathEnvelope,
   ObjectStoragePathOptions,
 } from "./sdk/object-storage-path.js";
+export type {
+  FileInfo,
+  FileSystem,
+  StorageBackend,
+  StorageEnv,
+  StorageErrorCode,
+} from "./sdk/storage.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
   ConnectionResult,

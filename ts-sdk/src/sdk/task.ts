@@ -196,6 +196,11 @@ export function getTaskScope(accessor: ScopeAccessor): TaskScope {
   return scope;
 }
 
+/** Internal: the abort signal of the running task, or `undefined` outside a task handler. */
+export function findTaskSignal(): AbortSignal | undefined {
+  return scopeStorage().getStore()?.ctx.signal;
+}
+
 /**
  * Runtime metadata for the task currently running.
  *
