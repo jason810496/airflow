@@ -30,6 +30,7 @@ function makeDetails(
     maxTries?: number;
     dagRun?: Record<string, unknown>;
     params?: Record<string, unknown> | null;
+    expandedTiCount?: number;
   } = {},
 ): StartupDetails {
   return {
@@ -47,6 +48,9 @@ function makeDetails(
     ti_context: {
       max_tries: overrides.maxTries ?? 3,
       ...(overrides.params !== undefined && { params: overrides.params }),
+      ...(overrides.expandedTiCount !== undefined && {
+        expanded_ti_count: overrides.expandedTiCount,
+      }),
       dag_run: {
         dag_id: "ctx_dag",
         run_id: "manual__1",
@@ -169,6 +173,21 @@ describe("buildContext", () => {
     expect(
       buildContext(makeDetails({ ti: { map_index: undefined } }), SIGNAL, logs).ti.mapIndex,
     ).toBe(-1);
+  });
+
+  it("gives a mapped instance the size of its expansion and a plain task null", () => {
+    const { logs } = makeLogs();
+
+    const mapped = buildContext(
+      makeDetails({ ti: { map_index: 1 }, expandedTiCount: 4 }),
+      SIGNAL,
+      logs,
+    );
+    const plain = buildContext(makeDetails(), SIGNAL, logs);
+
+    expect(mapped.ti.expandedTiCount).toBe(4);
+    expect(plain.ti.expandedTiCount).toBeNull();
+    expect(Object.hasOwn(plain.ti, "expandedTiCount")).toBe(true);
   });
 
   it("falls back to now with a warning when the start date cannot be parsed", () => {

@@ -56,6 +56,7 @@ const FAKE_CTX: TaskContext = {
   ti: {
     taskId: "t",
     mapIndex: -1,
+    expandedTiCount: null,
     tryNumber: 1,
     maxTries: 0,
     startDate: new Date("2026-01-01T00:00:00Z"),
@@ -667,6 +668,60 @@ describe("setDagRunNote", () => {
   it("throws on an error reply", async () => {
     const c = client([{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }]);
     await expect(c.setDagRunNote("x")).rejects.toThrow(/UpdateDagRunNote failed: API_SERVER_ERROR/);
+  });
+});
+
+describe("setRenderedMapIndex", () => {
+  it("sends SetRenderedMapIndex with the label", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX);
+
+    await expect(c.setRenderedMapIndex("a.csv")).resolves.toBeUndefined();
+
+    expect(sent).toEqual([{ type: "SetRenderedMapIndex", rendered_map_index: "a.csv" }]);
+  });
+
+  it("sends the label unchanged, whitespace and all", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX);
+
+    await c.setRenderedMapIndex(" eu / uk ");
+
+    expect(sent[0]).toMatchObject({ rendered_map_index: " eu / uk " });
+  });
+
+  it("sends every call, so the last label wins at the supervisor", async () => {
+    const { client: c, sent } = recordingClient(null, MAPPED_CTX);
+
+    await c.setRenderedMapIndex("first");
+    await c.setRenderedMapIndex("second");
+
+    expect(sent.map((m) => (m as { rendered_map_index: string }).rendered_map_index)).toEqual([
+      "first",
+      "second",
+    ]);
+  });
+
+  it("rejects an empty label without sending a request", async () => {
+    const { client: c, sent } = recordingClient();
+    await expect(c.setRenderedMapIndex("")).rejects.toThrow(RangeError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["number", 3],
+  ])("rejects a %s label without sending a request", async (_label, label) => {
+    const { client: c, sent } = recordingClient();
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    await expect(c.setRenderedMapIndex(label)).rejects.toThrow(TypeError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("throws on an error reply", async () => {
+    const c = client([{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }]);
+    await expect(c.setRenderedMapIndex("x")).rejects.toThrow(
+      /SetRenderedMapIndex failed: API_SERVER_ERROR/,
+    );
   });
 });
 

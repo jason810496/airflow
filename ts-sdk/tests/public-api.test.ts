@@ -567,6 +567,9 @@ describe("public API", () => {
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
     expectTypeOf<TaskSpec["taskId"]>().toEqualTypeOf<string | undefined>();
+    // An instance's label is a client call, since nothing renders a Jinja template.
+    expectTypeOf<TaskSpec>().not.toHaveProperty("mapIndexTemplate");
+    expectTypeOf<TaskSpec["maxActiveTisPerDagrun"]>().toEqualTypeOf<number | undefined>();
   });
 
   it("uses idiomatic TypeScript names for public client types", () => {
@@ -578,6 +581,7 @@ describe("public API", () => {
     expectTypeOf<TaskInstance>().toEqualTypeOf<{
       readonly taskId: string;
       readonly mapIndex: number;
+      readonly expandedTiCount: number | null;
       readonly tryNumber: number;
       readonly maxTries: number;
       readonly startDate: Date;
@@ -663,6 +667,9 @@ describe("public API", () => {
       () => Promise<PreviousSuccessfulDagRun | null>
     >();
     expectTypeOf<TaskClient["setDagRunNote"]>().toEqualTypeOf<(note: string) => Promise<void>>();
+    expectTypeOf<TaskClient["setRenderedMapIndex"]>().toEqualTypeOf<
+      (label: string) => Promise<void>
+    >();
     expectTypeOf<TaskClient["taskStateStore"]>().toEqualTypeOf<TaskStateStore>();
     expectTypeOf<TaskStateStore["get"]>().toEqualTypeOf<
       <T = unknown>(key: string) => Promise<T | null>

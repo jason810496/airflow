@@ -648,6 +648,7 @@ export function buildContext(
   const ti: TaskInstance = Object.freeze({
     taskId: details.ti.task_id,
     mapIndex: details.ti.map_index ?? -1,
+    expandedTiCount: tiContext.expanded_ti_count ?? null,
     tryNumber: details.ti.try_number,
     maxTries: tiContext.max_tries,
     startDate: toDate(details.start_date, logs) ?? new Date(),

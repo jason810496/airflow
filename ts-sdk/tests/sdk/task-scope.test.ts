@@ -52,6 +52,7 @@ function makeScope(taskId: string, params: Record<string, JsonValue> = {}): Task
     ti: {
       taskId,
       mapIndex: -1,
+      expandedTiCount: null,
       tryNumber: 1,
       maxTries: 0,
       startDate: new Date("2026-01-01T00:00:00Z"),

@@ -109,6 +109,8 @@ export const EXCLUDED_TASK_FIELDS = {
     "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
   has_retry_policy:
     "set by the serializer from the hand-written retryPolicy field, so an author cannot set the flag",
+  map_index_template:
+    "a Jinja template no other language renders; an instance sets its label with getClient().setRenderedMapIndex",
 };
 
 /**

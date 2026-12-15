@@ -82,6 +82,7 @@ export type {
   GetPrevSuccessfulDagRun,
   PrevSuccessfulDagRunResult,
   UpdateDagRunNote,
+  SetRenderedMapIndex,
   ClearTaskStateStore,
   DeleteTaskStateStore,
   GetTaskStateStore,

@@ -746,7 +746,8 @@ Three functions give it what it needs while it runs:
      - The task's context (a ``TaskContext``), which is read-only: ``ti``, ``dagRun`` and ``signal``,
        an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
        ``ti`` (a ``TaskInstance``) holds ``taskId`` (including any task group prefix), ``mapIndex`` (``-1`` for an
-       unmapped task), ``tryNumber``, ``maxTries``, ``startDate`` (a ``Date``), ``params`` and ``dagRun``. ``ti.dagId``
+       unmapped task), ``expandedTiCount`` (how many instances the mapped task has, ``null`` for an unmapped task),
+       ``tryNumber``, ``maxTries``, ``startDate`` (a ``Date``), ``params`` and ``dagRun``. ``ti.dagId``
        and ``ti.runId`` are shortcuts for the same fields of ``dagRun``.
        ``dagRun`` (a ``DagRun``, the same object as ``ti.dagRun``) holds the Dag run's ``dagId``, ``runId``,
        ``logicalDate``, ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``partitionDate`` (each a
@@ -822,6 +823,9 @@ The ``TaskClient``
    * - ``setDagRunNote(note)``
      - Sets the note of the task's Dag run, replacing the one it has. An empty string removes it. A note holds up to
        1000 characters and is stored without an author.
+   * - ``setRenderedMapIndex(label)``
+     - Labels the running instance of a mapped task in the UI in place of its map index, as Python's
+       ``map_index_template`` does. The label cannot be empty, and the last call wins.
    * - ``taskStateStore``
      - This task instance's key/value store, with ``get<T>(key)``, ``set(key, value, { retention? })``,
        ``delete(key)`` and ``clear()``. See :ref:`typescript-sdk/task-state-store`.

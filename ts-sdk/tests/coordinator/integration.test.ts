@@ -3488,6 +3488,83 @@ describe("coordinator runtime integration", () => {
       expect(requestsOf(result, "ResolveArgBindings")).toHaveLength(1);
     });
 
+    it("lets an instance label itself and read the size of its expansion", async () => {
+      let seen: unknown;
+      const src = testDag.task("src", async (): Promise<string[]> => [" a ", "b"])();
+      testDag
+        .task("label", async ({ path }: { path: string }) => {
+          await getClient().setRenderedMapIndex(path);
+          seen = {
+            mapIndex: getContext().ti.mapIndex,
+            expandedTiCount: getContext().ti.expandedTiCount,
+          };
+        })
+        .expand({ path: src });
+      const responder: Responder = (msgType) =>
+        msgType === "ResolveArgBindings" ? { body: resolved(literalOf("path", "b")) } : null;
+
+      const result = await driveSupervisor(
+        mappedDetails("label", 1, [{ name: "path", kind: "param" }], { expanded_ti_count: 2 }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(result.firstResponse!.body).not.toHaveProperty("rendered_map_index");
+      expect(seen).toEqual({ mapIndex: 1, expandedTiCount: 2 });
+      expect(requestsOf(result, "SetRenderedMapIndex")).toEqual([
+        { type: "SetRenderedMapIndex", rendered_map_index: "b" },
+      ]);
+    });
+
+    it.each([
+      ["fails", false, { type: "TaskState", state: "failed" }],
+      ["asks for a retry", true, { type: "RetryTask" }],
+    ])(
+      "sends the label before the instance %s and leaves it off the final message",
+      async (_label, shouldRetry, expected) => {
+        testDag.task("label_then_throw", async () => {
+          await getClient().setRenderedMapIndex("b");
+          throw new Error("boom");
+        })();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("label_then_throw", "test_dag", "r1", { should_retry: shouldRetry }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject(expected);
+        expect(result.firstResponse!.body).not.toHaveProperty("rendered_map_index");
+        expect(requestsOf(result, "SetRenderedMapIndex")).toEqual([
+          { type: "SetRenderedMapIndex", rendered_map_index: "b" },
+        ]);
+      },
+    );
+
+    it("sends each label an instance sets, in order", async () => {
+      testDag.task("relabel", async () => {
+        await getClient().setRenderedMapIndex("first");
+        await getClient().setRenderedMapIndex("second");
+      })();
+
+      const result = await driveSupervisor(makeStartupDetails("relabel"));
+
+      expect(requestsOf(result, "SetRenderedMapIndex")).toEqual([
+        { type: "SetRenderedMapIndex", rendered_map_index: "first" },
+        { type: "SetRenderedMapIndex", rendered_map_index: "second" },
+      ]);
+    });
+
+    it("gives a task that is not mapped a null expandedTiCount", async () => {
+      let seen: unknown = "unset";
+      testDag.task("plain", async () => {
+        seen = getContext().ti.expandedTiCount;
+      })();
+
+      const result = await driveSupervisor(makeStartupDetails("plain"));
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen).toBeNull();
+    });
+
     it("sends its serialized Dag, whose stored bindings are the ones the task was given", async () => {
       declareMeasure();
       const responder: Responder = (msgType) =>

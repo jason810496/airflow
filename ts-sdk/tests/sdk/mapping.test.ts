@@ -501,6 +501,7 @@ describe("what is left to the Dag read", () => {
   it("fails a spec that still sets mapIndexTemplate, naming setRenderedMapIndex", () => {
     const dag = new Dag("template");
 
+    // @ts-expect-error the option is gone from TaskSpec; the runtime check is for plain JavaScript.
     expect(() => dag.task("sized", async () => 1, { mapIndexTemplate: "{{ x }}" })).toThrow(
       /mapIndexTemplate.*setRenderedMapIndex/,
     );

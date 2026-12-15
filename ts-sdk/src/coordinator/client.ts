@@ -53,6 +53,7 @@ import type {
   GetPrevSuccessfulDagRun,
   PrevSuccessfulDagRunResult,
   UpdateDagRunNote,
+  SetRenderedMapIndex,
   ClearTaskStateStore,
   DeleteTaskStateStore,
   GetTaskStateStore,
@@ -651,6 +652,13 @@ export function createCoordinatorClient(
       }
       const msg: UpdateDagRunNote = { type: "UpdateDagRunNote", ti_id: tiId, note };
       await rpc("UpdateDagRunNote", "OKResponse", msg, () => undefined, "throw");
+    },
+
+    async setRenderedMapIndex(label: string): Promise<void> {
+      // The API server refuses an empty label, and a non-string never gets a reply.
+      assertKey(label, "rendered map index label");
+      const msg: SetRenderedMapIndex = { type: "SetRenderedMapIndex", rendered_map_index: label };
+      await rpc("SetRenderedMapIndex", null, msg, () => undefined, "throw");
     },
 
     // ---- Task state store ----
