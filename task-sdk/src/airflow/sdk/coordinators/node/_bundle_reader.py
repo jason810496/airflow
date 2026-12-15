@@ -38,6 +38,7 @@ import attrs
 from airflow.sdk.coordinators._bundle_metadata import extract_supervisor_schema_version
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from typing import BinaryIO
 
 BUNDLE_SUFFIX = ".min.mjs"
@@ -121,10 +122,16 @@ class BundleMetadata:
 
     This is not the full metadata document. Supervisor schema compatibility is
     checked when the coordinator selects the bundle.
+
+    :param tasks: The task ids the bundle registers handlers for, by Dag id.
     """
 
-    dag_ids: frozenset[str]
+    tasks: Mapping[str, frozenset[str]]
     supervisor_schema_version: str
+
+    @property
+    def dag_ids(self) -> frozenset[str]:
+        return frozenset(self.tasks)
 
 
 def read_bundle(bundle_path: pathlib.Path) -> BundleMetadata:
@@ -461,9 +468,16 @@ def _parse_bundle_metadata(payload: bytes) -> BundleMetadata:
     if not isinstance(task_handlers, dict):
         raise ValueError("embedded airflow metadata must contain a task_handlers mapping")
     return BundleMetadata(
-        dag_ids=frozenset(task_handlers),
+        tasks={dag_id: _parse_task_ids(dag_id, handlers) for dag_id, handlers in task_handlers.items()},
         supervisor_schema_version=extract_supervisor_schema_version(metadata),
     )
+
+
+def _parse_task_ids(dag_id: str, handlers: Any) -> frozenset[str]:
+    tasks = handlers.get("tasks") if isinstance(handlers, dict) else None
+    if not isinstance(tasks, list) or not all(isinstance(task_id, str) for task_id in tasks):
+        raise ValueError(f"embedded airflow metadata has a malformed task_handlers entry for Dag {dag_id!r}")
+    return frozenset(tasks)
 
 
 def _resolve_source_path(payload: bytes, dag_id: str | None) -> str | None:

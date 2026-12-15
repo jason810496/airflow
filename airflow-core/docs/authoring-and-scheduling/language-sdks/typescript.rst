@@ -948,6 +948,12 @@ The ``kwargs`` of a ``coordinators`` entry are passed to
    * - ``node_executable``
      - ``"node"``
      - Path to the ``node`` binary.
+   * - ``node_modules_path``
+     - *(unset)*
+     - A ``node_modules`` directory with ``@apache-airflow/ts-sdk`` and the TypeScript providers installed.
+       When set, a task of a Python Dag that no bundle declares runs in the provider runner of that SDK,
+       which loads the provider operator the task names. A bundle must then declare the task, not only its
+       Dag, to run it. A bundle that cannot be read or fails its integrity check fails the task.
    * - ``task_startup_timeout``
      - ``10.0``
      - Seconds to wait for a task's bundle to start. Increase it if your bundle starts slowly, for example on

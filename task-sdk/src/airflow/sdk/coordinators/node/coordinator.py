@@ -29,6 +29,7 @@ import structlog
 from airflow.sdk.coordinators._bundle_metadata import ResolvedBundle, walk_files
 from airflow.sdk.coordinators._subprocess import SubprocessCoordinator
 from airflow.sdk.coordinators.node._bundle_reader import BUNDLE_SUFFIX, read_bundle
+from airflow.sdk.coordinators.node._provider_runner import find_provider_runner, read_runner_schema_version
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -45,13 +46,26 @@ def _is_bundle(path: pathlib.Path) -> bool:
     return path.name.endswith(BUNDLE_SUFFIX)
 
 
+class _NoDeclaringBundleError(FileNotFoundError):
+    """No bundle declares the Dag or task, and every candidate was read and verified."""
+
+
 @attrs.define
 class _Bundle(ResolvedBundle):
     @classmethod
-    def find(cls, roots: Sequence[pathlib.Path], dag_id: str) -> Self:
-        """Return the first verified configured bundle that declares *dag_id*."""
-        log.debug("Finding TypeScript bundles recursively", roots=roots, dag_id=dag_id)
+    def find(cls, roots: Sequence[pathlib.Path], dag_id: str, task_id: str | None = None) -> Self:
+        """
+        Return the first verified configured bundle that declares *dag_id*.
+
+        With *task_id*, the bundle must also register a handler for that task. Raises
+        :class:`_NoDeclaringBundleError` when no bundle declares it, and a plain ``FileNotFoundError``
+        when a candidate could not be read or failed verification, since that candidate may be the one
+        that declares it.
+        """
+        log.debug("Finding TypeScript bundles recursively", roots=roots, dag_id=dag_id, task_id=task_id)
+        subject = f"dag_id={dag_id!r}" if task_id is None else f"dag_id={dag_id!r} and task_id={task_id!r}"
         rejected: list[tuple[pathlib.Path, str]] = []
+        unusable = False
         for candidate in walk_files(roots, match=_is_bundle):
             try:
                 metadata = read_bundle(candidate)
@@ -65,6 +79,17 @@ class _Bundle(ResolvedBundle):
                         (candidate, f"verified bundle declares dag_ids={sorted(metadata.dag_ids)!r}")
                     )
                     continue
+                if task_id is not None and task_id not in metadata.tasks[dag_id]:
+                    log.debug(
+                        "TypeScript bundle does not declare requested task; skipping",
+                        path=candidate,
+                        dag_id=dag_id,
+                        task_id=task_id,
+                    )
+                    rejected.append(
+                        (candidate, f"verified bundle declares tasks={sorted(metadata.tasks[dag_id])!r}")
+                    )
+                    continue
                 bundle = cls(path=candidate, schema_version=metadata.supervisor_schema_version)
             except (OSError, TypeError, ValueError) as exc:
                 log.debug(
@@ -74,18 +99,20 @@ class _Bundle(ResolvedBundle):
                     exc_info=True,
                 )
                 rejected.append((candidate, str(exc)))
+                unusable = True
                 continue
-            log.debug("Selected TypeScript bundle", path=candidate, dag_id=dag_id)
+            log.debug("Selected TypeScript bundle", path=candidate, dag_id=dag_id, task_id=task_id)
             return bundle
 
         searched = os.pathsep.join(os.fspath(root) for root in roots)
+        error_type = FileNotFoundError if unusable else _NoDeclaringBundleError
         if rejected:
             details = "; ".join(f"{path}: {reason}" for path, reason in rejected)
-            raise FileNotFoundError(
-                f"Cannot find usable TypeScript bundle containing dag_id={dag_id!r} in {searched}: "
+            raise error_type(
+                f"Cannot find usable TypeScript bundle containing {subject} in {searched}: "
                 f"rejected candidates ({details})"
             )
-        raise FileNotFoundError(f"Cannot find TypeScript bundle containing dag_id={dag_id!r} in {searched}")
+        raise error_type(f"Cannot find TypeScript bundle containing {subject} in {searched}")
 
 
 @attrs.define(kw_only=True)
@@ -113,8 +140,15 @@ class NodeCoordinator(SubprocessCoordinator):
         ``[dag_processor] dag_bundle_config_list``. If unset, the task's own Dag bundle is used.
     :param task_startup_timeout: Maximum time the coordinator waits for a task
         process to start, in seconds. The default is 10 seconds.
+    :param node_modules_path: A ``node_modules`` directory with ``@apache-airflow/ts-sdk`` and the
+        TypeScript providers installed. If set, a task that no bundle declares runs in the SDK's
+        ``airflow-ts-provider-runner``, which loads the provider operator the task names. If unset, such
+        a task fails when no bundle declares its Dag.
 
     A task of a native TypeScript Dag runs the ``*.min.mjs`` bundle its Dag was parsed from.
+    Any other task runs the first bundle that declares its Dag. With ``node_modules_path`` set,
+    the bundle must declare the task itself. A bundle that cannot be read or fails its integrity check
+    fails the task instead of starting the runner.
 
     The coordinator also parses native TypeScript Dags: every packed ``*.min.mjs`` bundle in a
     Dag bundle is run to list its Dags. With one NodeCoordinator configured, it parses the bundles
@@ -123,11 +157,37 @@ class NodeCoordinator(SubprocessCoordinator):
     """
 
     node_executable: str = "node"
+    node_modules_path: str | None = None
 
     def _build_execute_task_command(self, *, what: TaskInstance) -> tuple[list[str], str | None]:
         roots = self._get_scan_roots()
-        bundle = _Bundle.find(roots, what.dag_id)
+        if self.node_modules_path is None:
+            try:
+                bundle = _Bundle.find(roots, what.dag_id)
+            except _NoDeclaringBundleError as e:
+                raise _NoDeclaringBundleError(
+                    f"{e}. If the task of a Python Dag uses a TypeScript provider, "
+                    "set node_modules_path in the [sdk] coordinators kwargs."
+                ) from e
+            return [self.node_executable, os.fspath(bundle.path)], bundle.schema_version
+        try:
+            bundle = _Bundle.find(roots, what.dag_id, what.task_id)
+        except _NoDeclaringBundleError as e:
+            log.info(
+                "No TypeScript bundle declares the task; starting the provider runner",
+                dag_id=what.dag_id,
+                task_id=what.task_id,
+                reason=str(e),
+            )
+            return self._build_provider_runner_command(self.node_modules_path)
         return [self.node_executable, os.fspath(bundle.path)], bundle.schema_version
+
+    def _build_provider_runner_command(self, node_modules_path: str) -> tuple[list[str], str]:
+        runner = find_provider_runner(node_modules_path)
+        schema_version = read_runner_schema_version(
+            self.node_executable, runner, timeout=self.task_startup_timeout
+        )
+        return [self.node_executable, os.fspath(runner), "--node-modules", node_modules_path], schema_version
 
     def _build_bundle_command(self, path: pathlib.Path) -> tuple[list[str], str]:
         """Return the command that runs the packed bundle at *path*, and its supervisor schema version."""

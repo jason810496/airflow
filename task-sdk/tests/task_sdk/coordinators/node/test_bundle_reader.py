@@ -66,7 +66,26 @@ class TestBundleReader:
         metadata = read_bundle(TYPESCRIPT_V1_FIXTURE)
 
         assert metadata.dag_ids == frozenset({"test_dag"})
+        assert metadata.tasks == {"test_dag": frozenset({"test_task"})}
         assert metadata.supervisor_schema_version == SCHEMA_VERSION
+
+    def test_reads_the_task_ids_of_each_dag(self, tmp_path):
+        bundle = write_bundle(
+            tmp_path,
+            "sales",
+            "inventory",
+            "empty",
+            tasks={"sales": ["extract", "load", "load"], "inventory": ["count"], "empty": []},
+        )
+
+        metadata = read_bundle(bundle)
+
+        assert metadata.tasks == {
+            "sales": frozenset({"extract", "load"}),
+            "inventory": frozenset({"count"}),
+            "empty": frozenset(),
+        }
+        assert metadata.dag_ids == frozenset({"sales", "inventory", "empty"})
 
     def test_reads_source_embedded_by_typescript_encoder(self):
         # Real encoder output, whose source region needs both escape branches. Recovering it
@@ -481,6 +500,19 @@ class TestBundleReader:
         write_bundle(tmp_path, metadata_payload=json.dumps(metadata).encode())
 
         with pytest.raises(ValueError, match="metadata must contain a task_handlers mapping"):
+            read_bundle(tmp_path / BUNDLE_NAME)
+
+    @pytest.mark.parametrize(
+        "handlers",
+        [{}, {"tasks": "extract"}, {"tasks": ["extract", 1]}, {"tasks": None}, ["extract"], None],
+        ids=["no-tasks", "tasks-string", "task-not-string", "tasks-null", "list-entry", "null-entry"],
+    )
+    def test_rejects_malformed_task_handlers_entry(self, tmp_path, handlers):
+        metadata = json.loads(_metadata_json("sales"))
+        metadata["task_handlers"] = {"sales": handlers}
+        write_bundle(tmp_path, metadata_payload=json.dumps(metadata).encode())
+
+        with pytest.raises(ValueError, match="malformed task_handlers entry for Dag 'sales'"):
             read_bundle(tmp_path / BUNDLE_NAME)
 
     def test_rejects_oversized_metadata(self, tmp_path):

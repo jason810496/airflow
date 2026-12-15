@@ -31,6 +31,7 @@ SOURCE_OPEN_PREFIX = b"/*# airflowSource:"
 SOURCE_CLOSE = b"\n#*/\n"
 OFFSET_WIDTH = 16
 DEFAULT_SOURCE_PATH = "main.ts"
+DEFAULT_TASK_IDS = ["test_task"]
 # The full opening marker for the default single-region bundle these helpers build.
 SOURCE_OPEN = SOURCE_OPEN_PREFIX + DEFAULT_SOURCE_PATH.encode() + b"\n"
 
@@ -41,7 +42,9 @@ def metadata_json(
     metadata_version: str | None = "1.0",
     dag_source_paths: dict[str, str] | None = None,
     entrypoint_path: str | None = DEFAULT_SOURCE_PATH,
+    tasks: dict[str, list[str]] | None = None,
 ) -> bytes:
+    # ``tasks`` lists the task ids a Dag has handlers for; a Dag it omits has ``DEFAULT_TASK_IDS``.
     if dag_source_paths is None:
         dag_source_paths = {dag_id: DEFAULT_SOURCE_PATH for dag_id in dag_ids}
     metadata: dict[str, object] = {
@@ -54,7 +57,9 @@ def metadata_json(
     if entrypoint_path is not None:
         metadata["entrypoint_path"] = entrypoint_path
     metadata["dag_source_paths"] = dag_source_paths
-    metadata["task_handlers"] = {dag_id: {"tasks": ["test_task"]} for dag_id in dag_ids}
+    metadata["task_handlers"] = {
+        dag_id: {"tasks": (tasks or {}).get(dag_id, DEFAULT_TASK_IDS)} for dag_id in dag_ids
+    }
     if metadata_version is not None:
         metadata = {"airflow_bundle_metadata_version": metadata_version, **metadata}
     return json.dumps(metadata, separators=(",", ":"), ensure_ascii=False).encode()
@@ -94,6 +99,7 @@ def write_bundle(
     sources: list[tuple[str, bytes]] | None = None,
     dag_source_paths: dict[str, str] | None = None,
     entrypoint_path: str | None = DEFAULT_SOURCE_PATH,
+    tasks: dict[str, list[str]] | None = None,
     name: str = BUNDLE_NAME,
 ) -> pathlib.Path:
     # ``sources`` gives raw content per path for multi-file or mixed-language bundles; the default is
@@ -110,6 +116,7 @@ def write_bundle(
             metadata_version=metadata_version,
             dag_source_paths=dag_source_paths,
             entrypoint_path=entrypoint_path,
+            tasks=tasks,
         )
     metadata_line = METADATA_PREFIX + metadata_payload + b"\n"
     placeholder = _layout_line(
