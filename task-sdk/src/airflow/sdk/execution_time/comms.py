@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import math
 import os
 import threading
 import traceback
@@ -65,7 +66,7 @@ from uuid import UUID
 import attrs
 import msgspec
 import structlog
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
 from airflow.sdk.api.datamodels._generated import (
     AssetEventDagRunReference,
@@ -105,6 +106,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
+from airflow.sdk.definitions.retry_policy import RetryAction
 from airflow.sdk.exceptions import ErrorType
 
 try:
@@ -732,6 +734,52 @@ class NormalizedAssetUris(BaseModel):
     """The normalized URI, by the URI as it was sent."""
 
 
+class RetryDecisionResult(BaseModel):
+    """
+    The supervisor's reply to ``EvaluateRetryPolicy``: what to do with the failed task.
+
+    It follows the rules of ``RetryDecision``. A delay is only for ``retry`` and ``reschedule``, and has to be
+    finite and at least 0. A ``reschedule`` needs ``max_reschedules``, ``reschedule_timeout_seconds`` or both,
+    and no other action takes them.
+    """
+
+    type: Literal["RetryDecisionResult"] = "RetryDecisionResult"
+    action: RetryAction
+    retry_delay_seconds: float | None = None
+    """Seconds to wait before the next try, instead of the task's ``retry_delay``."""
+    reason: str | None = None
+    """Why, for any action. For a ``default`` it only explains the decision."""
+    max_reschedules: int | None = None
+    """For ``reschedule``: how many reschedules of this try are allowed, at least 1."""
+    reschedule_timeout_seconds: float | None = None
+    """For ``reschedule``: seconds after the try's first reschedule when the bound is reached, above 0."""
+
+    @model_validator(mode="after")
+    def _check_decision(self) -> RetryDecisionResult:
+        delay = self.retry_delay_seconds
+        if delay is not None:
+            if self.action not in (RetryAction.RETRY, RetryAction.RESCHEDULE):
+                raise ValueError(
+                    f"retry_delay_seconds only applies to retry and reschedule, not {self.action}"
+                )
+            if not math.isfinite(delay) or delay < 0:
+                raise ValueError(f"retry_delay_seconds must be finite and at least 0, got {delay}")
+        bound = self.reschedule_timeout_seconds
+        if self.action is not RetryAction.RESCHEDULE:
+            if self.max_reschedules is not None or bound is not None:
+                raise ValueError(
+                    f"max_reschedules and reschedule_timeout_seconds only apply to reschedule, not {self.action}"
+                )
+            return self
+        if self.max_reschedules is None and bound is None:
+            raise ValueError("reschedule needs max_reschedules, reschedule_timeout_seconds, or both")
+        if self.max_reschedules is not None and self.max_reschedules < 1:
+            raise ValueError(f"max_reschedules must be at least 1, got {self.max_reschedules}")
+        if bound is not None and (not math.isfinite(bound) or bound <= 0):
+            raise ValueError(f"reschedule_timeout_seconds must be finite and above 0, got {bound}")
+        return self
+
+
 class XComCountResponse(BaseModel):
     len: int
     type: Literal["XComCountResponse"] = "XComCountResponse"
@@ -1033,6 +1081,7 @@ ToTask = Annotated[
     | PrevSuccessfulDagRunResult
     | PreviousTIResult
     | RenderedTemplateFieldsResult
+    | RetryDecisionResult
     | SentFDs
     | StartupDetails
     | TaskRescheduleStartDate
@@ -1162,6 +1211,37 @@ class NormalizeAssetUris(BaseModel):
 
     uris: list[str]
     """The URIs as the runtime built them."""
+
+
+class LangSdkError(BaseModel):
+    """An error a Lang SDK runtime caught, as much of it as a Python retry policy may see."""
+
+    language: Literal["typescript", "go", "java"]
+    error_types: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+    """The error's own type first, then what the language's matching would also accept, such as base classes."""
+    message: str = Field(repr=False)
+    stack: str | None = Field(None, repr=False)
+
+
+class PythonRetryPolicyRef(BaseModel):
+    """A Python retry policy the Dag names by import path."""
+
+    path: str
+    """Import path of a ``RetryPolicy`` instance or subclass, or of a function that returns a policy."""
+    kwargs: dict[str, JsonValue] = {}
+    """Keyword arguments for the class or function. A policy instance takes none."""
+
+
+class EvaluateRetryPolicy(BaseModel):
+    """
+    Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.
+
+    The supervisor masks secrets in the error before the policy sees it.
+    """
+
+    type: Literal["EvaluateRetryPolicy"] = "EvaluateRetryPolicy"
+    error: LangSdkError
+    ref: PythonRetryPolicyRef
 
 
 class GetXComCount(BaseModel):
@@ -1528,6 +1608,7 @@ ToSupervisor = Annotated[
     | DeleteAssetStateStoreByUri
     | DeleteTaskStateStore
     | DeleteXCom
+    | EvaluateRetryPolicy
     | GetAssetByName
     | GetAssetByUri
     | GetAssetsByAlias

@@ -105,6 +105,7 @@ from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     DRCount,
     ErrorResponse,
+    EvaluateRetryPolicy,
     GetAssetByName,
     GetAssetByUri,
     GetAssetEventByAsset,
@@ -4881,6 +4882,7 @@ class TestHandleRequest:
             ResolveArgBindings,
             RenderTemplateFields,
             NormalizeAssetUris,
+            EvaluateRetryPolicy,
         }
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected

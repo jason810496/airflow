@@ -6308,6 +6308,8 @@ class TestTriggererMessageTypes:
             "RenderTemplateFields",
             # A language SDK runtime asks its supervisor's Python sidecar to normalize asset URIs.
             "NormalizeAssetUris",
+            # A language SDK runtime asks its supervisor's Python sidecar to evaluate a retry policy.
+            "EvaluateRetryPolicy",
         }
 
         in_task_but_not_in_trigger_runner = {
@@ -6315,6 +6317,7 @@ class TestTriggererMessageTypes:
             "ArgBindingsResult",
             "RenderedTemplateFieldsResult",
             "NormalizedAssetUris",
+            "RetryDecisionResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",

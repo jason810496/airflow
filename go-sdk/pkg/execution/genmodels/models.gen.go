@@ -868,6 +868,21 @@ const ErrorTypeVARIABLENOTFOUND ErrorType = "VARIABLE_NOT_FOUND"
 const ErrorTypeXCOMBACKENDERROR ErrorType = "XCOM_BACKEND_ERROR"
 const ErrorTypeXCOMNOTFOUND ErrorType = "XCOM_NOT_FOUND"
 
+// Ask a Python retry policy what to do with a failed task. The reply is
+// “RetryDecisionResult“.
+//
+// The supervisor masks secrets in the error before the policy sees it.
+type EvaluateRetryPolicy struct {
+	// Error corresponds to the JSON schema field "error".
+	Error LangSdkError `msgpack:"error"`
+
+	// Ref corresponds to the JSON schema field "ref".
+	Ref PythonRetryPolicyRef `msgpack:"ref"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 // A task in another Dag that clearing the reporting task also clears, as resolved
 // when it ran.
 type ExternalClearTargetPayload struct {
@@ -1401,6 +1416,8 @@ type JsonSchema map[string]JsonValue
 
 type JsonValue interface{}
 
+type Kwargs map[string]JsonValue
+
 // A Dag definition's own task only: this index's “expand_kwargs()“ dict, which
 // the runtime spreads.
 //
@@ -1409,6 +1426,28 @@ type KwargsArgBinding struct {
 	// Kind corresponds to the JSON schema field "kind".
 	Kind string `msgpack:"kind"`
 }
+
+// An error a Lang SDK runtime caught, as much of it as a Python retry policy may
+// see.
+type LangSdkError struct {
+	// ErrorTypes corresponds to the JSON schema field "error_types".
+	ErrorTypes []string `msgpack:"error_types"`
+
+	// Language corresponds to the JSON schema field "language".
+	Language LangSdkErrorLanguage `msgpack:"language"`
+
+	// Message corresponds to the JSON schema field "message".
+	Message string `msgpack:"message"`
+
+	// Stack corresponds to the JSON schema field "stack".
+	Stack interface{} `msgpack:"stack,omitempty"`
+}
+
+type LangSdkErrorLanguage string
+
+const LangSdkErrorLanguageGo LangSdkErrorLanguage = "go"
+const LangSdkErrorLanguageJava LangSdkErrorLanguage = "java"
+const LangSdkErrorLanguageTypescript LangSdkErrorLanguage = "typescript"
 
 // Lazily build information from the serialized DAG structure.
 //
@@ -1640,6 +1679,15 @@ type PutVariable struct {
 	Value string `msgpack:"value"`
 }
 
+// A Python retry policy the Dag names by import path.
+type PythonRetryPolicyRef struct {
+	// Kwargs corresponds to the JSON schema field "kwargs".
+	Kwargs Kwargs `msgpack:"kwargs,omitempty"`
+
+	// Path corresponds to the JSON schema field "path".
+	Path string `msgpack:"path"`
+}
+
 // Render template fields of the running task with the Jinja context of a Python
 // task.
 //
@@ -1723,6 +1771,42 @@ type ResolvedLiteralArgBinding struct {
 
 	// ValueSchema corresponds to the JSON schema field "value_schema".
 	ValueSchema *ArgValueSchema `msgpack:"value_schema,omitempty"`
+}
+
+type RetryAction string
+
+const RetryActionDefault RetryAction = "default"
+const RetryActionFail RetryAction = "fail"
+const RetryActionReschedule RetryAction = "reschedule"
+const RetryActionRetry RetryAction = "retry"
+
+// The supervisor's reply to “EvaluateRetryPolicy“: what to do with the failed
+// task.
+//
+// It follows the rules of “RetryDecision“. A delay is only for “retry“ and
+// “reschedule“, and has to be
+// finite and at least 0. A “reschedule“ needs “max_reschedules“,
+// “reschedule_timeout_seconds“ or both,
+// and no other action takes them.
+type RetryDecisionResult struct {
+	// Action corresponds to the JSON schema field "action".
+	Action RetryAction `msgpack:"action"`
+
+	// MaxReschedules corresponds to the JSON schema field "max_reschedules".
+	MaxReschedules interface{} `msgpack:"max_reschedules,omitempty"`
+
+	// Reason corresponds to the JSON schema field "reason".
+	Reason interface{} `msgpack:"reason,omitempty"`
+
+	// RescheduleTimeoutSeconds corresponds to the JSON schema field
+	// "reschedule_timeout_seconds".
+	RescheduleTimeoutSeconds interface{} `msgpack:"reschedule_timeout_seconds,omitempty"`
+
+	// RetryDelaySeconds corresponds to the JSON schema field "retry_delay_seconds".
+	RetryDelaySeconds interface{} `msgpack:"retry_delay_seconds,omitempty"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
 }
 
 // Update a task instance state to up_for_retry.
@@ -1922,13 +2006,30 @@ type SucceedTask struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
-// Response containing count of Task Instances matching certain filters.
-type TICount struct {
-	// Count corresponds to the JSON schema field "count".
-	Count int `msgpack:"count"`
+type Uris map[string]string
 
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
+const TaskParamSourceDag TaskParamSource = "dag"
+
+type TaskParamSource string
+
+const TaskParamSourceTask TaskParamSource = "task"
+
+// One param of a stub task, as its serialized Dag stores it.
+type TaskParam struct {
+	// Description corresponds to the JSON schema field "description".
+	Description interface{} `msgpack:"description,omitempty"`
+
+	// JsonSchema corresponds to the JSON schema field "json_schema".
+	JsonSchema JsonSchema `msgpack:"json_schema,omitempty"`
+
+	// Required corresponds to the JSON schema field "required".
+	Required bool `msgpack:"required,omitempty"`
+
+	// Source corresponds to the JSON schema field "source".
+	Source interface{} `msgpack:"source,omitempty"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value JsonValue `msgpack:"value,omitempty"`
 }
 
 // The provider operator a task of a Lang SDK Dag runs.
@@ -1941,6 +2042,30 @@ type TIProviderOperator struct {
 
 	// Kwargs corresponds to the JSON schema field "kwargs".
 	Kwargs []TaskArgBinding `msgpack:"kwargs"`
+}
+
+type Values map[string]JsonValue
+
+// The assets a task of a Lang SDK Dag declares, and the assets its Dag is
+// scheduled on.
+type TaskAssets struct {
+	// Inlets corresponds to the JSON schema field "inlets".
+	Inlets []AssetProfile `msgpack:"inlets,omitempty"`
+
+	// Outlets corresponds to the JSON schema field "outlets".
+	Outlets []AssetProfile `msgpack:"outlets,omitempty"`
+
+	// ScheduleAssets corresponds to the JSON schema field "schedule_assets".
+	ScheduleAssets []AssetProfile `msgpack:"schedule_assets,omitempty"`
+}
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
 }
 
 // Response schema for TaskInstance run context.
@@ -2018,63 +2143,9 @@ type TIRunContext struct {
 
 type TaskArgBinding interface{}
 
-// The assets a task of a Lang SDK Dag declares, and the assets its Dag is
-// scheduled on.
-type TaskAssets struct {
-	// Inlets corresponds to the JSON schema field "inlets".
-	Inlets []AssetProfile `msgpack:"inlets,omitempty"`
+type TriggerKwargs map[string]interface{}
 
-	// Outlets corresponds to the JSON schema field "outlets".
-	Outlets []AssetProfile `msgpack:"outlets,omitempty"`
-
-	// ScheduleAssets corresponds to the JSON schema field "schedule_assets".
-	ScheduleAssets []AssetProfile `msgpack:"schedule_assets,omitempty"`
-}
-
-type TaskBreadcrumbsResult struct {
-	// Breadcrumbs corresponds to the JSON schema field "breadcrumbs".
-	Breadcrumbs []TaskBreadcrumbsResultBreadcrumbsElem `msgpack:"breadcrumbs"`
-
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
-}
-
-type TaskBreadcrumbsResultBreadcrumbsElem map[string]interface{}
-
-// Task callback status information.
-//
-// A Class with information about the success/failure TI callback to be executed.
-// Currently, only failure
-// callbacks when tasks are externally killed or experience heartbeat timeouts are
-// run via DagFileProcessorProcess.
-type TaskCallbackRequest struct {
-	// BundleName corresponds to the JSON schema field "bundle_name".
-	BundleName string `msgpack:"bundle_name"`
-
-	// BundleVersion corresponds to the JSON schema field "bundle_version".
-	BundleVersion interface{} `msgpack:"bundle_version"`
-
-	// ContextFromServer corresponds to the JSON schema field "context_from_server".
-	ContextFromServer *TIRunContext `msgpack:"context_from_server,omitempty"`
-
-	// Filepath corresponds to the JSON schema field "filepath".
-	Filepath string `msgpack:"filepath"`
-
-	// Msg corresponds to the JSON schema field "msg".
-	Msg interface{} `msgpack:"msg,omitempty"`
-
-	// TaskCallbackType corresponds to the JSON schema field "task_callback_type".
-	TaskCallbackType interface{} `msgpack:"task_callback_type,omitempty"`
-
-	// TI corresponds to the JSON schema field "ti".
-	TI TaskInstance `msgpack:"ti"`
-
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
-
-	// VersionData corresponds to the JSON schema field "version_data".
-	VersionData *VersionData `msgpack:"version_data,omitempty"`
-}
+type Warnings []interface{}
 
 type TaskIds []string
 
@@ -2117,68 +2188,79 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
-type TaskInstanceState string
-
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-
-// One param of a stub task, as its serialized Dag stores it.
-type TaskParam struct {
-	// Description corresponds to the JSON schema field "description".
-	Description interface{} `msgpack:"description,omitempty"`
-
-	// JsonSchema corresponds to the JSON schema field "json_schema".
-	JsonSchema JsonSchema `msgpack:"json_schema,omitempty"`
-
-	// Required corresponds to the JSON schema field "required".
-	Required bool `msgpack:"required,omitempty"`
-
-	// Source corresponds to the JSON schema field "source".
-	Source interface{} `msgpack:"source,omitempty"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value JsonValue `msgpack:"value,omitempty"`
-}
-
-const TaskParamSourceDag TaskParamSource = "dag"
-
-type TaskParamSource string
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-type VersionData map[string]interface{}
-
-type Values map[string]JsonValue
-
-type TriggerKwargs map[string]interface{}
-
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-
 const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+const TaskInstanceStateSuccess TaskInstanceState = "success"
+const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
 
-type Warnings []interface{}
+type TaskInstanceState string
 
 type TaskOutlets []AssetProfile
 
-type Uris map[string]string
+type VersionData map[string]interface{}
 
-const TaskParamSourceTask TaskParamSource = "task"
+// Response containing count of Task Instances matching certain filters.
+type TICount struct {
+	// Count corresponds to the JSON schema field "count".
+	Count int `msgpack:"count"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+type TaskBreadcrumbsResultBreadcrumbsElem map[string]interface{}
+
+type TaskBreadcrumbsResult struct {
+	// Breadcrumbs corresponds to the JSON schema field "breadcrumbs".
+	Breadcrumbs []TaskBreadcrumbsResultBreadcrumbsElem `msgpack:"breadcrumbs"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// Task callback status information.
+//
+// A Class with information about the success/failure TI callback to be executed.
+// Currently, only failure
+// callbacks when tasks are externally killed or experience heartbeat timeouts are
+// run via DagFileProcessorProcess.
+type TaskCallbackRequest struct {
+	// BundleName corresponds to the JSON schema field "bundle_name".
+	BundleName string `msgpack:"bundle_name"`
+
+	// BundleVersion corresponds to the JSON schema field "bundle_version".
+	BundleVersion interface{} `msgpack:"bundle_version"`
+
+	// ContextFromServer corresponds to the JSON schema field "context_from_server".
+	ContextFromServer *TIRunContext `msgpack:"context_from_server,omitempty"`
+
+	// Filepath corresponds to the JSON schema field "filepath".
+	Filepath string `msgpack:"filepath"`
+
+	// Msg corresponds to the JSON schema field "msg".
+	Msg interface{} `msgpack:"msg,omitempty"`
+
+	// TaskCallbackType corresponds to the JSON schema field "task_callback_type".
+	TaskCallbackType interface{} `msgpack:"task_callback_type,omitempty"`
+
+	// TI corresponds to the JSON schema field "ti".
+	TI TaskInstance `msgpack:"ti"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// VersionData corresponds to the JSON schema field "version_data".
+	VersionData *VersionData `msgpack:"version_data,omitempty"`
+}
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {

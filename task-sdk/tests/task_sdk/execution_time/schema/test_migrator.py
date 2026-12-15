@@ -69,24 +69,29 @@ from airflow.sdk.api.datamodels._generated import (
     TIProviderOperator,
     TIRunContext,
 )
+from airflow.sdk.definitions.retry_policy import RetryAction
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
     ArgBindingsResult,
     DeferTask,
     ErrorResponse,
+    EvaluateRetryPolicy,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    LangSdkError,
     NormalizeAssetUris,
     NormalizedAssetUris,
     PreviousTIResult,
     PutVariable,
+    PythonRetryPolicyRef,
     RenderedTemplateFieldsResult,
     RenderTemplateFields,
     ResolveArgBindings,
     ResolvedLiteralArgBinding,
+    RetryDecisionResult,
     StartupDetails,
     TaskState,
     VariableResult,
@@ -614,6 +619,44 @@ class TestAssetUriMessages:
 
     def test_a_normalize_result_is_downgraded_as_it_is(self):
         result = NormalizedAssetUris(uris={"GS://bucket/key/": "gs://bucket/key"})
+
+        assert (
+            get_schema_version_migrator().downgrade(result, "2027-02-28").model_dump() == result.model_dump()
+        )
+
+
+class TestRetryPolicyMessages:
+    """Both bodies are new in 2027-02-28, so a version change has nothing to convert."""
+
+    @pytest.mark.parametrize("body_class", [EvaluateRetryPolicy, RetryDecisionResult])
+    def test_the_body_is_in_the_registry_under_its_type(self, body_class):
+        assert registered_models_by_name()[body_class.__name__] is body_class
+
+    def test_an_evaluate_request_is_upgraded_as_it_is(self):
+        request = EvaluateRetryPolicy(
+            error=LangSdkError(
+                language="typescript", error_types=["RateLimitError", "Error"], message="slow"
+            ),
+            ref=PythonRetryPolicyRef(path="my_policies.llm", kwargs={"llm_conn_id": "llm"}),
+        )
+
+        assert get_schema_version_migrator().upgrade(
+            request.model_dump(), EvaluateRetryPolicy, "2027-02-28"
+        ) == {
+            "type": "EvaluateRetryPolicy",
+            "error": {
+                "language": "typescript",
+                "error_types": ["RateLimitError", "Error"],
+                "message": "slow",
+                "stack": None,
+            },
+            "ref": {"path": "my_policies.llm", "kwargs": {"llm_conn_id": "llm"}},
+        }
+
+    def test_a_decision_is_downgraded_as_it_is(self):
+        result = RetryDecisionResult(
+            action=RetryAction.RESCHEDULE, retry_delay_seconds=30.0, max_reschedules=2, reason="no capacity"
+        )
 
         assert (
             get_schema_version_migrator().downgrade(result, "2027-02-28").model_dump() == result.model_dump()
