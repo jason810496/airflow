@@ -36,5 +36,15 @@ class SidecarContext:
     and dies with the process. A restarted sidecar starts from a new context.
     """
 
-    xcom: type[BaseXCom]
-    """The XCom backend of the task."""
+    xcom: type[BaseXCom] | None = None
+    """The XCom backend of the task. A sidecar that runs no XCom job has none."""
+
+    def get_xcom(self) -> type[BaseXCom]:
+        """
+        Return the XCom backend of the task.
+
+        :raises RuntimeError: when this sidecar has no XCom backend.
+        """
+        if self.xcom is None:
+            raise RuntimeError("This Python sidecar has no XCom backend")
+        return self.xcom

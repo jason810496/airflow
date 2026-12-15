@@ -131,22 +131,22 @@ def store(call: StoreXCom, ctx: SidecarContext) -> XComValue:
     # No fallback to the XCom row, which would put the payload in the database.
     value = deserialize(call.value)  # type: ignore[type-var]
     coordinate = XComCoordinate(**call.coordinate.model_dump())
-    return XComValue(value=ctx.xcom._store(coordinate, call.map_index, call.key, value))
+    return XComValue(value=ctx.get_xcom()._store(coordinate, call.map_index, call.key, value))
 
 
 @router.handles(LoadXCom)
 def load(call: LoadXCom, ctx: SidecarContext) -> XComValue:
-    return XComValue(value=_load_row(ctx.xcom, call.key, call.row))
+    return XComValue(value=_load_row(ctx.get_xcom(), call.key, call.row))
 
 
 @router.handles(LoadManyXCom)
 def load_many(call: LoadManyXCom, ctx: SidecarContext) -> XComValues:
-    return XComValues(values=[_load_row(ctx.xcom, call.key, row) for row in call.rows])
+    return XComValues(values=[_load_row(ctx.get_xcom(), call.key, row) for row in call.rows])
 
 
 @router.handles(PurgeXCom)
 def purge(call: PurgeXCom, ctx: SidecarContext) -> XComValue:
-    ctx.xcom.purge(XComResult(key=call.key, value=call.row))
+    ctx.get_xcom().purge(XComResult(key=call.key, value=call.row))
     return XComValue()
 
 

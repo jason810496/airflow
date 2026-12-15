@@ -46,7 +46,7 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallFailed,
     SidecarExit,
 )
-from airflow.sdk.exceptions import AirflowTaskTimeout
+from airflow.sdk.exceptions import AirflowTaskTimeout, ErrorType
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
@@ -85,6 +85,8 @@ EXITED_ERROR = "The Python sidecar exited before it answered"
 
 SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (GetConnection, GetVariable, MaskSecret)
 """The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups."""
+
+_API_REQUESTS = tuple(request for request in SIDECAR_REQUESTS if request is not MaskSecret)
 
 _SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (ConnectionResult, VariableResult, ErrorResponse)
 """What the supervisor answers ``SIDECAR_REQUESTS`` with. ``MaskSecret`` is not answered."""
@@ -149,10 +151,10 @@ class PythonSidecar(WatchedSubprocess):
     The process asks for a call, runs it, and answers with its reply, which also asks for the next call.
     ``on_ready`` runs each time the process waits for a call, and ``on_exit`` once it has exited or is
     exiting, after its running call fails. The requests that a call sends reach the API server through
-    ``client``.
+    ``client``. Without one, a request that needs the API server gets an error.
     """
 
-    client: Client
+    client: Client | None
     on_ready: Callable[[PythonSidecar], None]
     on_exit: Callable[[PythonSidecar], None]
     started_at: float = attrs.field(factory=time.monotonic)
@@ -174,7 +176,7 @@ class PythonSidecar(WatchedSubprocess):
         cls,
         *,
         id: UUID,
-        client: Client,
+        client: Client | None,
         logger: FilteringBoundLogger,
         selector: selectors.BaseSelector,
         target: Callable[[], None],
@@ -299,6 +301,21 @@ class PythonSidecar(WatchedSubprocess):
         if expect_signal is None and self._killed:
             expect_signal = signal.SIGKILL
         return super()._check_subprocess_exit(raise_on_timeout=raise_on_timeout, expect_signal=expect_signal)
+
+    def _handle_request(self, msg, log: FilteringBoundLogger, req_id: int) -> None:
+        if self.client is None and isinstance(msg, _API_REQUESTS):
+            self.send_msg(
+                None,
+                request_id=req_id,
+                error=ErrorResponse(
+                    error=ErrorType.API_SERVER_ERROR,
+                    detail={
+                        "message": f"{type(msg).__name__} needs the API server, which this sidecar lacks"
+                    },
+                ),
+            )
+            return
+        super()._handle_request(msg, log, req_id)
 
     def _send_exit_if_waiting(self) -> None:
         if (request_id := self._call_request_id) is not None:
