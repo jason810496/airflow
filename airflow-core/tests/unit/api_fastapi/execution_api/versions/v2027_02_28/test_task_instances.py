@@ -18,10 +18,12 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest import mock
 
 import pytest
 from sqlalchemy import select, update
 
+from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
 from airflow.models import TaskInstance
 from airflow.models.log import Log
 from airflow.sdk import Param, result, task, task_group
@@ -341,6 +343,44 @@ class TestReturnsDagResultBackwardCompat:
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert response.json()["returns_dag_result"] is True
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_provider_operator_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    context = response.json()["components"]["schemas"]["TIRunContext"]["properties"]
+    assert ("provider_operator" in context) == (version == "2027-02-28")
+
+
+class TestProviderOperatorBackwardCompat:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @pytest.fixture
+    def provider_ti(self, make_provider_operator_ti):
+        return make_provider_operator_ti([{"name": "bucket", "kind": "literal", "value": "reports"}])
+
+    def test_old_version_gets_no_provider_operator(self, old_ver_client, provider_ti):
+        with mock.patch.object(task_instances_route, "get_provider_operator", autospec=True) as read:
+            response = old_ver_client.patch(
+                f"/execution/task-instances/{provider_ti.id}/run", json=RUN_PATCH_BODY
+            )
+
+        assert response.status_code == 200
+        assert "provider_operator" not in response.json()
+        read.assert_not_called()
+
+    def test_head_version_includes_provider_operator(self, client, provider_ti):
+        response = client.patch(f"/execution/task-instances/{provider_ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert response.json()["provider_operator"]["kwargs"] == [
+            {"name": "bucket", "kind": "literal", "value": "reports"}
+        ]
 
 
 @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])

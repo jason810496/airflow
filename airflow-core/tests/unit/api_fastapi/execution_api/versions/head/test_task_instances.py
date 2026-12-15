@@ -1612,6 +1612,67 @@ class TestTIRunState:
         assert response.status_code == 200
         assert response.json()["returns_dag_result"] is True
 
+    def test_ti_run_sends_the_provider_operator_of_a_stub_task(self, client, make_provider_operator_ti):
+        operator_kwargs = [
+            {"name": "bucket", "kind": "literal", "value": "reports"},
+            {"name": "data", "kind": "xcom", "task_id": "build"},
+            {
+                "name": "expires_at",
+                "kind": "literal",
+                "value": "2027-03-01T00:00:00+00:00",
+                "value_schema": {"type": "string", "format": "date-time"},
+            },
+        ]
+        ti = make_provider_operator_ti(operator_kwargs)
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["provider_operator"] == {
+            "classpath": "airflow.providers.amazon.aws.operators.s3.S3ListOperator",
+            "kwargs": operator_kwargs,
+            "downstream_task_ids": {"build": ["write"], "write": ["notify"], "notify": []},
+        }
+
+    def test_ti_run_sends_a_provider_operator_without_arguments(self, client, make_provider_operator_ti):
+        ti = make_provider_operator_ti([])
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["provider_operator"]["kwargs"] == []
+
+    @pytest.mark.parametrize("stub", [True, False])
+    def test_ti_run_sends_no_provider_operator_for_a_task_that_runs_none(self, client, dag_maker, stub):
+        with dag_maker("test_no_provider_operator_dag", serialized=True):
+
+            @(task.stub if stub else task)
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "provider_operator" not in response.json()
+
+    def test_ti_run_reports_an_invalid_provider_operator(self, client, make_provider_operator_ti):
+        ti = make_provider_operator_ti([{"name": "bucket", "kind": "template", "value": "x"}])
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 500
+        assert response.json()["detail"]["reason"] == "invalid_provider_operator"
+
+    def test_get_provider_operator_needs_the_dag_of_the_task(self):
+        from airflow.api_fastapi.execution_api.services.task_instances import get_provider_operator
+
+        assert get_provider_operator(SimpleNamespace(operator_kwargs=[], dag=None)) is None
+
     def test_ti_run_sends_the_params_of_a_stub_task(self, client, dag_maker):
         with dag_maker(
             "test_stub_params_dag",
@@ -1726,6 +1787,7 @@ class TestTIRunState:
             arg_bindings=None,
             execution_timeout=None,
             returns_dag_result=False,
+            operator_kwargs=None,
             params=SerializedParamsDict({"when": SerializedParam(datetime(2024, 1, 1))}),
         )
 

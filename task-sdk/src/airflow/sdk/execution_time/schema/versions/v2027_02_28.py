@@ -116,6 +116,21 @@ class AddReturnsDagResultToSupervisorTIRunContext(VersionChange):
     )
 
 
+class AddProviderOperatorToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``provider_operator`` a runtime reads to build the provider operator of a task.
+
+    The supervisor-schema mirror of the execution API's ``AddProviderOperatorToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("provider_operator").didnt_exist,
+    )
+
+
 class AddExternalClearTargetToSucceedTask(VersionChange):
     """
     Add the ``external_clear_target`` a task reports with its success, for cross-Dag clears.

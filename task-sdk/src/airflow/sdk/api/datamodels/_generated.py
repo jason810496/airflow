@@ -1301,6 +1301,16 @@ class DagCallbackRequest(BaseModel):
     type: Annotated[Literal["DagCallbackRequest"] | None, Field(title="Type")] = "DagCallbackRequest"
 
 
+class TIProviderOperator(BaseModel):
+    """
+    The provider operator a task of a Lang SDK Dag runs.
+    """
+
+    classpath: Annotated[str, Field(title="Classpath")]
+    kwargs: Annotated[list[TaskArgBinding], Field(title="Kwargs")]
+    downstream_task_ids: Annotated[dict[str, list[str]], Field(title="Downstream Task Ids")]
+
+
 class TIRunContext(BaseModel):
     """
     Response schema for TaskInstance run context.
@@ -1337,6 +1347,7 @@ class TIRunContext(BaseModel):
             title="Returns Dag Result",
         ),
     ] = False
+    provider_operator: TIProviderOperator | None = None
     params: Annotated[dict[str, TaskParam] | None, Field(title="Params")] = None
     multi_team: Annotated[bool | None, Field(title="Multi Team")] = False
 

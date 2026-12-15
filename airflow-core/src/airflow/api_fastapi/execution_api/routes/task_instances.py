@@ -67,6 +67,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     TIDeferredStatePayload,
     TIEnterRunningPayload,
     TIHeartbeatInfo,
+    TIProviderOperator,
     TIRescheduleStatePayload,
     TIRetryStatePayload,
     TIRunContext,
@@ -93,10 +94,12 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
     ARG_BINDINGS_NEED_NEWER_CLIENT_MESSAGE,
     bindings_need_newer_client,
     client_supports_arg_bindings,
+    client_supports_provider_operator,
     get_arg_bindings,
     get_execution_timeout,
     get_needs_mapped_length,
     get_params,
+    get_provider_operator,
     get_task,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
@@ -405,7 +408,8 @@ def ti_run(
         # Only a lang-SDK (foreign-runtime) task needs its definition here: a Python task parses its
         # Dag file itself. ti.is_stub carries the row's own copy of the serialized flag, so a Python
         # task never loads the serialized Dag. The arg_bindings version check also covers
-        # execution_timeout and returns_dag_result, which only exist in a later API version.
+        # execution_timeout and returns_dag_result, which only exist in a later API version. The
+        # provider_operator version is later still, so it is checked on its own below.
         if (
             client_supports_arg_bindings()
             and ti.is_stub
@@ -439,6 +443,26 @@ def ti_run(
 
             if serialized_task.returns_dag_result:
                 context.returns_dag_result = True
+
+            if client_supports_provider_operator() and (
+                provider_operator := get_provider_operator(serialized_task)
+            ):
+                try:
+                    context.provider_operator = TIProviderOperator.model_validate(provider_operator)
+                except ValidationError:
+                    log.exception(
+                        "Serialized provider operator failed validation",
+                        dag_id=ti.dag_id,
+                        task_id=ti.task_id,
+                        dag_version_id=ti.dag_version_id,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail={
+                            "reason": "invalid_provider_operator",
+                            "message": "The serialized provider operator of this task is not valid.",
+                        },
+                    )
 
             try:
                 params = get_params(serialized_task)

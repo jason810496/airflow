@@ -91,6 +91,22 @@ class AddReturnsDagResultToTIRunContext(VersionChange):
         response.body.pop("returns_dag_result", None)
 
 
+class AddProviderOperatorToTIRunContext(VersionChangeWithSideEffects):
+    """Add ``provider_operator`` so a worker can build the provider operator a Lang SDK task runs."""
+
+    description = __doc__
+
+    # A side-effect change so ti_run skips reading the operator for a client that never receives it.
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("provider_operator").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_provider_operator_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``provider_operator`` from the run context for older clients."""
+        response.body.pop("provider_operator", None)
+
+
 class AddParamsToTIRunContext(VersionChange):
     """Add ``params`` so a language SDK task gets the params of its serialized Dag."""
 

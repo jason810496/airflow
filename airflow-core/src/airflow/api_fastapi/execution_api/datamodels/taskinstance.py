@@ -512,6 +512,19 @@ class TaskParam(BaseModel):
     source: TaskParamSource | None = None
 
 
+class TIProviderOperator(BaseModel):
+    """The provider operator a task of a Lang SDK Dag runs."""
+
+    classpath: str
+    """Import path of the operator class."""
+
+    kwargs: list[TaskArgBinding]
+    """The constructor keyword arguments, as ``literal`` or ``xcom`` bindings in parameter order."""
+
+    downstream_task_ids: dict[str, list[str]]
+    """The direct downstream task ids of every task of the Dag, keyed by task id."""
+
+
 class TIRunContext(BaseModel):
     """Response schema for TaskInstance run context."""
 
@@ -604,6 +617,13 @@ class TIRunContext(BaseModel):
             "SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true."
         ),
     )
+
+    provider_operator: TIProviderOperator | None = None
+    """
+    The provider operator a stub task runs, from its serialized Dag.
+
+    Set only for a task written as a call to a provider operator. ``None`` for every other task.
+    """
 
     params: dict[str, TaskParam] | None = None
     """

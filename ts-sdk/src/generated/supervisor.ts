@@ -303,6 +303,8 @@ export type ExecutionTimeout = number | null;
  * Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.
  */
 export type ReturnsDagResult = boolean;
+export type Classpath = string;
+export type Kwargs = TaskArgBinding[];
 export type Params1 = {
   [k: string]: TaskParam;
 } | null;
@@ -372,7 +374,7 @@ export type TeamName2 = string | null;
 export type Type22 = "DagRunResult";
 export type Type23 = "DagRunStateResult";
 export type State2 = "deferred";
-export type Classpath = string;
+export type Classpath1 = string;
 export type TriggerKwargs = {
   [k: string]: JsonValue | null;
 } | null;
@@ -1213,6 +1215,7 @@ export interface TIRunContext {
   needs_mapped_length?: NeedsMappedLength;
   execution_timeout?: ExecutionTimeout;
   returns_dag_result?: ReturnsDagResult;
+  provider_operator?: TIProviderOperator | null;
   params?: Params1;
   multi_team?: MultiTeam;
 }
@@ -1301,6 +1304,20 @@ export interface GroupArg {
  */
 export interface KwargsArgBinding {
   kind: Kind5;
+}
+/**
+ * The provider operator a task of a Lang SDK Dag runs.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TIProviderOperator".
+ */
+export interface TIProviderOperator {
+  classpath: Classpath;
+  kwargs: Kwargs;
+  downstream_task_ids: DownstreamTaskIds;
+}
+export interface DownstreamTaskIds {
+  [k: string]: string[];
 }
 /**
  * One param of a stub task, as its serialized Dag stores it.
@@ -1438,7 +1455,7 @@ export interface DagRunStateResult {
  */
 export interface DeferTask {
   state?: State2;
-  classpath: Classpath;
+  classpath: Classpath1;
   trigger_kwargs?: TriggerKwargs;
   trigger_timeout?: TriggerTimeout;
   queue?: Queue1;

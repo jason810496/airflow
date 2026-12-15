@@ -19,6 +19,8 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 from starlette.routing import Mount
 
 from airflow import settings
@@ -27,7 +29,10 @@ from airflow.api_fastapi.execution_api.app import lifespan
 from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
 from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import require_auth
+from airflow.models.serialized_dag import SerializedDagModel
+from airflow.sdk import task
 from airflow.sdk.api.client import Client
+from airflow.utils.state import State
 
 
 @pytest.fixture(autouse=True)
@@ -109,3 +114,46 @@ def task_sdk_client():
     # The transport stops its event loop and thread when it is garbage collected.
     with client:
         yield client
+
+
+@pytest.fixture
+def make_provider_operator_ti(dag_maker):
+    """
+    Build a Dag of three stub tasks, ``build >> write >> notify``, and return the queued ``write`` instance.
+
+    The serialized ``write`` task gets the given ``_operator_kwargs`` and the class of a provider operator,
+    as a language SDK writes them. The Python serializer has no writer for them.
+    """
+
+    def make(operator_kwargs):
+        with dag_maker("provider_operator_dag", serialized=True):
+
+            @task.stub
+            def build(): ...
+
+            @task.stub
+            def write(): ...
+
+            @task.stub
+            def notify(): ...
+
+            build() >> write() >> notify()
+
+        dr = dag_maker.create_dagrun()
+        session = dag_maker.session
+        row = session.scalar(
+            select(SerializedDagModel).where(SerializedDagModel.dag_id == "provider_operator_dag")
+        )
+        (write,) = (t["__var"] for t in row.data["dag"]["tasks"] if t["__var"]["task_id"] == "write")
+        write.update(
+            task_type="S3ListOperator",
+            _task_module="airflow.providers.amazon.aws.operators.s3",
+            _operator_kwargs=operator_kwargs,
+        )
+        flag_modified(row, "_data")
+        for ti in dr.get_task_instances():
+            ti.set_state(State.QUEUED)
+        session.flush()
+        return next(ti for ti in dr.get_task_instances() if ti.task_id == "write")
+
+    return make

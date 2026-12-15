@@ -806,6 +806,8 @@ type DeleteXCom struct {
 
 type Detail map[string]interface{}
 
+type DownstreamTaskIds map[string][]string
+
 // Email notification request for task failures/retries.
 type EmailRequest struct {
 	// BundleName corresponds to the JSON schema field "bundle_name".
@@ -1906,6 +1908,18 @@ type TICount struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+// The provider operator a task of a Lang SDK Dag runs.
+type TIProviderOperator struct {
+	// Classpath corresponds to the JSON schema field "classpath".
+	Classpath string `msgpack:"classpath"`
+
+	// DownstreamTaskIds corresponds to the JSON schema field "downstream_task_ids".
+	DownstreamTaskIds DownstreamTaskIds `msgpack:"downstream_task_ids"`
+
+	// Kwargs corresponds to the JSON schema field "kwargs".
+	Kwargs []TaskArgBinding `msgpack:"kwargs"`
+}
+
 // Response schema for TaskInstance run context.
 type TIRunContext struct {
 	// ArgBindings corresponds to the JSON schema field "arg_bindings".
@@ -1950,6 +1964,9 @@ type TIRunContext struct {
 
 	// Params corresponds to the JSON schema field "params".
 	Params *Params `msgpack:"params,omitempty"`
+
+	// ProviderOperator corresponds to the JSON schema field "provider_operator".
+	ProviderOperator *TIProviderOperator `msgpack:"provider_operator,omitempty"`
 
 	// Whether the task's return value is part of the Dag run's result. Set only for a
 	// task a language SDK runs, from its serialized Dag. The runtime sends dag_result
@@ -2061,8 +2078,11 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
+type Values map[string]JsonValue
+
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
+
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
 const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
@@ -2111,11 +2131,9 @@ type TaskParamSource string
 
 type TriggerKwargs map[string]interface{}
 
-type TaskOutlets []AssetProfile
-
 type Warnings []interface{}
 
-type Values map[string]JsonValue
+type TaskOutlets []AssetProfile
 
 type VersionData map[string]interface{}
 

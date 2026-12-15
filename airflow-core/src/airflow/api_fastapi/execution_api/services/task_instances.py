@@ -65,6 +65,14 @@ def client_supports_mapped_arg_bindings() -> bool:
     return AddMappedStubArgBindings.is_applied
 
 
+def client_supports_provider_operator() -> bool:
+    """Whether the request's negotiated API version can receive ``provider_operator``."""
+    # Imported locally for the same circular import as in client_supports_arg_bindings.
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddProviderOperatorToTIRunContext
+
+    return AddProviderOperatorToTIRunContext.is_applied
+
+
 def get_task(dag_bag: DBDagBag, ti: Any, *, session: Session) -> SerializedOperator | None:
     """Return the task of *ti* from its Dag version, or ``None`` if it cannot be found."""
     if ti.dag_version_id is None:
@@ -99,6 +107,24 @@ def bindings_need_newer_client(task: SerializedOperator) -> bool:
     if not task.is_stub or client_supports_mapped_arg_bindings() or not (bindings := task.arg_bindings):
         return False
     return is_mapped(task) or any(entry.get("kind") not in _LEGACY_BINDING_KINDS for entry in bindings)
+
+
+def get_provider_operator(task: SerializedOperator) -> dict[str, Any] | None:
+    """
+    Return the provider operator *task* runs, or ``None`` if it runs none.
+
+    The arguments are the bindings of the serialized Dag, unresolved. ``downstream_task_ids`` covers
+    every task of the Dag, so the worker can rebuild the Dag's shape around the operator.
+    """
+    if task.operator_kwargs is None or task.dag is None:
+        return None
+    return {
+        "classpath": f"{task._task_module}.{task.task_type}",
+        "kwargs": task.operator_kwargs,
+        "downstream_task_ids": {
+            task_id: sorted(other.downstream_task_ids) for task_id, other in task.dag.task_dict.items()
+        },
+    }
 
 
 def get_needs_mapped_length(task: SerializedOperator) -> bool:

@@ -5819,6 +5819,39 @@
       "title": "LoopContext",
       "type": "object"
     },
+    "TIProviderOperator": {
+      "description": "The provider operator a task of a Lang SDK Dag runs.",
+      "properties": {
+        "classpath": {
+          "title": "Classpath",
+          "type": "string"
+        },
+        "kwargs": {
+          "items": {
+            "$ref": "#/$defs/TaskArgBinding"
+          },
+          "title": "Kwargs",
+          "type": "array"
+        },
+        "downstream_task_ids": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Downstream Task Ids",
+          "type": "object"
+        }
+      },
+      "required": [
+        "classpath",
+        "kwargs",
+        "downstream_task_ids"
+      ],
+      "title": "TIProviderOperator",
+      "type": "object"
+    },
     "TIRunContext": {
       "description": "Response schema for TaskInstance run context.",
       "properties": {
@@ -5974,6 +6007,17 @@
           "description": "Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
           "title": "Returns Dag Result",
           "type": "boolean"
+        },
+        "provider_operator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TIProviderOperator"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "params": {
           "anyOf": [
