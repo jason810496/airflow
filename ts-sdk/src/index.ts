@@ -20,6 +20,7 @@
 export { Dag, isTriggerRule, isWeightRule, Label } from "./sdk/dag.js";
 export { triggerDagRun } from "./sdk/trigger-dag-run.js";
 export { BaseOperator } from "./sdk/base-operator.js";
+export { BaseSensor } from "./sdk/sensor.js";
 export { defineProviderOperator } from "./sdk/operator-task.js";
 export { Bundle } from "./sdk/bundle.js";
 export { TaskHandler } from "./sdk/task-handler.js";
@@ -43,6 +44,12 @@ export type { ArgNameMap } from "./sdk/arg-names.js";
 export type { Registerable } from "./sdk/bundle.js";
 export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/trigger-dag-run.js";
 export type { OperatorTask, ProviderOperator, ProviderOperatorMeta } from "./sdk/operator-task.js";
+export type {
+  PokeFunction,
+  PokeResult,
+  SensorOptions,
+  SensorSettings,
+} from "./sdk/sensor-settings.js";
 export type {
   Branch,
   BranchTarget,

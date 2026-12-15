@@ -24,6 +24,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import type { LogChannel } from "../coordinator/log-channel.js";
 import type { JsonValue } from "./client-types.js";
 import type { TaskClient } from "./client.js";
 import type { LoopContext } from "./loop.js";
@@ -170,6 +171,8 @@ export interface TaskScope {
   readonly loop?: () => Promise<LoopContext>;
   /** Set for every task the runtime runs; a sensor reads it through {@link getSensorRunState}. */
   readonly sensor?: SensorRunState;
+  /** Set for every task the runtime runs; the SDK writes its own task log records through it. */
+  readonly logs?: LogChannel;
 }
 
 // Keyed on a global symbol, as the serve latch is: two resolved copies of the
@@ -195,7 +198,8 @@ export function runInTaskScope<T>(scope: TaskScope, fn: () => T): T {
   return scopeStorage().run(scope, fn);
 }
 
-type ScopeAccessor = "getContext" | "getClient" | "getLoop" | "getParams" | "getSensorRunState";
+type ScopeAccessor =
+  "getContext" | "getClient" | "getLoop" | "getParams" | "getSensorRunState" | "getTaskLogs";
 
 /** Internal: the scope of the running task, or a throw naming `accessor` outside one. */
 export function getTaskScope(accessor: ScopeAccessor): TaskScope {
@@ -215,6 +219,13 @@ export function getSensorRunState(): SensorRunState {
   const { sensor } = getTaskScope("getSensorRunState");
   if (!sensor) throw new Error("getSensorRunState() found no reschedule state in the task scope");
   return sensor;
+}
+
+/** Internal: the task log channel of the running task. Throws outside a task run. */
+export function getTaskLogs(): LogChannel {
+  const { logs } = getTaskScope("getTaskLogs");
+  if (!logs) throw new Error("getTaskLogs() found no log channel in the task scope");
+  return logs;
 }
 
 /** Internal: the abort signal of the running task, or `undefined` outside a task handler. */

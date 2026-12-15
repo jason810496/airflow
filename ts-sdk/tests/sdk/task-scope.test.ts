@@ -19,6 +19,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
+import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { JsonValue } from "../../src/sdk/client-types.js";
 import {
@@ -26,6 +27,7 @@ import {
   getContext,
   getParams,
   getSensorRunState,
+  getTaskLogs,
   runInTaskScope,
   type DagRun,
   type SensorRunState,
@@ -122,6 +124,16 @@ describe("the task scope", () => {
     expect(() => getParams()).toThrow(/^getParams\(\) is only available inside a task handler/);
     expect(() => getSensorRunState()).toThrow(
       /^getSensorRunState\(\) is only available inside a task handler/,
+    );
+    expect(() => getTaskLogs()).toThrow(/^getTaskLogs\(\) is only available inside a task handler/);
+  });
+
+  it("hands the SDK the task log channel of the scope, and throws when the scope has none", () => {
+    const logs = { info: vi.fn() } as unknown as LogChannel;
+
+    expect(runInTaskScope({ ...makeScope("logging"), logs }, () => getTaskLogs())).toBe(logs);
+    expect(() => runInTaskScope(makeScope("plain"), () => getTaskLogs())).toThrow(
+      /found no log channel/,
     );
   });
 

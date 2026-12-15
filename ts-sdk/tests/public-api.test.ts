@@ -45,11 +45,15 @@ import type {
   OwnerLinks,
   Param,
   Params,
+  PokeFunction,
+  PokeResult,
   PreviousSuccessfulDagRun,
   ProviderOperator,
   ProviderOperatorMeta,
   ResumableJob,
   ResumableOptions,
+  SensorOptions,
+  SensorSettings,
   SetXComOpts,
   StorageBackend,
   StorageEnv,
@@ -76,6 +80,7 @@ import type {
 import * as sdk from "../src/index.js";
 import {
   BaseOperator,
+  BaseSensor,
   Bundle,
   ConnectionNotFoundError,
   Dag,
@@ -330,6 +335,44 @@ describe("public API", () => {
     expectTypeOf<BaseOperator<ScaleArgs, number>["postExecute"]>().toEqualTypeOf<
       ((args: ScaleArgs) => void | Promise<void>) | undefined
     >();
+  });
+
+  it("exports BaseSensor with the poke result and the sensor settings", () => {
+    class ReportReady extends BaseSensor<{ path: string }, string> {
+      override settings(): SensorSettings {
+        return { mode: "reschedule", pokeInterval: 300, timeout: 6 * 3600 };
+      }
+
+      poke({ path }: { path: string }): PokeResult<string> {
+        return path === "" ? false : { done: true, value: path };
+      }
+    }
+    const sensor = new ReportReady();
+
+    // A sensor is an operator, and its poke takes the arguments alone.
+    expect(sensor).toBeInstanceOf(BaseOperator);
+    expect(sensor.settings()).toEqual({ mode: "reschedule", pokeInterval: 300, timeout: 21600 });
+    expect(sensor.poke({ path: "/r" })).toEqual({ done: true, value: "/r" });
+    expectTypeOf<BaseSensor<{ path: string }, string>["poke"]>().toEqualTypeOf<
+      (args: { path: string }) => PokeResult<string> | Promise<PokeResult<string>>
+    >();
+    expectTypeOf<BaseSensor<{ path: string }, string>["execute"]>().toEqualTypeOf<
+      (args: { path: string }) => Promise<string | undefined>
+    >();
+    expectTypeOf<PokeResult<number>>().toEqualTypeOf<
+      boolean | { readonly done: boolean; readonly value?: number }
+    >();
+    expectTypeOf<PokeFunction<{ n: number }, string>>().toEqualTypeOf<
+      (args: { n: number }) => PokeResult<string> | Promise<PokeResult<string>>
+    >();
+    expectTypeOf<SensorSettings["mode"]>().toEqualTypeOf<"poke" | "reschedule" | undefined>();
+    expectTypeOf<SensorOptions>().toMatchTypeOf<SensorSettings & TaskOptions>();
+    const rejectsUnknownMode = () => {
+      // @ts-expect-error a mode is poke or reschedule.
+      const bad: SensorSettings = { mode: "defer" };
+      void bad;
+    };
+    void rejectsUnknownMode;
   });
 
   it("exports withArgNames for a name the Python side never used", () => {

@@ -463,6 +463,7 @@ async function handleTask(
     ctx,
     client,
     sensor,
+    logs,
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);

@@ -21,6 +21,7 @@
 
 export {
   BaseOperator,
+  BaseSensor,
   Bundle,
   Dag,
   defineProviderOperator,
@@ -55,11 +56,15 @@ export type {
   OwnerLinks,
   Param,
   Params,
+  PokeFunction,
+  PokeResult,
   ProviderOperator,
   ProviderOperatorMeta,
   Registerable,
   ResumableJob,
   ResumableOptions,
+  SensorOptions,
+  SensorSettings,
   StorageBackend,
   StorageEnv,
   TaskClient,
