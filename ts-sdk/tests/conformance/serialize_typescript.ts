@@ -94,10 +94,21 @@ function authoringNames(table: Readonly<Record<string, SchemaField>>): Map<strin
   );
 }
 
-// `params` is hand-written on both specs, so the generated tables lack it. Its entries are written as
-// test_dags.yaml does, which is how the authoring API takes them.
-const DAG_NAMES = authoringNames(DAG_SCHEMA_FIELDS).set("params", "params");
-const TASK_NAMES = authoringNames(TASK_SCHEMA_FIELDS).set("params", "params");
+// These fields are hand-written on the specs, so the generated tables lack them. Their entries are
+// written as test_dags.yaml does, which is how the authoring API takes them.
+const DAG_NAMES = new Map([
+  ...authoringNames(DAG_SCHEMA_FIELDS),
+  ["params", "params"],
+  ["owner_links", "ownerLinks"],
+  ["access_control", "accessControl"],
+  ["allowed_run_types", "allowedRunTypes"],
+  ["rerun_with_latest_version", "rerunWithLatestVersion"],
+]);
+const TASK_NAMES = new Map([
+  ...authoringNames(TASK_SCHEMA_FIELDS),
+  ["params", "params"],
+  ["executor_config", "executorConfig"],
+]);
 // A group has no generated table: its options are the keys Python's TaskGroup takes.
 const GROUP_NAMES = new Map([
   ["prefix_group_id", "prefixGroupId"],

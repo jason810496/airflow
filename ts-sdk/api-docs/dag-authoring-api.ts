@@ -33,12 +33,15 @@ export {
   withArgNames,
 } from "../src/index.js";
 export type {
+  AccessControl,
   ArgNameMap,
   DagSpec,
+  ExecutorConfig,
   LoopContext,
   LoopDecision,
   LoopOptions,
   LoopRef,
+  OwnerLinks,
   Param,
   Params,
   Registerable,

@@ -77,6 +77,7 @@ FEATURES = frozenset(
         "literal_inputs",
         "loops",
         "params",
+        "extra_fields",
         "setup_teardown",
         "retry_policy",
         "assets",

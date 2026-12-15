@@ -124,7 +124,8 @@ export const EXCLUDED_TASK_FIELDS = {
  */
 export const UNEXPRESSIBLE_TASK_FIELDS = {
   params: "an object of arbitrary shape; declared by hand in dag.ts as Params, written by serde.ts",
-  executor_config: "a dict of arbitrary shape",
+  executor_config:
+    "a dict of arbitrary shape; declared by hand in dag.ts as ExecutorConfig, written by serde.ts",
   template_ext: "an array; an operator's templated file extensions are its own",
   template_fields_renderers: "a dict; an operator's field renderers are its own",
   downstream_task_ids: "an array holding the graph, which the Dag builds from its wiring",
@@ -191,16 +192,20 @@ export const EXCLUDED_DAG_FIELDS = {
 export const UNEXPRESSIBLE_DAG_FIELDS = {
   params: "an object of arbitrary shape; declared by hand in dag.ts as Params, written by serde.ts",
   timezone: "a timezone object; the schedule and the dates carry their own",
-  owner_links: "a dict of owner names to links",
-  allowed_run_types: "an anyOf the generator cannot narrow to one type",
+  owner_links:
+    "a dict of owner names to links; declared by hand in dag.ts as OwnerLinks, written by serde.ts",
+  allowed_run_types:
+    "an anyOf the generator cannot narrow to one type; declared by hand in dag.ts, written by serde.ts",
   bundle_name: "an anyOf; the bundle a Dag ships in is chosen when packing",
   deadline: "an anyOf; Dag-run deadlines, which the SDK does not model yet",
   default_args: "a dict of arbitrary shape",
-  access_control: "a dict of arbitrary shape",
+  access_control:
+    "a dict of arbitrary shape; declared by hand in dag.ts as AccessControl, written by serde.ts",
   task_group: "an anyOf holding the group tree, which the Dag builds from its wiring",
   edge_info: "an object holding the edges, which the Dag builds from its wiring",
   dag_dependencies: "an object the serializer derives from the Dag's tasks",
-  rerun_with_latest_version: "a nullable boolean the generator cannot narrow to one type",
+  rerun_with_latest_version:
+    "a nullable boolean the generator cannot narrow to one type; declared by hand in dag.ts, written by serde.ts",
   callback_defs: "an object of Python callback references, which the SDK writes from the callbacks",
   callback_queue: "a nullable string the SDK writes from the Dag's callback and queue settings",
   callback_executor:

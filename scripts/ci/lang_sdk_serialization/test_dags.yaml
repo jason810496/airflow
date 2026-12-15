@@ -66,6 +66,9 @@
 # - params: the `spec` of a Dag or a task may hold `params`, each a `value` or `required: true`, with an
 #   optional `description` and `schema` of JSON Schema keys. A task serializes the Dag's params with its
 #   own on top, and a Dag that is scheduled may not have a required one.
+# - extra_fields: the `spec` of a Dag may hold `owner_links`, `access_control`, `allowed_run_types` and
+#   `rerun_with_latest_version`, and the `spec` of a task `executor_config`. An `access_control` entry
+#   lists the permissions of each resource, which Python holds as a set.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -639,3 +642,34 @@ dags:
             region: {value: eu}
       - task_id: publish
         upstream: [report]
+
+  # A Dag with owner links, access control, allowed run types, rerun_with_latest_version and a task with
+  # an executor_config. Python sorts the run types, and drops one that is named twice.
+  - dag_id: conformance_extra_fields
+    requires: [extra_fields]
+    spec:
+      owner_links: {alice: "https://example.com/alice", bob: "mailto:bob@example.com"}
+      access_control:
+        viewers: {DAGs: [can_read], "DAG Runs": [can_read, can_create]}
+      allowed_run_types: [scheduled, manual, scheduled]
+      rerun_with_latest_version: true
+    tasks:
+      - task_id: configured
+        spec:
+          executor_config: {KubernetesExecutor: {image: "worker:1", request_memory: 512Mi}}
+      - task_id: plain
+        upstream: [configured]
+
+  # The empty values. An empty access control is kept, as it differs from none. An empty owner_links,
+  # allowed_run_types and executor_config are left out, and a false rerun_with_latest_version is written.
+  - dag_id: conformance_extra_fields_empty
+    requires: [extra_fields]
+    spec:
+      owner_links: {}
+      access_control: {}
+      allowed_run_types: []
+      rerun_with_latest_version: false
+    tasks:
+      - task_id: bare
+        spec:
+          executor_config: {}

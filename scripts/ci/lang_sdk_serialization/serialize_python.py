@@ -146,18 +146,27 @@ def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[s
 
 
 def build_spec(spec: dict[str, Any]) -> dict[str, Any]:
-    """Build the keyword arguments of a case's ``spec``, which holds its ``params`` as test_dags.yaml writes them."""
-    if "params" not in spec:
-        return spec
-    params = {
-        name: Param(
-            **({} if param.get("required") else {"default": param["value"]}),
-            description=param.get("description"),
-            **param.get("schema", {}),
-        )
-        for name, param in spec["params"].items()
-    }
-    return {**spec, "params": params}
+    """
+    Build the keyword arguments of a case's ``spec``.
+
+    ``params`` and ``access_control`` are written as test_dags.yaml has them, and become the types Python takes.
+    """
+    built = dict(spec)
+    if "params" in spec:
+        built["params"] = {
+            name: Param(
+                **({} if param.get("required") else {"default": param["value"]}),
+                description=param.get("description"),
+                **param.get("schema", {}),
+            )
+            for name, param in spec["params"].items()
+        }
+    if "access_control" in spec:
+        built["access_control"] = {
+            role: {resource: set(permissions) for resource, permissions in resources.items()}
+            for role, resources in spec["access_control"].items()
+        }
+    return built
 
 
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:

@@ -50,6 +50,7 @@ import {
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
   type Dag,
+  type DagSpec,
   type LoopRecord,
   type RecordedInputs,
   type TaskGroupRecord,
@@ -223,7 +224,39 @@ export function serializeDag(
   // config, such as max_active_tasks and catchup: Airflow fills those in from its
   // own config when it receives the Dag.
   applySchemaFields(data, dag.spec, DAG_FIELD_RULES, `Dag "${dag.dagId}"`);
+  applyDagFields(data, dag.spec);
   return data;
+}
+
+/**
+ * Write the Dag fields the generated table lacks, as Python writes them: owner links as a plain
+ * dict, access control decorated with a set of permissions per resource, the run types sorted
+ * without repeats, and each of them only when the Dag sets it. An empty owner links or run types
+ * says nothing, so Python leaves them out, but an empty access control says no role has access.
+ */
+function applyDagFields(data: Record<string, SerializedValue>, spec: DagSpec): void {
+  const { ownerLinks, accessControl, allowedRunTypes, rerunWithLatestVersion } = spec;
+  if (ownerLinks !== undefined && Object.keys(ownerLinks).length > 0) {
+    data["owner_links"] = unwrapTypeEncoding(serializeValue(ownerLinks));
+  }
+  if (accessControl !== undefined) {
+    const permissionSets = Object.entries(accessControl).map(([role, resources]) => [
+      role,
+      Object.fromEntries(
+        Object.entries(resources).map(([resource, permissions]) => [
+          resource,
+          new Set(permissions),
+        ]),
+      ),
+    ]);
+    data["access_control"] = serializeValue(Object.fromEntries(permissionSets));
+  }
+  if (allowedRunTypes !== undefined && allowedRunTypes.length > 0) {
+    data["allowed_run_types"] = [...new Set(allowedRunTypes)].sort();
+  }
+  if (rerunWithLatestVersion !== undefined) {
+    data["rerun_with_latest_version"] = rerunWithLatestVersion;
+  }
 }
 
 /**
@@ -282,6 +315,11 @@ function serializeTask(
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
+  // Decorated as Python's `executor_config` is, and left out when empty.
+  const { executorConfig } = record.spec;
+  if (executorConfig !== undefined && Object.keys(executorConfig).length > 0) {
+    data["executor_config"] = serializeValue(executorConfig);
+  }
   // Python writes a task's params only when it has some.
   const params = serializeTaskParams(dagParams, record.spec.params);
   if (params.length > 0) data["params"] = params;

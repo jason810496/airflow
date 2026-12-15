@@ -326,6 +326,100 @@ describe("serializeDag", () => {
     });
   });
 
+  describe("owner links, access control, run types and the executor config", () => {
+    it("writes none of them for a Dag and a task that set nothing", () => {
+      const serialized = serializeWith({});
+
+      for (const key of ["owner_links", "access_control", "rerun_with_latest_version"]) {
+        expect(serialized).not.toHaveProperty(key);
+      }
+      expect(serialized["allowed_run_types"]).toBeNull();
+      expect(taskVar(serialized)).not.toHaveProperty("executor_config");
+    });
+
+    it("writes owner links as a plain dict", () => {
+      const serialized = serializeWith({
+        ownerLinks: { alice: "https://example.com/alice", bob: "mailto:bob@example.com" },
+      });
+
+      expect(serialized["owner_links"]).toEqual({
+        alice: "https://example.com/alice",
+        bob: "mailto:bob@example.com",
+      });
+    });
+
+    it("writes access control as dicts of permission sets, sorted", () => {
+      const serialized = serializeWith({
+        accessControl: { viewers: { DAGs: ["can_read", "can_edit", "can_read"], "DAG Runs": [] } },
+      });
+
+      expect(serialized["access_control"]).toEqual({
+        __type: "dict",
+        __var: {
+          viewers: {
+            __type: "dict",
+            __var: {
+              DAGs: { __type: "set", __var: ["can_edit", "can_read"] },
+              "DAG Runs": { __type: "set", __var: [] },
+            },
+          },
+        },
+      });
+    });
+
+    it("keeps an empty access control, which says no role has access", () => {
+      expect(serializeWith({ accessControl: {} })["access_control"]).toEqual({
+        __type: "dict",
+        __var: {},
+      });
+    });
+
+    it("writes the run types sorted and without repeats", () => {
+      const serialized = serializeWith({ allowedRunTypes: ["scheduled", "manual", "scheduled"] });
+
+      expect(serialized["allowed_run_types"]).toEqual(["manual", "scheduled"]);
+    });
+
+    it("leaves out an empty owner links and run types, as Python does", () => {
+      const serialized = serializeWith({ ownerLinks: {}, allowedRunTypes: [] });
+
+      expect(serialized).not.toHaveProperty("owner_links");
+      expect(serialized["allowed_run_types"]).toBeNull();
+    });
+
+    it("writes rerun_with_latest_version when set, even to false", () => {
+      expect(serializeWith({ rerunWithLatestVersion: true })["rerun_with_latest_version"]).toBe(
+        true,
+      );
+      expect(serializeWith({ rerunWithLatestVersion: false })["rerun_with_latest_version"]).toBe(
+        false,
+      );
+    });
+
+    it("writes a task's executor config as the dict Python decorates", () => {
+      const serialized = serializeWith(
+        {},
+        { executorConfig: { KubernetesExecutor: { image: "worker:1", args: ["a", 2, null] } } },
+      );
+
+      expect(taskVar(serialized)["executor_config"]).toEqual({
+        __type: "dict",
+        __var: {
+          KubernetesExecutor: {
+            __type: "dict",
+            __var: { image: "worker:1", args: ["a", 2, null] },
+          },
+        },
+      });
+    });
+
+    it("leaves out an empty executor config", () => {
+      expect(taskVar(serializeWith({}, { executorConfig: {} }))).not.toHaveProperty(
+        "executor_config",
+      );
+    });
+  });
+
   describe("arg bindings", () => {
     it("binds an upstream reference as the xcom the API server resolves", () => {
       const dag = new Dag("d");

@@ -38,8 +38,15 @@ import { createLoopGate } from "./loop-gate.js";
 import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
+import {
+  checkDagFields,
+  checkExecutorConfig,
+  type AccessControl,
+  type ExecutorConfig,
+  type OwnerLinks,
+} from "./dag-fields.js";
 import { checkParams, type Params } from "./params.js";
-import { getClient, type TaskFunction } from "./task.js";
+import { getClient, type DagRunType, type TaskFunction } from "./task.js";
 
 /** Internal: whether `value` is an object literal, not an array or a class instance. */
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -97,14 +104,19 @@ const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
   ...Object.keys(DAG_SCHEMA_FIELDS),
   "queue",
   "params",
+  "ownerLinks",
+  "accessControl",
+  "allowedRunTypes",
+  "rerunWithLatestVersion",
 ]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
-// So is `params`, which the schema types as an object of arbitrary shape.
+// So are `params` and `executorConfig`, which the schema types as objects of arbitrary shape.
 const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
   ...Object.keys(TASK_SCHEMA_FIELDS),
   "taskId",
   "params",
+  "executorConfig",
 ]);
 
 /**
@@ -115,10 +127,11 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
  * break a call site. An unknown key is rejected, so a misspelled field is an
  * error rather than a Dag that quietly ignores it.
  *
- * `queue` and `params` are hand-written: Airflow's schema has no Dag-level
- * queue, but every task of a native Dag runs on the same coordinator, so the
- * queue that routes them there belongs on the Dag rather than on each task,
- * and its schema types `params` as an object of arbitrary shape.
+ * `queue` is hand-written: Airflow's schema has no Dag-level queue, but every
+ * task of a native Dag runs on the same coordinator, so the queue that routes
+ * them there belongs on the Dag rather than on each task. So are `params`,
+ * `ownerLinks`, `accessControl`, `allowedRunTypes` and `rerunWithLatestVersion`,
+ * which its schema types as objects or as nullable values.
  */
 export interface DagSpec extends GeneratedDagFields {
   /**
@@ -135,6 +148,24 @@ export interface DagSpec extends GeneratedDagFields {
    * through `getParams()`. A Dag run's `conf` is validated against them when the run is created.
    */
   readonly params?: Params;
+  /** Links shown for the Dag's owners in the Dag list, by owner name. */
+  readonly ownerLinks?: OwnerLinks;
+  /**
+   * What each role may do with the Dag, as permissions by resource, such as
+   * `{ viewers: { DAGs: ["can_read"] } }`. Airflow reads it only when the FAB auth manager is
+   * configured, as it does for a Python Dag.
+   */
+  readonly accessControl?: AccessControl;
+  /**
+   * The run types the Dag accepts, such as `["scheduled", "manual"]`. Airflow rejects a run of any
+   * other type. Leave it out, or leave it empty, to accept every type.
+   */
+  readonly allowedRunTypes?: readonly DagRunType[];
+  /**
+   * Whether a cleared or rerun task uses the latest bundle version. Leave it out to follow
+   * `[core] rerun_with_latest_version`.
+   */
+  readonly rerunWithLatestVersion?: boolean;
 }
 
 /**
@@ -162,6 +193,8 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
    * replaces it for this task. The task reads the resolved values through `getParams()`.
    */
   readonly params?: Params;
+  /** Settings for the executor that runs the task, such as `{ KubernetesExecutor: { image: "worker:2" } }`. */
+  readonly executorConfig?: ExecutorConfig;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -1337,6 +1370,7 @@ export class Dag {
     rejectBlankQueue(spec["queue"], `Dag "${this.dagId}" task "${taskId}"`);
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     checkParams(`task "${taskId}" of Dag "${this.dagId}"`, spec["params"]);
+    checkExecutorConfig(`task "${taskId}" of Dag "${this.dagId}"`, spec["executorConfig"]);
     return spec as TaskSpec;
   }
 
@@ -2105,6 +2139,7 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
   checkParams(`Dag "${dagId}"`, value["params"]);
+  checkDagFields(`Dag "${dagId}"`, value);
   rejectRequiredParamOnSchedule(dagId, value);
 }
 

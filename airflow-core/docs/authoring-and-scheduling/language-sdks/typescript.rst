@@ -255,6 +255,25 @@ Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
 each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
 
+A Dag also takes ``ownerLinks``, ``accessControl``, ``allowedRunTypes`` and ``rerunWithLatestVersion``, and a task
+takes ``executorConfig``. They match Python's ``owner_links``, ``access_control``, ``allowed_run_types``,
+``rerun_with_latest_version`` and ``executor_config``:
+
+.. code-block:: typescript
+
+    const dag = new Dag("report", {
+      ownerLinks: { jason: "https://example.com/jason" },
+      allowedRunTypes: ["manual", "scheduled"],
+      accessControl: { viewers: { DAGs: ["can_read"] } },
+    });
+
+    dag.task("export", exportRows, { executorConfig: { KubernetesExecutor: { image: "worker:2" } } });
+
+``allowedRunTypes`` lists the run types Airflow accepts, such as ``scheduled``, ``manual`` and ``backfill``, and
+rejects a Dag run of any other. An empty list accepts all of them. ``accessControl`` gives each role a list of
+permissions per resource. Airflow reads it only when the FAB auth manager is configured, as it does for a Python Dag.
+``executorConfig`` is read by the executor that runs the task.
+
 .. _typescript-sdk/params:
 
 Params

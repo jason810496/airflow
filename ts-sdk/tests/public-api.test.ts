@@ -22,11 +22,13 @@ import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
 import type { DagRunType as SupervisorDagRunType } from "../src/generated/supervisor.js";
 import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
+  AccessControl,
   ArgNameMap,
   ConnectionResult,
   DagRun,
   DagRunType,
   DagSpec,
+  ExecutorConfig,
   GetXComOpts,
   JsonValue,
   LoopContext,
@@ -34,6 +36,7 @@ import type {
   LoopOptions,
   LoopRef,
   Node,
+  OwnerLinks,
   Param,
   Params,
   PreviousSuccessfulDagRun,
@@ -497,6 +500,14 @@ describe("public API", () => {
     expectTypeOf<Params>().toEqualTypeOf<Readonly<Record<string, Param>>>();
     expectTypeOf<{ value: JsonValue }>().toMatchTypeOf<Param>();
     expectTypeOf<{ required: true; schema: { type: "string" } }>().toMatchTypeOf<Param>();
+    // So are the owner links, access control, run types and rerun flag of a Dag, and the executor
+    // config of a task, which the schema types as objects or as nullable values.
+    expectTypeOf<DagSpec["ownerLinks"]>().toEqualTypeOf<OwnerLinks | undefined>();
+    expectTypeOf<DagSpec["accessControl"]>().toEqualTypeOf<AccessControl | undefined>();
+    expectTypeOf<DagSpec["allowedRunTypes"]>().toEqualTypeOf<readonly DagRunType[] | undefined>();
+    expectTypeOf<DagSpec["rerunWithLatestVersion"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<TaskSpec["executorConfig"]>().toEqualTypeOf<ExecutorConfig | undefined>();
+    expectTypeOf<ExecutorConfig>().toEqualTypeOf<Readonly<Record<string, JsonValue>>>();
     const emptyDagSpec: DagSpec = {};
     const emptyTaskSpec: TaskSpec = {};
     expect([emptyDagSpec, emptyTaskSpec]).toEqual([{}, {}]);
