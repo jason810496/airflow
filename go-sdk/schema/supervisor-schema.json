@@ -984,6 +984,83 @@
       "title": "DagCallbackRequest",
       "type": "object"
     },
+    "DagCallbackStartupDetails": {
+      "description": "Run the success or failure callbacks of a Dag run.",
+      "properties": {
+        "dag_rel_path": {
+          "title": "Dag Rel Path",
+          "type": "string"
+        },
+        "bundle_info": {
+          "$ref": "#/$defs/BundleInfo"
+        },
+        "start_date": {
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "dag_id": {
+          "title": "Dag Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "sentry_integration": {
+          "title": "Sentry Integration",
+          "type": "string"
+        },
+        "type": {
+          "const": "DagCallbackStartupDetails",
+          "default": "DagCallbackStartupDetails",
+          "title": "Type",
+          "type": "string"
+        },
+        "dag_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DagRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state": {
+          "enum": [
+            "success",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "dag_rel_path",
+        "bundle_info",
+        "start_date",
+        "dag_id",
+        "run_id",
+        "sentry_integration",
+        "state"
+      ],
+      "title": "DagCallbackStartupDetails",
+      "type": "object"
+    },
     "DagCallbacksNotFound": {
       "description": "The import found nothing to run for one request, and no failed Execution API request could hide it.",
       "properties": {
@@ -1650,6 +1727,85 @@
         "language"
       ],
       "title": "DagSourceCode",
+      "type": "object"
+    },
+    "DeadlineCallbackStartupDetails": {
+      "description": "Run the SDK function of a missed deadline alert.",
+      "properties": {
+        "dag_rel_path": {
+          "title": "Dag Rel Path",
+          "type": "string"
+        },
+        "bundle_info": {
+          "$ref": "#/$defs/BundleInfo"
+        },
+        "start_date": {
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "dag_id": {
+          "title": "Dag Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "sentry_integration": {
+          "title": "Sentry Integration",
+          "type": "string"
+        },
+        "type": {
+          "const": "DeadlineCallbackStartupDetails",
+          "default": "DeadlineCallbackStartupDetails",
+          "title": "Type",
+          "type": "string"
+        },
+        "dag_run": {
+          "$ref": "#/$defs/DagRun"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "deadline": {
+          "$ref": "#/$defs/DeadlineInfo"
+        }
+      },
+      "required": [
+        "dag_rel_path",
+        "bundle_info",
+        "start_date",
+        "dag_id",
+        "run_id",
+        "sentry_integration",
+        "dag_run",
+        "path",
+        "deadline"
+      ],
+      "title": "DeadlineCallbackStartupDetails",
+      "type": "object"
+    },
+    "DeadlineInfo": {
+      "description": "The deadline that was missed.",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "deadline_time": {
+          "format": "date-time",
+          "title": "Deadline Time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "deadline_time"
+      ],
+      "title": "DeadlineInfo",
       "type": "object"
     },
     "DeferTask": {
@@ -3723,6 +3879,43 @@
       "title": "OKResponse",
       "type": "object"
     },
+    "PlaceholderDag": {
+      "description": "What a listener reads of the Dag of a Lang SDK task.",
+      "properties": {
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "timetable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Timetable",
+          "type": "object"
+        }
+      },
+      "required": [
+        "timetable"
+      ],
+      "title": "PlaceholderDag",
+      "type": "object"
+    },
     "PrevSuccessfulDagRunResult": {
       "properties": {
         "data_interval_start": {
@@ -4358,6 +4551,18 @@
           "default": "RetryTask",
           "title": "Type",
           "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
         }
       },
       "required": [
@@ -4924,6 +5129,87 @@
       "title": "TaskCallbackRequest",
       "type": "object"
     },
+    "TaskCallbackStartupDetails": {
+      "description": "Run the callbacks of a task that ended without its own runtime, such as one that lost its heartbeat.",
+      "properties": {
+        "dag_rel_path": {
+          "title": "Dag Rel Path",
+          "type": "string"
+        },
+        "bundle_info": {
+          "$ref": "#/$defs/BundleInfo"
+        },
+        "start_date": {
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "dag_id": {
+          "title": "Dag Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "sentry_integration": {
+          "title": "Sentry Integration",
+          "type": "string"
+        },
+        "type": {
+          "const": "TaskCallbackStartupDetails",
+          "default": "TaskCallbackStartupDetails",
+          "title": "Type",
+          "type": "string"
+        },
+        "ti": {
+          "$ref": "#/$defs/TaskInstance"
+        },
+        "ti_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TIRunContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state": {
+          "enum": [
+            "failed",
+            "up_for_retry"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "dag_rel_path",
+        "bundle_info",
+        "start_date",
+        "dag_id",
+        "run_id",
+        "sentry_integration",
+        "ti",
+        "state"
+      ],
+      "title": "TaskCallbackStartupDetails",
+      "type": "object"
+    },
     "TaskInstanceState": {
       "description": "All possible states that a Task Instance can be in.\n\nNote that None is also allowed, so always use this in a type hint with Optional.",
       "enum": [
@@ -4979,6 +5265,70 @@
         "start_date"
       ],
       "title": "TaskRescheduleStartDate",
+      "type": "object"
+    },
+    "TaskStarted": {
+      "description": "Tell the supervisor what a Lang SDK task is. It is the first message of a task run.\n\nThe supervisor builds a placeholder task from it, which listeners read.",
+      "properties": {
+        "type": {
+          "const": "TaskStarted",
+          "default": "TaskStarted",
+          "title": "Type",
+          "type": "string"
+        },
+        "task_type": {
+          "title": "Task Type",
+          "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "map_index_template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Map Index Template"
+        },
+        "inlets": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Inlets",
+          "type": "array"
+        },
+        "outlets": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Outlets",
+          "type": "array"
+        },
+        "dag": {
+          "$ref": "#/$defs/PlaceholderDag"
+        }
+      },
+      "required": [
+        "task_type",
+        "dag"
+      ],
+      "title": "TaskStarted",
       "type": "object"
     },
     "TaskState": {
@@ -5046,6 +5396,18 @@
             }
           ],
           "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
         }
       },
       "required": [

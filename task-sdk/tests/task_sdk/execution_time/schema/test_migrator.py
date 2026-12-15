@@ -74,6 +74,8 @@ from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
     ArgBindingsResult,
+    DagCallbackStartupDetails,
+    DeadlineCallbackStartupDetails,
     DeferTask,
     ErrorResponse,
     EvaluateRetryPolicy,
@@ -92,7 +94,10 @@ from airflow.sdk.execution_time.comms import (
     ResolveArgBindings,
     ResolvedLiteralArgBinding,
     RetryDecisionResult,
+    RetryTask,
     StartupDetails,
+    TaskCallbackStartupDetails,
+    TaskStarted,
     TaskState,
     VariableResult,
 )
@@ -663,6 +668,35 @@ class TestRetryPolicyMessages:
         )
 
 
+class TestCallbackMessages:
+    """The bodies are new in 2027-02-28, so a version change has nothing to convert."""
+
+    @pytest.mark.parametrize(
+        "body_class",
+        [
+            TaskCallbackStartupDetails,
+            DagCallbackStartupDetails,
+            DeadlineCallbackStartupDetails,
+            TaskStarted,
+        ],
+    )
+    def test_the_body_is_in_the_registry_under_its_type(self, body_class):
+        assert registered_models_by_name()[body_class.__name__] is body_class
+
+    def test_a_task_started_request_is_upgraded_as_it_is(self):
+        request = {
+            "type": "TaskStarted",
+            "task_type": "ExtractOperator",
+            "owner": None,
+            "map_index_template": None,
+            "inlets": [],
+            "outlets": [],
+            "dag": {"owner": "data-team", "tags": ["etl"], "timetable": {"kind": "null"}},
+        }
+
+        assert get_schema_version_migrator().upgrade(request, TaskStarted, "2027-02-28") == request
+
+
 class TestResolveBodyClass:
     """All branches of :func:`resolve_body_class` with the mock registry."""
 
@@ -1026,6 +1060,56 @@ class TestRealBundleRetryReason:
         body = {"type": "TaskState", "state": "failed", "end_date": None, "rendered_map_index": None}
         out = real_migrator.upgrade(body, TaskState, "2026-06-16")
         assert out["retry_reason"] is None
+
+
+class TestRealBundleTaskError:
+    """
+    Drive the *real* supervisor bundle through the ``error`` migration of ``TaskState`` and ``RetryTask``.
+
+    Both flow foreign-runtime -> supervisor, so ``upgrade`` is the direction a pinned runtime travels. A
+    runtime pinned to a version before ``error`` sends none, and the supervisor reads it as None.
+    """
+
+    @pytest.fixture
+    def real_migrator(self) -> SchemaVersionMigrator:
+        return get_schema_version_migrator()
+
+    @staticmethod
+    def _end_date() -> datetime.datetime:
+        return datetime.datetime(2026, 12, 15, tzinfo=datetime.UTC)
+
+    def test_downgrade_strips_error_for_the_previous_version(self, real_migrator):
+        msg = TaskState(state=TaskInstanceState.FAILED, end_date=self._end_date(), error="long error")
+
+        out = real_migrator.downgrade(msg, "2026-12-01").model_dump()
+
+        assert "error" not in out
+
+    def test_downgrade_keeps_error_at_head(self, real_migrator):
+        msg = TaskState(state=TaskInstanceState.FAILED, end_date=self._end_date(), error="long error")
+
+        out = real_migrator.downgrade(msg, "2027-02-28").model_dump()
+
+        assert out["error"] == "long error"
+
+    @pytest.mark.parametrize("body_class", [TaskState, RetryTask])
+    def test_upgrade_fills_missing_error_with_none(self, real_migrator, body_class):
+        msg = (
+            TaskState(state=TaskInstanceState.FAILED, end_date=self._end_date())
+            if body_class is TaskState
+            else RetryTask(end_date=self._end_date())
+        )
+        body = msg.model_dump(mode="json", exclude={"error"})
+
+        out = real_migrator.upgrade(body, body_class, "2026-12-01")
+
+        assert out["error"] is None
+
+    def test_upgrade_of_a_retry_task_rejects_an_error_the_version_does_not_know(self, real_migrator):
+        body = RetryTask(end_date=self._end_date(), error="long error").model_dump(mode="json")
+
+        with pytest.raises(ValidationError, match="error"):
+            real_migrator.upgrade(body, RetryTask, "2026-12-01")
 
 
 class TestRealBundleXComBackendError:

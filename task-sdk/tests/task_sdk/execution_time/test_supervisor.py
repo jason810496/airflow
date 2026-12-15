@@ -161,6 +161,7 @@ from airflow.sdk.execution_time.comms import (
     SucceedTask,
     TaskBreadcrumbsResult,
     TaskRescheduleStartDate,
+    TaskStarted,
     TaskState,
     TaskStatesResult,
     TaskStateStoreResult,
@@ -4885,6 +4886,7 @@ class TestHandleRequest:
             RenderTemplateFields,
             NormalizeAssetUris,
             EvaluateRetryPolicy,
+            TaskStarted,
         }
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected
@@ -5405,6 +5407,29 @@ class TestHandleRequest:
         assert sent["retry_reason"] == expected
         if state is RetryTask:
             assert sent["retry_delay_seconds"] == 37
+
+    @pytest.mark.parametrize("state", [TaskState, RetryTask])
+    def test_error_stays_with_the_supervisor_and_is_not_sent_to_the_api(self, watched_subprocess, state):
+        watched_subprocess, _ = watched_subprocess
+        end_date = timezone.parse("2024-10-31T12:00:00Z")
+        msg: TaskState | RetryTask
+        if state is TaskState:
+            msg = TaskState(
+                state=TaskInstanceState.FAILED, end_date=end_date, retry_reason="short", error="long error"
+            )
+        else:
+            msg = RetryTask(end_date=end_date, retry_reason="short", error="long error")
+
+        watched_subprocess._handle_request(msg, watched_subprocess.process_log, req_id=1)
+        pending = watched_subprocess._pending_terminal_state_msg
+        watched_subprocess._exit_code = 0
+        watched_subprocess.update_task_state_if_needed()
+
+        method = "finish" if state is TaskState else "retry"
+        sent = getattr(watched_subprocess.client.task_instances, method).call_args.kwargs
+        assert pending.error == "long error"
+        assert sent["retry_reason"] == "short"
+        assert "error" not in sent
 
     def test_replay_after_a_failed_send_sends_the_clean_retry_reason(self, watched_subprocess, mocker):
         watched_subprocess, _ = watched_subprocess

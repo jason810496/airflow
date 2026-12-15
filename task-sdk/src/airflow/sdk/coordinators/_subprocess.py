@@ -113,6 +113,7 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     NormalizeAssetUris,
     NormalizedAssetUris,
+    OKResponse,
     RenderedTemplateFieldsResult,
     RenderTemplateFields,
     ResolveArgBindings,
@@ -123,6 +124,7 @@ from airflow.sdk.execution_time.comms import (
     SetRenderedFields,
     SetXCom,
     SucceedTask,
+    TaskStarted,
     TaskState,
     XComResult,
     XComSequenceIndexResult,
@@ -1234,6 +1236,12 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             req_id,
         )
 
+    def _handle_task_started(
+        self, msg: TaskStarted, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult | ResponseSent:
+        """Accept the runtime's description of its task."""
+        return OKResponse(ok=True), {}
+
     def _call_asset_state_api(
         self, msg: _AssetStateRequest, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
@@ -1427,6 +1435,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 register_request_method(SetAssetStateStoreByUri, _handle_set_asset_state),
                 register_request_method(SetXCom, _handle_set_xcom),
                 register_request_method(SucceedTask, _handle_finished_task),
+                register_request_method(TaskStarted, _handle_task_started),
             ]
         ),
     }

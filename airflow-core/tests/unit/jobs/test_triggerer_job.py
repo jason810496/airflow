@@ -6310,6 +6310,8 @@ class TestTriggererMessageTypes:
             "NormalizeAssetUris",
             # A language SDK runtime asks its supervisor's Python sidecar to evaluate a retry policy.
             "EvaluateRetryPolicy",
+            # A language SDK runtime tells its supervisor what its task is.
+            "TaskStarted",
         }
 
         in_task_but_not_in_trigger_runner = {
@@ -6318,6 +6320,10 @@ class TestTriggererMessageTypes:
             "RenderedTemplateFieldsResult",
             "NormalizedAssetUris",
             "RetryDecisionResult",
+            # A language SDK runtime gets one of these to run a callback outside a task's own run.
+            "TaskCallbackStartupDetails",
+            "DagCallbackStartupDetails",
+            "DeadlineCallbackStartupDetails",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
