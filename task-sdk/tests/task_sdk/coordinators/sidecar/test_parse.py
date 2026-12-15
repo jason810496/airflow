@@ -29,12 +29,15 @@ import structlog
 from pydantic import BaseModel
 from uuid6 import uuid7
 
+from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
 from airflow.sdk.coordinators._sidecar.app import SidecarApp, SidecarRouter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs import parse as parse_job
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildPartitionMapperRef,
+    BuiltPartitionMapper,
     NormalizeAssetUri,
     NormalizedAssetUri,
     ParseReplies,
@@ -165,6 +168,29 @@ def test_a_real_sidecar_answers_another_call_after_the_first(start_client):
         [NormalizedAssetUri(uri="gs://b/one")],
         [NormalizedAssetUri(uri="gs://b/two")],
     ]
+
+
+def test_a_real_sidecar_builds_a_partition_mapper_of_a_plugin(start_client):
+    client = start_client(build_parse_sidecar_app(), run_parse_sidecar)
+    path = "airflow.example_dags.plugins.custom_partition_mapper.PrefixStripMapper"
+    call = ResolveParseRequests(
+        requests=[BuildPartitionMapperRef(import_path=path, kwargs={"prefix": "eu"}, location="/mapper")],
+        timeout=30,
+    )
+
+    # The forked process inherits the patch.
+    with patch(
+        "airflow.plugins_manager.get_partition_mapper_plugins",
+        autospec=True,
+        return_value={path: PrefixStripMapper},
+    ):
+        outcome = _run(client, call)
+
+    assert outcome == ParseReplies(
+        replies=[
+            BuiltPartitionMapper(envelope={"__type": path, "__var": {"prefix": "eu", "separator": "::"}})
+        ]
+    )
 
 
 def test_a_real_sidecar_fails_a_call_that_runs_past_its_timeout(start_client):

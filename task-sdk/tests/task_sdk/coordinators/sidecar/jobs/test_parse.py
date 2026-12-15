@@ -29,8 +29,11 @@ from urllib.parse import SplitResult
 
 import pytest
 
+from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
+from airflow.partition_mappers.base import PartitionMapper as CorePartitionMapper
+from airflow.partition_mappers.wait_policy import WaitForAll as CoreWaitForAll
 from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
-from airflow.sdk import Asset
+from airflow.sdk import Asset, StartOfDayMapper
 from airflow.sdk.coordinators._sidecar.app import SidecarApp
 from airflow.sdk.coordinators._sidecar.comms import SidecarCallDone, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
@@ -38,6 +41,7 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
     BuildPartitionMapperRef,
     BuildTimetableRef,
     BuildWatcherTrigger,
+    BuiltPartitionMapper,
     BuiltWatcherTrigger,
     NormalizeAssetUri,
     NormalizedAssetUri,
@@ -49,7 +53,7 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
 )
 from airflow.sdk.coordinators._sidecar.process import answer_call, build_decoder, read_reply
 from airflow.sdk.exceptions import AirflowTaskTimeout
-from airflow.serialization.encoders import encode_trigger
+from airflow.serialization.encoders import encode_partition_mapper, encode_trigger
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -171,7 +175,6 @@ def test_a_failing_request_does_not_fail_the_others():
     "request_",
     [
         BuildTimetableRef(import_path="pkg.Timetable", kwargs={}, location="/timetable"),
-        BuildPartitionMapperRef(import_path="pkg.Mapper", kwargs={}, location="/mapper"),
     ],
     ids=lambda request_: type(request_).__name__,
 )
@@ -268,6 +271,145 @@ def test_logging_a_call_or_a_reply_leaves_out_what_it_carries():
 
     for logged in (repr(call), repr(call.requests[0]), repr(call.requests[1]), repr(replies)):
         assert "hunter2" not in logged
+
+
+PREFIX_STRIP = "airflow.example_dags.plugins.custom_partition_mapper.PrefixStripMapper"
+
+
+class RecordingMapper(CorePartitionMapper):
+    """A mapper that stores the Python type of each argument it was constructed with."""
+
+    def __init__(self, **kwargs: Any):
+        super().__init__()
+        self.kwargs = kwargs
+
+    def to_downstream(self, key: str) -> str:
+        return key
+
+    def serialize(self) -> dict[str, Any]:
+        return {"types": {name: type(value).__name__ for name, value in self.kwargs.items()}}
+
+    @classmethod
+    def deserialize(cls, data: dict[str, Any]) -> CorePartitionMapper:
+        return cls()
+
+
+RECORDING = _classpath(RecordingMapper)
+CORE_PATH = "airflow.partition_mappers."
+
+
+def _mapper(path: str, **kwargs: Any) -> BuildPartitionMapperRef:
+    return BuildPartitionMapperRef(import_path=path, kwargs=kwargs, location="/mapper")
+
+
+@pytest.fixture
+def plugin_mappers():
+    registered = {PREFIX_STRIP: PrefixStripMapper, RECORDING: RecordingMapper}
+    with patch(
+        "airflow.plugins_manager.get_partition_mapper_plugins", autospec=True, return_value=registered
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("plugin_mappers")
+class TestBuildPartitionMapperRef:
+    def test_a_mapper_of_a_plugin_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_mapper(PREFIX_STRIP, prefix="eu", separator="/", max_downstream_keys=3))
+
+        expected = encode_partition_mapper(PrefixStripMapper("eu", separator="/", max_downstream_keys=3))
+        assert reply == BuiltPartitionMapper(envelope=expected)
+        assert reply.model_dump(mode="json")["envelope"] == {
+            "__type": PREFIX_STRIP,
+            "__var": {"prefix": "eu", "separator": "/", "max_downstream_keys": 3},
+        }
+
+    def test_a_mapper_of_core_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_mapper(f"{CORE_PATH}temporal.StartOfDayMapper", timezone="Europe/Amsterdam"))
+
+        assert reply == BuiltPartitionMapper(
+            envelope=encode_partition_mapper(StartOfDayMapper(timezone="Europe/Amsterdam"))
+        )
+
+    def test_the_arguments_are_decoded_before_the_class_gets_them(self):
+        kwargs = {
+            "window": {"__type": "timedelta", "__var": 3},
+            "starts": {"__type": "datetime", "__var": 0},
+            "tags": {"__type": "dict", "__var": {"a": 1}},
+            "keys": ["a", "b"],
+            "limit": 2,
+        }
+
+        [reply] = _resolve(_mapper(RECORDING, **kwargs))
+
+        assert reply.envelope["__var"] == {
+            "types": {
+                "window": "timedelta",
+                "starts": "DateTime",
+                "tags": "dict",
+                "keys": "list",
+                "limit": "int",
+            }
+        }
+
+    def test_an_argument_that_python_has_no_value_for_is_an_error_of_its_request(self):
+        inner = {"__type": f"{CORE_PATH}identity.IdentityMapper", "__kwargs": {}}
+
+        [reply] = _resolve(_mapper(RECORDING, inner=inner))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith(
+            "ValueError: inner: a 'airflow.partition_mappers.identity.IdentityMapper'"
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [RECORDING.replace("RecordingMapper", "Other"), "os.system", "no_such_package.Mapper"],
+        ids=["a class that no plugin registers", "a function", "a package that does not exist"],
+    )
+    def test_a_path_that_core_and_the_plugins_do_not_have_is_refused_before_it_is_imported(self, path):
+        with patch("airflow.sdk._shared.module_loading.import_string", autospec=True) as import_string:
+            [reply] = _resolve(_mapper(path))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("PartitionMapperNotFound: ")
+        import_string.assert_not_called()
+
+    def test_a_class_of_core_that_is_not_a_partition_mapper_is_refused_before_it_is_constructed(self):
+        with patch.object(CoreWaitForAll, "__init__", autospec=True) as init:
+            [reply] = _resolve(_mapper(f"{CORE_PATH}wait_policy.WaitForAll"))
+
+        assert reply == RequestError(
+            error="TypeError: airflow.partition_mappers.wait_policy.WaitForAll is not a PartitionMapper"
+        )
+        init.assert_not_called()
+
+    def test_a_path_of_core_that_is_not_a_class_is_refused(self):
+        [reply] = _resolve(_mapper(f"{CORE_PATH}base.annotations"))
+
+        assert reply == RequestError(
+            error="TypeError: airflow.partition_mappers.base.annotations is not a PartitionMapper"
+        )
+
+    def test_a_module_of_core_that_does_not_exist_is_an_error_of_its_request(self):
+        [reply] = _resolve(_mapper(f"{CORE_PATH}nothing.Mapper"))
+
+        assert reply == RequestError(
+            error="ModuleNotFoundError: No module named 'airflow.partition_mappers.nothing'"
+        )
+
+    def test_a_class_that_cannot_be_constructed_is_an_error_of_its_request(self):
+        [abstract, empty] = _resolve(
+            _mapper(f"{CORE_PATH}base.PartitionMapper"), _mapper(PREFIX_STRIP, prefix="")
+        )
+
+        assert isinstance(abstract, RequestError)
+        assert abstract.error.startswith("TypeError: Can't instantiate abstract class PartitionMapper")
+        assert empty == RequestError(error="ValueError: prefix must be a non-empty string.")
+
+    def test_a_failing_mapper_does_not_fail_the_others(self):
+        replies = _resolve(_mapper("os.system"), _uri("gs://b/one/"), _mapper(PREFIX_STRIP, prefix="eu"))
+
+        assert [type(reply) for reply in replies] == [RequestError, NormalizedAssetUri, BuiltPartitionMapper]
 
 
 class TestBuildWatcherTrigger:

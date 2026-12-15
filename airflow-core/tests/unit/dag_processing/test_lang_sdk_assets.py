@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import selectors
 import socket
@@ -36,10 +37,17 @@ from structlog.typing import FilteringBoundLogger
 from airflow.dag_processing import lang_sdk_processor
 from airflow.dag_processing.collection import AssetModelOperation
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
-from airflow.dag_processing.post_parse import PostParseContext
+from airflow.dag_processing.post_parse import (
+    PostParseContext,
+    collect_requests,
+    read_replies,
+    steps as post_parse_steps,
+)
 from airflow.dag_processing.post_parse.assets import iter_declared_assets, iter_watcher_triggers
-from airflow.dag_processing.post_parse.steps import DeriveDagDependencies
+from airflow.dag_processing.post_parse.builders import PARTITIONED_ASSET_TIMETABLE
+from airflow.dag_processing.post_parse.steps import BuildPartitionMappers, DeriveDagDependencies
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
+from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
 from airflow.sdk import (
@@ -49,13 +57,26 @@ from airflow.sdk import (
     AssetOrTimeSchedule,
     AssetWatcher,
     BaseOperator,
+    ChainMapper,
     CronTriggerTimetable,
+    DayWindow,
+    FixedKeyMapper,
+    MinimumCount,
     PartitionedAssetTimetable,
+    RollupMapper,
+    SegmentWindow,
     StartOfDayMapper,
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
-from airflow.sdk.coordinators._sidecar.jobs.parse import ResolveParseRequests, resolve
+from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildPartitionMapperRef,
+    NormalizedAssetUri,
+    ParseReplies,
+    ResolveParseRequests,
+    resolve,
+)
 from airflow.sdk.execution_time.supervisor import PsutilTracker
+from airflow.serialization.encoders import encode_partition_mapper
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.test_utils.config import conf_vars
@@ -744,6 +765,293 @@ class TestBuildWatcherTriggers:
             FILE_DELETE,
             {"filepath": "/tmp/in.csv", "poke_interval": 2},
         )
+
+
+PARTITION_MAPPERS = "airflow.partition_mappers."
+PREFIX_STRIP = "airflow.example_dags.plugins.custom_partition_mapper.PrefixStripMapper"
+
+
+def _plugin(path: str, **kwargs: Any) -> dict[str, Any]:
+    return {"__type": path, "__kwargs": kwargs}
+
+
+def _core(name: str, **kwargs: Any) -> dict[str, Any]:
+    return _plugin(f"{PARTITION_MAPPERS}{name}", **kwargs)
+
+
+def _partitioned(
+    dag_id: str, *, default: Any = None, pairs: Sequence[tuple[str, Any]] = ()
+) -> LazyDeserializedDAG:
+    """Return a Dag with the partitioned asset schedule in the form an SDK writes it."""
+    dag = _sdk_dag(_python_dag(dag_id))
+    kwargs: dict[str, Any] = {"assets": {"__type": "asset", "name": "orders", "uri": "orders"}}
+    if default is not None:
+        kwargs["default_mapper"] = default
+    if pairs:
+        kwargs["mappers"] = [[{"__type": "asset", "name": name, "uri": name}, m] for name, m in pairs]
+    dag.data["dag"]["timetable"] = {"__type": PARTITIONED_ASSET_TIMETABLE, "__kwargs": kwargs}
+    return dag
+
+
+def _build_mappers(*dags: LazyDeserializedDAG) -> tuple[PostParseContext, list[Any]]:
+    """Run the step on *dags* as the Dag processor does, and return the context and the requests it sent."""
+    step = BuildPartitionMappers()
+    requests = collect_requests(list(dags), [step])
+    ctx = PostParseContext(bundle_name=BUNDLE_NAME, dag_file_rel_path="dag.native")
+    if requests.requests:
+        reply = resolve(ResolveParseRequests(requests=requests.requests), SidecarContext())
+        replies = ParseReplies.model_validate_json(reply.model_dump_json())
+        ctx.sidecar_results = read_replies(requests, replies)
+    for dag in dags:
+        step.apply(dag.data, ctx)
+    return ctx, requests.requests
+
+
+def _stored_form(ctx: PostParseContext, dag_id: str, location: str) -> dict[str, Any]:
+    return encode_partition_mapper(ctx.results[(dag_id, location)])
+
+
+@pytest.fixture
+def plugin_mapper():
+    with patch(
+        "airflow.plugins_manager.get_partition_mapper_plugins",
+        autospec=True,
+        return_value={PREFIX_STRIP: PrefixStripMapper},
+    ):
+        yield
+
+
+class TestBuildPartitionMappers:
+    def test_the_mappers_of_a_schedule_are_built_where_the_timetable_step_reads_them(self):
+        rollup = _core(
+            "base.RollupMapper",
+            upstream_mapper=_core("temporal.StartOfDayMapper", timezone="Europe/Amsterdam"),
+            window=_core("window.DayWindow", direction="backward"),
+            wait_policy=_core("wait_policy.MinimumCount", n=-2),
+        )
+        chain = _core(
+            "chain.ChainMapper",
+            mappers=[
+                _core("temporal.StartOfDayMapper"),
+                _core("fixed_key.FixedKeyMapper", downstream_key="x"),
+            ],
+        )
+        dag = _partitioned(
+            "consumer", default=_core("identity.IdentityMapper"), pairs=[("a", rollup), ("b", chain)]
+        )
+        sent = copy.deepcopy(dag.data)
+
+        ctx, requests = _build_mappers(dag)
+
+        assert requests == []
+        assert dag.data == sent
+        assert set(ctx.results) == {
+            ("consumer", "/timetable/__kwargs/default_mapper"),
+            ("consumer", "/timetable/__kwargs/mappers/0/1"),
+            ("consumer", "/timetable/__kwargs/mappers/1/1"),
+        }
+        assert _stored_form(ctx, "consumer", "/timetable/__kwargs/mappers/0/1") == encode_partition_mapper(
+            RollupMapper(
+                upstream_mapper=StartOfDayMapper(timezone="Europe/Amsterdam"),
+                window=DayWindow(direction="backward"),
+                wait_policy=MinimumCount(-2),
+            )
+        )
+        assert _stored_form(ctx, "consumer", "/timetable/__kwargs/mappers/1/1") == encode_partition_mapper(
+            ChainMapper(StartOfDayMapper(), FixedKeyMapper("x"))
+        )
+
+    @pytest.mark.usefixtures("plugin_mapper")
+    def test_a_plugin_mapper_is_built_by_the_sidecar_and_decoded_here(self):
+        dag = _partitioned("consumer", default=_plugin(PREFIX_STRIP, prefix="eu", separator="/"))
+
+        ctx, requests = _build_mappers(dag)
+
+        assert requests == [
+            BuildPartitionMapperRef(
+                import_path=PREFIX_STRIP,
+                kwargs={"prefix": "eu", "separator": "/"},
+                location="/timetable/__kwargs/default_mapper",
+            )
+        ]
+        built = ctx.results[("consumer", "/timetable/__kwargs/default_mapper")]
+        assert type(built) is PrefixStripMapper
+        assert (built.prefix, built.separator) == ("eu", "/")
+        assert encode_partition_mapper(built) == encode_partition_mapper(
+            PrefixStripMapper("eu", separator="/")
+        )
+
+    @pytest.mark.usefixtures("plugin_mapper")
+    def test_a_plugin_mapper_nested_in_a_built_in_one_is_built_into_it(self):
+        chain = _core(
+            "chain.ChainMapper",
+            mappers=[
+                _plugin(PREFIX_STRIP, prefix="eu"),
+                _core("fixed_key.FixedKeyMapper", downstream_key="all"),
+            ],
+        )
+        rollup = _core(
+            "base.RollupMapper",
+            upstream_mapper=_plugin(PREFIX_STRIP, prefix="us", max_downstream_keys=3),
+            window=_core("window.SegmentWindow", segments=["a", "b"]),
+        )
+        dag = _partitioned("consumer", pairs=[("a", chain), ("b", rollup)])
+
+        ctx, requests = _build_mappers(dag)
+
+        assert [request.location for request in requests] == [
+            "/timetable/__kwargs/mappers/0/1/__kwargs/mappers/0",
+            "/timetable/__kwargs/mappers/1/1/__kwargs/upstream_mapper",
+        ]
+        assert _stored_form(ctx, "consumer", "/timetable/__kwargs/mappers/0/1") == encode_partition_mapper(
+            ChainMapper(PrefixStripMapper("eu"), FixedKeyMapper("all"))
+        )
+        assert _stored_form(ctx, "consumer", "/timetable/__kwargs/mappers/1/1") == encode_partition_mapper(
+            RollupMapper(
+                upstream_mapper=PrefixStripMapper("us", max_downstream_keys=3),
+                window=SegmentWindow(["a", "b"]),
+            )
+        )
+
+    @pytest.mark.usefixtures("plugin_mapper")
+    def test_the_same_plugin_mapper_in_many_places_and_dags_is_one_request(self):
+        same = _plugin(PREFIX_STRIP, prefix="eu")
+        north = _partitioned("north", default=same, pairs=[("a", same), ("b", same)])
+        south = _partitioned("south", default=same)
+
+        ctx, requests = _build_mappers(north, south)
+
+        assert len(requests) == 1
+        assert len(ctx.results) == 4
+
+    def test_a_schedule_of_built_ins_asks_the_sidecar_for_nothing(self):
+        dag = _partitioned("consumer", default=_core("identity.IdentityMapper"))
+
+        assert collect_requests([dag], [BuildPartitionMappers()]).requests == []
+
+    @pytest.mark.parametrize(
+        "timetable",
+        [
+            pytest.param(None, id="no schedule"),
+            pytest.param("@daily", id="a string"),
+            pytest.param(
+                {"__type": "airflow.timetables.simple.OnceTimetable", "__var": {}}, id="stored once"
+            ),
+        ],
+    )
+    def test_a_schedule_that_has_no_sdk_form_of_mappers_is_left_alone(self, timetable):
+        dag = _sdk_dag(_python_dag("plain"))
+        dag.data["dag"]["timetable"] = timetable
+
+        ctx, requests = _build_mappers(dag)
+
+        assert (ctx.results, requests) == ({}, [])
+
+    def test_a_python_partitioned_schedule_in_the_stored_form_is_left_alone(self):
+        asset = Asset("orders")
+        dag = _sdk_dag(
+            _python_dag(
+                "consumer",
+                schedule=PartitionedAssetTimetable(
+                    assets=asset, partition_mapper_config={asset: StartOfDayMapper()}
+                ),
+            )
+        )
+
+        proc = _parse(dag)
+
+        assert proc.parsing_result.import_errors is None
+        assert InProcessSidecar.instances[0].calls[0].requests[0].type == "NormalizeAssetUri"
+        assert not any(
+            isinstance(r, BuildPartitionMapperRef) for r in InProcessSidecar.instances[0].calls[0].requests
+        )
+
+    def test_a_mapper_that_cannot_be_built_is_an_import_error_for_its_dag_only(self):
+        bad = _partitioned("bad", pairs=[("a", _core("identity.IdentityMapper", other=1))])
+        good = _sdk_dag(_python_dag("good"))
+
+        proc = _parse(bad, good)
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert proc.parsing_result.import_errors == {
+            "dag.native": (
+                "ValueError: Invalid partition mapper at /timetable/__kwargs/mappers/0/1: "
+                "unexpected argument 'other'"
+            )
+        }
+
+    def test_a_schedule_with_mappers_that_are_not_pairs_is_an_import_error_for_its_dag_only(self):
+        bad = _partitioned("bad")
+        bad.data["dag"]["timetable"]["__kwargs"]["mappers"] = {"a": 1}
+        good = _sdk_dag(_python_dag("good"))
+
+        proc = _parse(bad, good)
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert (
+            "Invalid partition mapper config at /timetable/__kwargs/mappers: expected a list"
+            in (proc.parsing_result.import_errors["dag.native"])
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param("my_plugin.mappers.Fiscal", id="not registered"),
+            pytest.param("os.path.join", id="not a class of a plugin"),
+        ],
+    )
+    def test_a_plugin_mapper_that_no_plugin_registers_is_an_import_error_for_its_dag_only(self, path):
+        bad = _partitioned("bad", pairs=[("a", _plugin(path, prefix="eu"))])
+        good = _sdk_dag(_python_dag("good"))
+
+        proc = _parse(bad, good)
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert proc.parsing_result.import_errors == {
+            "dag.native": (
+                "SidecarRequestFailed: Invalid partition mapper at /timetable/__kwargs/mappers/0/1: "
+                f"PartitionMapperNotFound: PartitionMapper class '{path}' could not be imported or "
+                "you have a top level database access that disrupted the session. "
+                "Please check the airflow best practices documentation."
+            )
+        }
+
+    @pytest.mark.usefixtures("plugin_mapper")
+    def test_a_plugin_mapper_that_the_sidecar_cannot_construct_is_an_import_error_with_the_reason(self):
+        bad = _partitioned("bad", default=_plugin(PREFIX_STRIP, prefix=""))
+
+        proc = _parse(bad)
+
+        assert proc.parsing_result.serialized_dags == []
+        assert proc.parsing_result.import_errors == {
+            "dag.native": (
+                "SidecarRequestFailed: Invalid partition mapper at /timetable/__kwargs/default_mapper: "
+                "ValueError: prefix must be a non-empty string."
+            )
+        }
+
+    @pytest.mark.usefixtures("plugin_mapper")
+    def test_a_plugin_mapper_that_cannot_be_decoded_is_an_import_error_with_the_reason(self):
+        bad = _partitioned("bad", default=_plugin(PREFIX_STRIP, prefix="eu"))
+
+        with patch.object(
+            post_parse_steps, "decode_partition_mapper", autospec=True, side_effect=KeyError("prefix")
+        ):
+            proc = _parse(bad)
+
+        assert proc.parsing_result.import_errors == {
+            "dag.native": "ValueError: Invalid partition mapper at /timetable/__kwargs/default_mapper: KeyError('prefix')"
+        }
+
+    def test_an_answer_that_is_not_a_partition_mapper_is_refused(self):
+        dag = _partitioned("consumer", default=_plugin(PREFIX_STRIP, prefix="eu"))
+        ctx = PostParseContext(bundle_name=BUNDLE_NAME, dag_file_rel_path="dag.native")
+        ctx.sidecar_results = {
+            ("consumer", "/timetable/__kwargs/default_mapper"): NormalizedAssetUri(uri="x")
+        }
+
+        with pytest.raises(TypeError, match="Invalid partition mapper at /timetable/__kwargs/default_mapper"):
+            BuildPartitionMappers().apply(dag.data, ctx)
 
 
 class TestDeclaredAssets:
