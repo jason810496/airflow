@@ -410,6 +410,44 @@ mode, or split the work into several tasks. Operators the SDK provides, such as 
 and so do the Python operators of a Python Dag with stub TaskHandlers. The compatibility matrix below shows which
 SDKs support sensors.
 
+.. _language-sdks/providers:
+
+Provider operators
+------------------
+
+A task can run an operator of an Airflow provider. The operator keeps its Python class path, such as
+``airflow.providers.amazon.aws.operators.s3.S3ListOperator``, wherever a Dag uses it.
+
+A Dag definition can use the operators of a Python provider through a binding package that the SDK generates from
+the provider. A binding only records the operator class and its arguments, and a Python worker with the provider
+installed builds and runs the operator. The task takes ``[operators] default_queue`` and not the Dag's ``queue``,
+and it cannot be mapped.
+
+An SDK can also implement a provider. Its operators and hooks run in the SDK's runtime and read the same Airflow
+connections as the Python ones. A Dag definition in that SDK uses them directly. A Python Dag, or a Dag written in
+another SDK, uses a generated Python wrapper, whose classes describe the operators and run nothing in Python.
+A task of such a class runs in the coordinator of the implementing SDK. When no bundle declares the task, the
+coordinator starts the SDK's provider runner, which finds the operator by its class path.
+
+Install each part where it runs:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Used from
+     - Install
+   * - Dag definition, a Python provider
+     - The binding in the Dag project, and the Python provider in the Python worker image, at the version the
+       binding was generated from.
+   * - Dag definition, a provider the SDK implements
+     - The provider as a dependency of the Dag project, so it is built into the bundle.
+   * - Python Dag, or another SDK's Dag
+     - The Python wrapper with pip, and the SDK's provider package in the coordinator's providers path, which
+       ``[sdk] coordinators`` sets.
+
+The compatibility matrix below shows which SDKs support provider operators.
+
 .. _language-sdks/retry-policies:
 
 Retry policies
@@ -692,6 +730,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✓ 1.1.0
+   * - ``provider-operators`` (MAY †)
+     - ✗
+     - ✗
+     - ✓ 1.1.0
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -730,6 +772,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✓ 1.1.0
    * - ``sensors`` (MAY)
+     - ✗
+     - ✗
+     - ✓ 1.1.0
+   * - ``provider-operators`` (MAY)
      - ✗
      - ✗
      - ✓ 1.1.0

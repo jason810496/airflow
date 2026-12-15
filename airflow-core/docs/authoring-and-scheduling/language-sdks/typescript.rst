@@ -768,7 +768,8 @@ Using an operator that Python implements
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Leave out the class to use an operator of a Python provider. The Dag only names the Python class and its arguments, and
-a Python worker builds and runs the operator:
+a Python worker builds and runs the operator. The packages in :ref:`typescript-sdk/providers` declare the operators of
+the ``amazon`` and ``common.ai`` providers this way, so write the declaration yourself only for another operator:
 
 .. code-block:: typescript
 
@@ -1466,6 +1467,164 @@ When Airflow stops the task or its ``executionTimeout`` passes, a read or write 
 chunk, and a write that was not closed commits nothing. A call that is already running inside OpenDAL cannot be
 interrupted. OpenDAL cannot cancel an S3 upload in parts either, so an aborted large write can leave an incomplete
 upload behind. Add a bucket lifecycle rule that aborts incomplete uploads.
+
+.. _typescript-sdk/providers:
+
+Providers
+---------
+
+A provider supplies operators, and hooks that read Airflow connections. A Dag definition can use the operators of a
+Python provider or of a provider written in TypeScript, and a Python Dag can use the TypeScript ones.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Used from
+     - Install
+   * - A Dag definition, a Python provider
+     - ``@apache-airflow/providers-python-<name>`` in the Dag project, and ``apache-airflow-providers-<name>`` in
+       the Python worker image, at the version of the binding.
+   * - A Dag definition, a TypeScript provider
+     - ``@apache-airflow/providers-<name>`` in the Dag project. The Amazon provider also needs ``opendal`` next to
+       the bundle.
+   * - A Python Dag, a TypeScript provider
+     - ``apache-airflow-providers-ts-<name>`` with pip, and ``@apache-airflow/ts-sdk`` with
+       ``@apache-airflow/providers-<name>`` in the directory that ``node_modules_path`` names.
+
+Python providers
+~~~~~~~~~~~~~~~~
+
+``@apache-airflow/providers-python-amazon`` and ``@apache-airflow/providers-python-common-ai`` hold a binding for
+each operator of the Python ``amazon`` and ``common.ai`` providers. A module has the path of the Python module, and an
+argument has the Python name in camel case:
+
+.. code-block:: typescript
+
+    import { Dag } from "@apache-airflow/ts-sdk";
+    import { S3CreateObjectOperator } from "@apache-airflow/providers-python-amazon/aws/operators/s3";
+
+    const dag = new Dag("store_report", { queue: "typescript" });
+    const report = dag.task("build_report", async () => JSON.stringify({ total: 120 }))();
+    dag.task(
+      "write_report",
+      S3CreateObjectOperator({ s3Bucket: "reports", s3Key: "runs/{{ run_id }}.json", data: report }),
+    )();
+
+The binding goes into the bundle. A Python worker runs the task, so it needs the Python provider, and the task
+takes ``[operators] default_queue`` and not the Dag's ``queue`` (see :ref:`typescript-sdk/operators`). A package has
+no binding for an operator that needs an argument JSON cannot hold, such as a callable. Declare that one with
+``defineProviderOperator``.
+
+TypeScript providers
+~~~~~~~~~~~~~~~~~~~~
+
+``@apache-airflow/providers-amazon`` implements the S3 operators, a sensor and a hook in TypeScript. They keep the
+names and arguments of the Python ``amazon`` provider and read the same ``aws`` connection. The task runs on
+Node.js, so it needs no Python worker:
+
+.. code-block:: typescript
+
+    import { S3Hook } from "@apache-airflow/providers-amazon/hooks/s3";
+    import { S3CreateObjectOperator } from "@apache-airflow/providers-amazon/operators/s3";
+    import { S3KeySensor } from "@apache-airflow/providers-amazon/sensors/s3";
+
+    const written = dag.task(
+      "write",
+      S3CreateObjectOperator({ s3Bucket: "reports", s3Key: "daily/{{ ds }}.json", data: "{}" }),
+    )();
+    const ready = dag.task(
+      "ready",
+      S3KeySensor({ bucketKey: "daily/{{ ds }}.json", bucketName: "reports" }),
+    )();
+    written.before(ready);
+
+    dag.task("count", async () => (await new S3Hook("aws_default").listKeys("reports", "daily/")).length)();
+
+``S3ListOperator`` returns the keys under a prefix, and ``S3ReadObjectOperator`` the text of a key.
+``S3CreateObjectOperator`` fails on an existing key unless ``replace`` is true. ``S3KeySensor`` waits in
+``reschedule`` mode and reads ``*``, ``?`` and ``[seq]`` as wildcards when ``wildcardMatch`` is true.
+
+The hook reads ``login`` and ``password``, and ``aws_session_token``, ``region_name`` and ``endpoint_url`` from the
+extra. A field it cannot apply, such as ``role_arn`` or ``profile_name``, fails the task instead of being ignored. The
+package reaches S3 through OpenDAL, so install ``opendal`` next to the bundle as
+:ref:`object storage <typescript-sdk/object-storage>` does.
+
+Using a TypeScript provider from a Python Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The classes of ``apache-airflow-providers-ts-amazon`` only describe the operators, with the names and arguments of the
+TypeScript ones:
+
+.. code-block:: python
+
+    from airflow.providers.ts.amazon.operators.s3 import S3CreateObjectOperator
+
+    S3CreateObjectOperator(
+        task_id="write",
+        s3_bucket="reports",
+        s3_key="daily/{{ ds }}.json",
+        data="{}",
+        queue="typescript",
+    )
+
+Set the ``queue`` to one that ``[sdk] queue_to_coordinator`` maps to the Node.js coordinator, and give the coordinator a
+``node_modules_path`` (see :ref:`typescript-sdk/coordinator-config`). No bundle declares the task, so the coordinator
+starts ``airflow-ts-provider-runner`` from that directory. The runner finds the operator by its class path, and
+Python renders the templates before the operator runs. A task on a queue that no coordinator takes fails with a
+message that names the class.
+
+Writing a provider
+~~~~~~~~~~~~~~~~~~
+
+A provider is an npm package with ``@apache-airflow/ts-sdk`` as a peer dependency, and an ``airflow`` field in its
+``package.json`` that holds the provider id. Its entry module calls ``registerProvider`` with the operators and hooks it
+offers. Each entry loads its module on first use, so the runner loads no library code until a task needs it:
+
+.. code-block:: typescript
+
+    import { registerProvider } from "@apache-airflow/ts-sdk";
+
+    registerProvider({
+      provider: "ts.amazon",
+      pythonPackage: "apache-airflow-providers-ts-amazon",
+      operators: {
+        "airflow.providers.ts.amazon.operators.s3.S3ListOperator": async () =>
+          (await import("./operators/s3.js")).S3ListOperator,
+      },
+      hooks: { aws: async () => (await import("./hooks/s3.js")).S3Hook },
+    });
+
+An operator is declared as in :ref:`typescript-sdk/operators`, and its ``module`` and ``className`` form the class path
+it is registered under. A hook extends ``Hook`` and turns a connection into a client:
+
+.. code-block:: typescript
+
+    import { Hook } from "@apache-airflow/ts-sdk";
+
+    class S3Hook extends Hook<S3Client> {
+      static override readonly connTypes = ["aws"];
+
+      constructor(connId = "aws_default") {
+        super(connId);
+      }
+
+      async getConn(): Promise<S3Client> {
+        const conn = await this.getConnection();
+        return new S3Client({ accessKeyId: conn.login ?? "", secretAccessKey: conn.password ?? "" });
+      }
+    }
+
+``getConnection()`` reads the connection once for each hook, and ``connTypes`` lists the ``conn_type`` values it
+accepts. Build a hook inside a task. It keeps no state between tasks.
+
+A provider linked into a bundle registers when the bundle imports it. One in ``node_modules_path`` registers when the
+runner starts, from every package whose ``package.json`` has an ``airflow`` field. Do not set
+``"sideEffects": false`` in the provider's ``package.json``, or a bundler can drop the ``registerProvider`` call.
+
+Run ``airflow-ts-provider-spec`` in the package directory to write ``operator-spec.json``, which lists each operator
+with its arguments. Publish the file with the package. The Python wrapper and the bindings for other SDKs are
+generated from it. A provider adds no connection type, because connection types and their forms stay in Python.
 
 Logging
 -------

@@ -246,3 +246,10 @@ capabilities:
     stub-task-handler:
       supported: false
       note: "no sensor API yet"
+  provider-operators:
+    dag-definition:
+      supported: false
+      note: "no provider operator API yet"
+    stub-task-handler:
+      supported: false
+      note: "no provider runner yet"

@@ -288,3 +288,14 @@ capabilities:
       since: "3.5.0"
       sdk_version: "1.1.0"
       note: "TaskHandler.sensor"
+  provider-operators:
+    dag-definition:
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "generated bindings of Python providers, and the TypeScript amazon provider"
+    stub-task-handler:
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "a Python wrapper of a TypeScript provider runs in airflow-ts-provider-runner"

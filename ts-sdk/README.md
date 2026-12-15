@@ -79,6 +79,7 @@ The [TypeScript SDK guide][guide] covers:
 | `executeResumable`, which makes a retry reconnect to an external job instead of submitting it again       | [Resumable jobs][resumable-jobs]                               |
 | `dag.sensor` and `TaskHandler.sensor`, which wait for a condition in `poke` or `reschedule` mode           | [Sensors][sensors]                                             |
 | `ObjectStoragePath` and the storage package for S3, Google Cloud Storage and Azure                        | [Object storage][object-storage]                               |
+| Python provider bindings, the TypeScript Amazon provider, and writing a provider                          | [Providers][providers]                                         |
 | Building a bundle with `airflow-ts-pack`                                                                  | [Building a bundle][building-a-bundle]                         |
 | Where to deploy a bundle, and the `NodeCoordinator` options                                               | [Deploying][deploying]                                         |
 | What a Dag declared in TypeScript cannot do yet                                                           | [Limitations][limitations]                                     |
@@ -92,6 +93,7 @@ See [`example/`](https://github.com/apache/airflow/tree/main/ts-sdk/example) for
 [resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#resumable-jobs
 [sensors]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#sensors
 [object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#object-storage
+[providers]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#providers
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#limitations
@@ -147,6 +149,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✓ | 3.5.0 | 1.1.0 | returnsDagResult task option |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | dag.sensor, and a BaseSensor class in poke and reschedule mode |
+| capability: `provider-operators` | MAY † | ✓ | 3.5.0 | 1.1.0 | generated bindings of Python providers, and the TypeScript amazon provider |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
@@ -156,6 +159,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✓ | 3.5.0 | 1.1.0 | a Python @result on a @task.stub |
 | capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | TaskHandler.sensor |
+| capability: `provider-operators` | MAY | ✓ | 3.5.0 | 1.1.0 | a Python wrapper of a TypeScript provider runs in airflow-ts-provider-runner |
 | **Task runtime** |  |  |  |  |  |
 | capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | structured records over the log socket |
 | capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 | getXCom / setXCom |
