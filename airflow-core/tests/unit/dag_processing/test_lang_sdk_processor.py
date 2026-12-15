@@ -890,6 +890,47 @@ def test_a_dag_with_a_loop_core_cannot_run_is_an_import_error(mock_normalize):
     assert proc.parsing_result.import_errors == {"dag.native": "ValueError: loop is broken"}
 
 
+@patch("airflow.dag_processing.lang_sdk_processor.check_setup_teardown", autospec=True)
+def test_a_dag_with_a_setup_or_teardown_core_cannot_run_is_an_import_error(mock_check):
+    mock_check.side_effect = [
+        ValueError("Task 'work' sets on_failure_fail_dagrun but is not a teardown"),
+        None,
+    ]
+    broken, ok = _serialize_dag("broken"), _serialize_dag("ok")
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(fileloc="/b/dag.native", serialized_dags=[broken, ok]),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["ok"]
+    assert proc.parsing_result.import_errors == {
+        "dag.native": "ValueError: Task 'work' sets on_failure_fail_dagrun but is not a teardown"
+    }
+
+
+def test_a_task_after_a_setup_with_the_wrong_trigger_rule_is_an_import_error():
+    with DAG("setup_rule", schedule=None) as dag:
+        BaseOperator(task_id="create").as_setup() >> BaseOperator(task_id="work", trigger_rule="one_success")
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(
+            fileloc="/b/dag.native", serialized_dags=[LazyDeserializedDAG(data=DagSerialization.to_dict(dag))]
+        ),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert proc.parsing_result.serialized_dags == []
+    assert proc.parsing_result.import_errors == {
+        "dag.native": "ValueError: Task 'work' follows setup 'create' and has trigger rule 'one_success'; "
+        "tasks after a setup must use all_success"
+    }
+
+
 def _serialize_result_dag(dag_id: str, **task_args) -> LazyDeserializedDAG:
     @result
     @task(**task_args)
