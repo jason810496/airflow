@@ -41,6 +41,8 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetVariable,
     MaskSecret,
+    NormalizeAssetUris,
+    NormalizedAssetUris,
     RenderedTemplateFieldsResult,
     RenderTemplateFields,
     SetXCom,
@@ -143,6 +145,26 @@ class TestCommsModels:
         ],
     )
     def test_template_render_message_round_trip(self, union, body):
+        wire = msgspec.msgpack.decode(msgspec.msgpack.encode(body.model_dump(mode="json")))
+
+        assert TypeAdapter(union).validate_python(wire) == body
+
+    @pytest.mark.parametrize(
+        ("union", "body"),
+        [
+            pytest.param(
+                ToSupervisor,
+                NormalizeAssetUris(uris=["GS://bucket/key/", "plain"]),
+                id="request",
+            ),
+            pytest.param(
+                ToTask,
+                NormalizedAssetUris(uris={"GS://bucket/key/": "gs://bucket/key", "plain": "plain"}),
+                id="result",
+            ),
+        ],
+    )
+    def test_asset_uri_message_round_trip(self, union, body):
         wire = msgspec.msgpack.decode(msgspec.msgpack.encode(body.model_dump(mode="json")))
 
         assert TypeAdapter(union).validate_python(wire) == body

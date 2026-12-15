@@ -1497,6 +1497,29 @@ type MaskSecret struct {
 
 type NextKwargs map[string]interface{}
 
+// Normalize asset URIs that the runtime builds, as a Python “Asset“ does.
+//
+// Send a URI that is not in “task_assets“, such as the destination of an alias,
+// or the declared assets of
+// the task when “task_assets“ is None. A URI that is not valid fails the request
+// with an error.
+type NormalizeAssetUris struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// Uris corresponds to the JSON schema field "uris".
+	Uris []string `msgpack:"uris"`
+}
+
+// The supervisor's reply to “NormalizeAssetUris“.
+type NormalizedAssetUris struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// Uris corresponds to the JSON schema field "uris".
+	Uris Uris `msgpack:"uris"`
+}
+
 type OKResponse struct {
 	// Ok corresponds to the JSON schema field "ok".
 	Ok bool `msgpack:"ok"`
@@ -2107,10 +2130,6 @@ const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
 const TaskInstanceStateSuccess TaskInstanceState = "success"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
-
-type TaskOutlets []AssetProfile
 
 // One param of a stub task, as its serialized Dag stores it.
 type TaskParam struct {
@@ -2130,27 +2149,9 @@ type TaskParam struct {
 	Value JsonValue `msgpack:"value,omitempty"`
 }
 
-type TaskParamSource string
-
 const TaskParamSourceDag TaskParamSource = "dag"
-const TaskParamSourceTask TaskParamSource = "task"
 
-type TriggerKwargs map[string]interface{}
-
-type Warnings []interface{}
-
-type Values map[string]JsonValue
-
-type VersionData map[string]interface{}
-
-// Response containing the first reschedule date for a task instance.
-type TaskRescheduleStartDate struct {
-	// StartDate corresponds to the JSON schema field "start_date".
-	StartDate *Time `msgpack:"start_date"`
-
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
-}
+type TaskParamSource string
 
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
@@ -2159,6 +2160,33 @@ type VariableResponse struct {
 
 	// Value corresponds to the JSON schema field "value".
 	Value string `msgpack:"value"`
+}
+
+type VersionData map[string]interface{}
+
+type Values map[string]JsonValue
+
+type TriggerKwargs map[string]interface{}
+
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+
+type Warnings []interface{}
+
+type TaskOutlets []AssetProfile
+
+type Uris map[string]string
+
+const TaskParamSourceTask TaskParamSource = "task"
+
+// Response containing the first reschedule date for a task instance.
+type TaskRescheduleStartDate struct {
+	// StartDate corresponds to the JSON schema field "start_date".
+	StartDate *Time `msgpack:"start_date"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
 }
 
 type TaskStateState string

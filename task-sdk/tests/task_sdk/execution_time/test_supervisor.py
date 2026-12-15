@@ -136,6 +136,7 @@ from airflow.sdk.execution_time.comms import (
     HITLDetailResponseResult,
     InactiveAssetsResult,
     MaskSecret,
+    NormalizeAssetUris,
     OKResponse,
     PreviousDagRunResult,
     PreviousTIResult,
@@ -4879,6 +4880,7 @@ class TestHandleRequest:
             UpdateHITLDetail,
             ResolveArgBindings,
             RenderTemplateFields,
+            NormalizeAssetUris,
         }
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected

@@ -6306,12 +6306,15 @@ class TestTriggererMessageTypes:
             "ResolveArgBindings",
             # A language SDK runtime asks its supervisor's Python sidecar to render template fields.
             "RenderTemplateFields",
+            # A language SDK runtime asks its supervisor's Python sidecar to normalize asset URIs.
+            "NormalizeAssetUris",
         }
 
         in_task_but_not_in_trigger_runner = {
             "ArgBindingsFailed",
             "ArgBindingsResult",
             "RenderedTemplateFieldsResult",
+            "NormalizedAssetUris",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
