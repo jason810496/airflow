@@ -18,6 +18,27 @@
 
 from __future__ import annotations
 
+from airflow.dag_processing.post_parse.builders.mappers import (
+    DEFAULT_MAPPER,
+    MAPPER_CONFIG,
+    PARTITIONED_ASSET_TIMETABLE,
+    PluginMapperRef,
+    PluginMapperResolver,
+    build_mapper,
+    iter_partition_mappers,
+    iter_plugin_mappers,
+)
 from airflow.dag_processing.post_parse.builders.timetables import build_timetable, is_stored_form
 
-__all__ = ["build_timetable", "is_stored_form"]
+__all__ = [
+    "DEFAULT_MAPPER",
+    "MAPPER_CONFIG",
+    "PARTITIONED_ASSET_TIMETABLE",
+    "PluginMapperRef",
+    "PluginMapperResolver",
+    "build_mapper",
+    "build_timetable",
+    "is_stored_form",
+    "iter_partition_mappers",
+    "iter_plugin_mappers",
+]

@@ -186,6 +186,33 @@ def _build_watcher_trigger(request: BuildWatcherTrigger) -> BuiltWatcherTrigger:
     return BuiltWatcherTrigger(trigger=stored)
 
 
+def _build_partition_mapper(request: BuildPartitionMapperRef) -> BuiltPartitionMapper:
+    """
+    Construct a partition mapper class and return the form a Python Dag stores for it.
+
+    The class is one of core or one that a plugin registers, and any other path is refused before it is
+    imported. It must be a partition mapper, which is checked before it is constructed.
+    """
+    # The parse sidecar runs in the Dag processor, which has airflow-core installed, so it may import core.
+    from airflow.partition_mappers.base import PartitionMapper  # noqa: SDK002
+    from airflow.sdk._shared.module_loading import import_string
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+    from airflow.serialization.encoders import encode_partition_mapper  # noqa: SDK002
+    from airflow.serialization.helpers import (  # noqa: SDK002
+        find_registered_custom_partition_mapper,
+        is_core_partition_mapper_import_path,
+    )
+
+    if is_core_partition_mapper_import_path(request.import_path):
+        mapper_class = import_string(request.import_path)
+    else:
+        mapper_class = find_registered_custom_partition_mapper(request.import_path)
+    if not (isinstance(mapper_class, type) and issubclass(mapper_class, PartitionMapper)):
+        raise TypeError(f"{request.import_path} is not a PartitionMapper")
+    mapper = mapper_class(**decode_python_kwargs(request.kwargs))
+    return BuiltPartitionMapper(envelope=encode_partition_mapper(mapper))
+
+
 def _find_deprecated_argument(caught: list[warnings.WarningMessage], kwargs: dict[str, Any]) -> str | None:
     """Return the text of a warning that says an argument the author passed is deprecated."""
     for item in caught:
@@ -201,6 +228,7 @@ def _find_deprecated_argument(caught: list[warnings.WarningMessage], kwargs: dic
 
 _REQUEST_HANDLERS: dict[type[Any], Callable[[Any], _Answer]] = {
     NormalizeAssetUri: _normalize_asset_uri,
+    BuildPartitionMapperRef: _build_partition_mapper,
     BuildWatcherTrigger: _build_watcher_trigger,
 }
 """The function that answers each request type. A request of any other type gets an error."""

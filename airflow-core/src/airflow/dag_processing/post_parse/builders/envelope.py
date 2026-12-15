@@ -17,10 +17,11 @@
 """
 Read the ``{"__type": <import path>, "__kwargs": {...}}`` envelope a language SDK writes for a Python class.
 
-An envelope names the class and holds the keyword arguments of its constructor. ``Arguments`` hands out the
-arguments one by one, each checked as it is taken, so the builder can refuse the ones it did not expect.
+The builders of timetables, partition mappers, windows and wait policies share it. An envelope names the class
+and holds the keyword arguments of its constructor. ``Arguments`` hands out the arguments one by one, each
+checked as it is taken, so the builder can refuse the ones it did not expect.
 
-A location is a JSON pointer from the ``dag`` object, such as ``/timetable``.
+A location is a JSON pointer from the ``dag`` object, such as ``/timetable/__kwargs/timetable``.
 """
 
 from __future__ import annotations
@@ -53,9 +54,21 @@ def check_timezone(value: Any) -> str:
     return timezone
 
 
+def check_strings(value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("must be a list of strings")
+    return value
+
+
 def check_integer(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("must be an integer")
+    return value
+
+
+def check_positive_integer(value: Any) -> int:
+    if check_integer(value) < 1:
+        raise ValueError("must be a positive integer")
     return value
 
 
@@ -71,6 +84,10 @@ class Arguments:
     def error(self, message: str) -> ValueError:
         return ValueError(f"Invalid {self._kind} at {self.location}: {message}")
 
+    def nested_location(self, name: str, index: int | None = None) -> str:
+        suffix = "" if index is None else f"/{index}"
+        return f"{self.location}/{KWARGS}/{name}{suffix}"
+
     def take(self, name: str, check: Check, *, required: bool = False) -> dict[str, Any]:
         """Return ``{name: value}`` for an argument that is given, and ``{}`` for one that is not."""
         value = self._pop(name, required)
@@ -80,6 +97,19 @@ class Arguments:
             return {name: check(value)}
         except ValueError as e:
             raise self.error(f"{name} {e}") from None
+
+    def take_nested(
+        self, name: str, build: Callable[[Any, str], Any], *, required: bool = False
+    ) -> dict[str, Any]:
+        """Return ``{name: object}`` for an argument that holds an envelope, as *build* constructs it."""
+        value = self._pop(name, required)
+        return {} if value is None else {name: build(value, self.nested_location(name))}
+
+    def take_list(self, name: str, *, at_least: int) -> list[Any]:
+        value = self._pop(name, True)
+        if not isinstance(value, list) or len(value) < at_least:
+            raise self.error(f"{name} must be a list of at least {at_least} envelopes")
+        return value
 
     def finish(self) -> None:
         if self._unread:

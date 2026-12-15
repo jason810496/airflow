@@ -31,17 +31,26 @@ from airflow.dag_processing.post_parse.assets import (
     iter_watcher_triggers,
     read_asset_key,
 )
-from airflow.dag_processing.post_parse.builders import build_timetable, is_stored_form
+from airflow.dag_processing.post_parse.builders import (
+    build_mapper,
+    build_timetable,
+    is_stored_form,
+    iter_partition_mappers,
+    iter_plugin_mappers,
+)
 from airflow.dag_processing.post_parse.context import SidecarRequestFailed
 from airflow.models.pool import Pool
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildPartitionMapperRef,
     BuildWatcherTrigger,
+    BuiltPartitionMapper,
     BuiltWatcherTrigger,
     NormalizeAssetUri,
     NormalizedAssetUri,
     SidecarRequest,
 )
 from airflow.serialization.dag_dependency import DagDependency
+from airflow.serialization.decoders import decode_partition_mapper
 from airflow.serialization.encoders import encode_timetable
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import (
@@ -121,6 +130,45 @@ class NormalizeAssets(RawDagStep):
                 complete_asset(asset.fields, name, reply.uri)
             except (ValueError, SidecarRequestFailed) as e:
                 raise type(e)(f"Invalid asset at {asset.location}: {e}") from None
+
+
+class BuildPartitionMappers(RawDagStep):
+    """
+    Build the partition mappers of a partitioned asset schedule, with their windows and wait policies.
+
+    An SDK writes a mapper as the import path of its class with the arguments to construct it. A built-in is
+    constructed here, as the class a Python Dag uses. The Python sidecar constructs a mapper that a plugin
+    registers, so no Dag author's code runs in the Dag processor, and this step decodes its answer as the Dag
+    processor decodes a stored mapper.
+
+    The data does not change. Each mapper is on ``ctx.results`` at the location it sits, for the step that
+    builds the timetable.
+    """
+
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        return [
+            BuildPartitionMapperRef(import_path=ref.import_path, kwargs=ref.kwargs, location=ref.location)
+            for location, envelope in iter_partition_mappers(data["dag"])
+            for ref in iter_plugin_mappers(envelope, location)
+        ]
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag_id = data["dag"]["dag_id"]
+
+        def decode_plugin_mapper(location: str) -> Any:
+            try:
+                reply = ctx.sidecar_result(dag_id, location)
+            except SidecarRequestFailed as e:
+                raise SidecarRequestFailed(f"Invalid partition mapper at {location}: {e}") from None
+            if not isinstance(reply, BuiltPartitionMapper):
+                raise TypeError(f"Invalid partition mapper at {location}: got {type(reply).__name__}")
+            try:
+                return decode_partition_mapper(reply.envelope)
+            except Exception as e:
+                raise ValueError(f"Invalid partition mapper at {location}: {e!r}") from None
+
+        for location, envelope in iter_partition_mappers(data["dag"]):
+            ctx.results[(dag_id, location)] = build_mapper(envelope, location, decode_plugin_mapper)
 
 
 class BuildWatcherTriggers(RawDagStep):
@@ -250,6 +298,7 @@ class DeriveDagDependencies(SerializedDagStep):
 PRE_VALIDATE_STEPS: list[RawDagStep] = [
     FillConfigDefaults(),
     NormalizeAssets(),
+    BuildPartitionMappers(),
     BuildWatcherTriggers(),
     BuildTimetables(),
 ]
