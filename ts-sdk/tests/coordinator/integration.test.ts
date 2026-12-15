@@ -3228,7 +3228,7 @@ describe("coordinator runtime integration", () => {
       const result = await driveSupervisor(
         makeStartupDetails("second.__loop_gate", "test_dag", "r1", {
           loop: loopContext(1, { node_id: "second", terminal_task_id: "second.work" }),
-          arg_bindings: [{ name: "history", kind: "xcom", task_id: "first.produce" }],
+          arg_bindings: [{ name: "history", kind: "sequence", task_id: "first.produce" }],
         }),
         responder,
       );
@@ -3255,7 +3255,7 @@ describe("coordinator runtime integration", () => {
 
       const result = await driveSupervisor(
         makeStartupDetails("keep", "test_dag", "r1", {
-          arg_bindings: [{ name: "history", kind: "xcom", task_id: "work.produce" }],
+          arg_bindings: [{ name: "history", kind: "sequence", task_id: "work.produce" }],
         }),
         responder,
       );
@@ -3285,7 +3285,7 @@ describe("coordinator runtime integration", () => {
 
       const result = await driveSupervisor(
         makeStartupDetails("sign_off", "test_dag", "r1", {
-          arg_bindings: [{ name: "history", kind: "xcom", task_id: "work.produce" }],
+          arg_bindings: [{ name: "history", kind: "sequence", task_id: "work.produce" }],
         }),
         responder,
       );
@@ -3341,7 +3341,7 @@ describe("coordinator runtime integration", () => {
 
       const result = await driveSupervisor(
         makeStartupDetails("report", "test_dag", "r1", {
-          arg_bindings: [{ name: "history", kind: "xcom", task_id: "refine.evaluate" }],
+          arg_bindings: [{ name: "history", kind: "sequence", task_id: "refine.evaluate" }],
         }),
         responder,
       );
@@ -3365,6 +3365,31 @@ describe("coordinator runtime integration", () => {
         stop: null,
         step: null,
       });
+    });
+
+    it("binds what the wire says, not what the Dag's all() recorded", async () => {
+      let seen: unknown;
+      const group = testDag.taskGroup("g");
+      const leaf = group.task("leaf", async () => 1)();
+      const loop = group.loop({ maxIterations: 2 });
+      testDag.task("collect", async ({ all }: { all: XComSequence<number> }) => {
+        seen = all;
+      })({ all: loop.all(leaf) });
+      const responder: Responder = (msgType, body) =>
+        msgType === "GetXCom"
+          ? { body: { type: "XComResult", key: body["key"], value: 7 } }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("collect", "test_dag", "r1", {
+          arg_bindings: [{ name: "all", kind: "xcom", task_id: "g.leaf" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen).toBe(7);
+      expect(requestsOf(result, "GetXComSequenceSlice")).toEqual([]);
     });
 
     it("iterates a sequence, and reports an index past its end", async () => {
@@ -3399,7 +3424,7 @@ describe("coordinator runtime integration", () => {
 
       const result = await driveSupervisor(
         makeStartupDetails("collect", "test_dag", "r1", {
-          arg_bindings: [{ name: "all", kind: "xcom", task_id: "g.leaf" }],
+          arg_bindings: [{ name: "all", kind: "sequence", task_id: "g.leaf" }],
         }),
         responder,
       );

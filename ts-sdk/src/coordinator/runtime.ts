@@ -61,13 +61,7 @@ import {
   type Bundle,
   type BundleTask,
 } from "../sdk/bundle.js";
-import {
-  finalizeDag,
-  getAllIterationsArgNames,
-  getDagTaskMappings,
-  getDagTaskRecords,
-  type Dag,
-} from "../sdk/dag.js";
+import { finalizeDag, getDagTaskMappings, getDagTaskRecords, type Dag } from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from "./serde.js";
 import type { MappedTask } from "./mapped-args.js";
@@ -463,7 +457,6 @@ async function handleTask(
     client,
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
-  const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
   const mapped = mappedInstanceOf(task.dag, details);
   const host: LifecycleHost = {
@@ -473,7 +466,6 @@ async function handleTask(
     logs,
     timeout,
     doXcomPush,
-    ...(allIterationsArgs && { allIterationsArgs }),
     ...(mapped && { mapped }),
   };
   if (task.kind === BundleTaskKind.HANDLER) {
@@ -499,7 +491,6 @@ async function handleTask(
               logs,
               fail,
               scope,
-              ...(allIterationsArgs && { allIterationsArgs }),
               doXcomPush,
             }),
           ),
@@ -509,14 +500,6 @@ async function handleTask(
   } catch (err) {
     return failTask(details, logs, err);
   }
-}
-
-/**
- * The arguments task `taskId` reads every iteration of a loop task through, as `all()` recorded them
- * in this bundle's Dag. None for a Python Dag's task, whose graph this bundle does not hold.
- */
-function readsAllIterations(dag: Dag | undefined, taskId: string): ReadonlySet<string> | undefined {
-  return dag === undefined ? undefined : getAllIterationsArgNames(dag, taskId);
 }
 
 /**

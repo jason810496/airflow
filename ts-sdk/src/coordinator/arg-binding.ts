@@ -102,11 +102,6 @@ export interface ArgBindingDeps {
   /** Renames the handler declared with `withArgNames`, which beat folding. */
   readonly argNames: ReadonlyMap<string, string>;
   /**
-   * The arguments, by name, that read every iteration of a loop task as an `XComSequence` rather
-   * than one value, as `all()` recorded them in the Dag.
-   */
-  readonly allIterationsArgs?: ReadonlySet<string>;
-  /**
    * Set for a mapped instance of a Dag definition's task, whose `param` and `kwargs` bindings only
    * the supervisor's Python sidecar can resolve. The bindings it sends replace the stored ones.
    */
@@ -162,7 +157,7 @@ export async function resolveArgs(
         binding.name,
         binding.kind === "literal"
           ? literalValue(binding.value)
-          : binding.kind === "sequence" || deps.allIterationsArgs?.has(binding.name)
+          : binding.kind === "sequence"
             ? // Nothing is fetched until the handler reads it, as Python's LazyXComSequence does.
               new LazyXComSequence(deps.client, { key: XCOM_RETURN_KEY, taskId: binding.task_id })
             : await pullXComArg(binding, deps.client),

@@ -2533,14 +2533,6 @@ export function getDagTaskMappings(dag: Dag): ReadonlyMap<string, MappingRecord>
   return mappingsOf(dag);
 }
 
-/** Internal: the arguments of task `taskId` that read every iteration of a loop task, by name. */
-export function getAllIterationsArgNames(dag: Dag, taskId: string): ReadonlySet<string> {
-  const inputs = inputsOf(dag).get(taskId) ?? {};
-  return new Set(
-    Object.keys(inputs).filter((name) => allIterationReads.has(inputs[name] as object)),
-  );
-}
-
 /** Internal: every task group of a Dag, keyed by full group ID. */
 export function getDagTaskGroups(dag: Dag): ReadonlyMap<string, TaskGroupRecord> {
   return groupsOf(dag);

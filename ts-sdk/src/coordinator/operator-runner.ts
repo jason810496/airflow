@@ -49,8 +49,6 @@ export interface OperatorContextDeps {
   readonly logs: LogChannel;
   /** Where the author's callables run; it holds `ctx` and `client` too. */
   readonly scope: TaskScope;
-  /** The arguments the task reads every iteration of a loop task through. */
-  readonly allIterationsArgs?: ReadonlySet<string>;
   readonly fail: OperatorContext["fail"];
   readonly doXcomPush: boolean;
 }
@@ -80,7 +78,7 @@ function failedToResume(op: OperatorContext, kwargs: Record<string, unknown>) {
 }
 
 export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext {
-  const { details, dag, ctx, client, logs, fail, allIterationsArgs, doXcomPush } = deps;
+  const { details, dag, ctx, client, logs, fail, doXcomPush } = deps;
   return {
     details,
     dag,
@@ -95,7 +93,6 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
         signal: ctx.signal,
         logs,
         argNames,
-        ...(allIterationsArgs && { allIterationsArgs }),
       });
       return bound.args;
     },

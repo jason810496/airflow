@@ -74,8 +74,6 @@ export interface LifecycleHost {
   readonly timeout: ExecutionTimeout;
   /** Whether the result is pushed as `return_value`. */
   readonly doXcomPush: boolean;
-  /** The arguments the task reads every iteration of a loop task through. */
-  readonly allIterationsArgs?: ReadonlySet<string>;
   /** Set for a mapped instance of a Dag definition's task, whose arguments the sidecar resolves. */
   readonly mapped?: MappedTask;
 }
@@ -193,7 +191,6 @@ async function runSteps(
         signal: scope.ctx.signal,
         logs,
         argNames: options.argNames ?? NO_ARG_NAMES,
-        ...(host.allIterationsArgs && { allIterationsArgs: host.allIterationsArgs }),
         ...(host.mapped && { mapped: host.mapped }),
       }),
     );

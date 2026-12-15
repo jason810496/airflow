@@ -24,7 +24,6 @@ import { getBundleTask, Bundle } from "../../src/sdk/bundle.js";
 import {
   Dag,
   finalizeDag,
-  getAllIterationsArgNames,
   getDagLoops,
   getDagTaskInputs,
   getDagTaskRecords,
@@ -102,8 +101,6 @@ describe("TaskGroupRef.loop", () => {
       taskType: "LoopGateOperator",
     });
     expect([...getDagTaskRecords(dag).keys()].at(-1)).toBe("refine.accurateEnough");
-    expect(getAllIterationsArgNames(dag, "report")).toEqual(new Set(["history"]));
-    expect(getAllIterationsArgNames(dag, "refine.evaluate")).toEqual(new Set());
   });
 
   it("serializes the loop group with the four fields core reads", () => {
