@@ -581,6 +581,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``dag-result`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -611,6 +615,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``task-callbacks`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``dag-result`` (MAY)
      - ✗
      - ✗
      - ✗
