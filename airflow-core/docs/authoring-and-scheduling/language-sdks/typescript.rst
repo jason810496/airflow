@@ -580,6 +580,45 @@ Some mappings are not available yet:
 * ``mapIndexTemplate`` is not an option, because Airflow does not render Jinja for TypeScript. Use
   ``setRenderedMapIndex``.
 
+.. _typescript-sdk/dag-result:
+
+Returning a result from the Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``returnsDagResult`` on a task to make its return value the Dag run's result. The
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+for a Python :ref:`Dag result <dag-result>`:
+
+.. code-block:: typescript
+
+    const extract = dag.task("extract", async (): Promise<number[]> => [3, 5, 8])();
+
+    dag.task("total", async ({ rows }: { rows: number[] }) => rows.reduce((a, b) => a + b, 0), {
+      returnsDagResult: true,
+    })({ rows: extract });
+
+.. code-block:: json
+
+    {"state": "success", "results": {"total": 16}}
+
+Any number of tasks can be a result, and a mapped result task gives a list with one value per instance. Only the
+return value is part of the result, so a value a task writes with ``getClient().setXCom`` is not returned.
+
+A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
+have nothing to return. The Dag fails to load in both cases.
+
+For a Python Dag, put ``@result`` above ``@task.stub``. The handler does not change; it returns the value as
+any task does.
+
+.. code-block:: python
+
+    from airflow.sdk import result, task
+
+
+    @result
+    @task.stub(queue="typescript")
+    def summarize(): ...
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 

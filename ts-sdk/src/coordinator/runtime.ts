@@ -450,7 +450,9 @@ async function handleTask(
   } catch (err) {
     return fail(errorMessage(err), undefined, errorStack(err));
   }
-  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
+  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
+    returnsDagResult: details.ti_context.returns_dag_result === true,
+  });
   const loop = details.ti_context.loop;
   const scope: TaskScope = {
     ctx,

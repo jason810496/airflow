@@ -484,6 +484,17 @@ describe("a mapped task", () => {
       }
     });
 
+    it("keep returns_dag_result on the task, where core reads it for a mapped task", () => {
+      const { dag, files, measure } = declare({ returnsDagResult: true, doXcomPush: false });
+      measure.partial({ bucket: "raw" }).expand({ path: files });
+
+      const task = tasksOf(serialize(dag)).get("measure")!;
+
+      expect(task["returns_dag_result"]).toBe(true);
+      expect(task["partial_kwargs"]).not.toHaveProperty("returns_dag_result");
+      expect(task["partial_kwargs"]).toMatchObject({ do_xcom_push: false });
+    });
+
     it("take the Dag's queue when the task names none, as an unmapped task does", () => {
       const dag = new Dag("d", { queue: "typescript" });
       dag.task("measure", async (_: { path: string }) => 1).expand({ path: ["a"] });
