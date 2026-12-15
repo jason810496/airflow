@@ -65,6 +65,30 @@ importers:
         specifier: ^6.0.2
         version: 6.0.3
 
+  providers/python/amazon:
+    devDependencies:
+      '@apache-airflow/ts-sdk':
+        specifier: workspace:*
+        version: link:../../..
+      '@types/node':
+        specifier: ^26.1.2
+        version: 26.6.6
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.3
+
+  providers/python/common-ai:
+    devDependencies:
+      '@apache-airflow/ts-sdk':
+        specifier: workspace:*
+        version: link:../../..
+      '@types/node':
+        specifier: ^26.1.2
+        version: 26.6.6
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.3
+
   storage:
     dependencies:
       opendal:

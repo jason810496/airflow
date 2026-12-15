@@ -30,7 +30,9 @@
     "paths": {
       "@apache-airflow/ts-sdk": ["./src/index.ts"],
       "@apache-airflow/ts-sdk/coordinator": ["./src/coordinator/index.ts"],
-      "@apache-airflow/ts-sdk/hitl": ["./src/hitl/index.ts"]
+      "@apache-airflow/ts-sdk/hitl": ["./src/hitl/index.ts"],
+      "@apache-airflow/providers-python-amazon/*": ["./providers/python/amazon/src/*.ts"],
+      "@apache-airflow/providers-python-common-ai/*": ["./providers/python/common-ai/src/*.ts"]
     },
 
     "noEmit": true,
@@ -44,6 +46,7 @@
     "scripts/**/*.mjs",
     "example/src/**/*.ts",
     "storage/src/**/*.ts",
-    "storage/tests/**/*.ts"
+    "storage/tests/**/*.ts",
+    "providers/python/*/src/**/*.ts"
   ]
 }

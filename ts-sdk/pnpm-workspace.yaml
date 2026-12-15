@@ -19,6 +19,7 @@
 packages:
   - example
   - storage
+  - providers/python/*
 
 # Give the ecosystem time to identify and remove compromised releases before
 # they can enter a newly generated lockfile. Existing locked versions continue

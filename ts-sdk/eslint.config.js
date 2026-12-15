@@ -22,7 +22,13 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "coverage/**", "src/generated/**"],
+    ignores: [
+      "dist/**",
+      "node_modules/**",
+      "coverage/**",
+      "src/generated/**",
+      "providers/python/**",
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

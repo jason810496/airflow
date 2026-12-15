@@ -34,4 +34,6 @@ if __name__ == "__main__":
     directory = AIRFLOW_ROOT_PATH / "ts-sdk"
     run_command(["pnpm", "install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], cwd=directory)
     run_command(["pnpm", "run", "build"], cwd=directory)
-    run_command(["pnpm", "run", "build"], cwd=directory / "storage")
+    python_providers = sorted((directory / "providers" / "python").glob("*/package.json"))
+    for package_dir in [directory / "storage", *(path.parent for path in python_providers)]:
+        run_command(["pnpm", "run", "build"], cwd=package_dir)

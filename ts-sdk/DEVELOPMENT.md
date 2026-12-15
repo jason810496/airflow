@@ -36,6 +36,11 @@ The optional `@apache-airflow/ts-sdk-storage` package in `storage/` is a workspa
 `pnpm test`, `lint`, `format:check` and `typecheck` cover it. To build it, run `pnpm run build` in
 `ts-sdk` and then in `ts-sdk/storage`, because it takes its types from the built SDK.
 
+The packages in `providers/python/` hold the bindings of the Python `amazon` and `common.ai`
+providers. They are generated from `providers/<provider>/operator-spec.json` and committed. After
+the spec changes, run `pnpm run generate:providers`. `pnpm run check:providers` reports what
+differs, and a unit test fails on the same drift. Build them like `storage`.
+
 The committed lockfile and `pnpm-workspace.yaml` define the dependency security
 policy. Newly released dependency versions must age for 14 days before they
 can enter the lockfile, transitive dependencies cannot use Git or arbitrary

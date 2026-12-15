@@ -33,6 +33,13 @@ export default defineConfig({
         new URL("./src/coordinator/index.ts", import.meta.url),
       ),
       "@apache-airflow/ts-sdk/hitl": fileURLToPath(new URL("./src/hitl/index.ts", import.meta.url)),
+      // The generated Python provider bindings, read from their sources like the SDK.
+      "@apache-airflow/providers-python-amazon": fileURLToPath(
+        new URL("./providers/python/amazon/src", import.meta.url),
+      ),
+      "@apache-airflow/providers-python-common-ai": fileURLToPath(
+        new URL("./providers/python/common-ai/src", import.meta.url),
+      ),
     },
   },
   test: {
