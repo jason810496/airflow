@@ -2181,6 +2181,7 @@ class ActivitySubprocess(WatchedSubprocess):
         self, msg: TaskState | RetryTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         if self._terminal_state != SERVER_TERMINATED:
+            msg = _redact_retry_reason(msg)
             self._terminal_state = msg.state
             self._pending_terminal_state_msg = msg
             self._task_end_time_monotonic = time.monotonic()
@@ -3190,6 +3191,26 @@ def _redact_loop_decision(
     if reason == decision.reason:
         return decision
     return decision.model_copy(update={"reason": reason})
+
+
+_RETRY_REASON_MAX_LENGTH = 500
+"""The Unicode code points of a retry reason that the supervisor keeps; the API server stores the same."""
+
+
+def _redact_retry_reason(msg: TaskState | RetryTask) -> TaskState | RetryTask:
+    """
+    Mask the retry reason of a task's final message, then cut it to ``_RETRY_REASON_MAX_LENGTH`` code points.
+
+    The supervisor holds every value the task registered with ``MaskSecret``, so it masks the reason of a
+    runtime of any language, including a reason that came from an SDK retry policy and never passed the
+    Python sidecar. Masking runs first, so a secret that crosses the limit is masked whole.
+    """
+    if msg.retry_reason is None:
+        return msg
+    reason = str(redact(msg.retry_reason))[:_RETRY_REASON_MAX_LENGTH]
+    if reason == msg.retry_reason:
+        return msg
+    return msg.model_copy(update={"retry_reason": reason})
 
 
 def _fail_task_before_runtime(
