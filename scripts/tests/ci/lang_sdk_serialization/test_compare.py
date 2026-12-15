@@ -26,6 +26,8 @@ import pytest
 import yaml
 from ci.lang_sdk_serialization.compare import (
     FEATURES,
+    SCHEMA,
+    SDK_TASK_DEFAULTS,
     TEST_DAGS,
     compare,
     filter_cases,
@@ -34,7 +36,7 @@ from ci.lang_sdk_serialization.compare import (
     parse_features,
 )
 
-DEFAULTS = {"retry_delay": 300.0}
+DEFAULTS = {"retry_delay": 300.0, **SDK_TASK_DEFAULTS}
 REAL_TEST_DAGS = TEST_DAGS
 
 
@@ -64,9 +66,10 @@ PYTHON = build_serialized(
             "retries": 2,
             "pool_slots": 1,
             "retry_delay": 300.0,
+            "has_retry_policy": False,
             "task_type": "NoopOperator",
         },
-        {"task_id": "load", "retry_delay": 300.0, "task_type": "NoopOperator"},
+        {"task_id": "load", "retry_delay": 300.0, "has_retry_policy": False, "task_type": "NoopOperator"},
     ],
 )
 
@@ -189,6 +192,51 @@ def test_refuses_the_task_type_of_a_loop_gate_on_another_task():
     ]
 
 
+def test_accepts_a_retry_policy_flag_on_both_sides():
+    python = copy.deepcopy(PYTHON)
+    get_task(python)["has_retry_policy"] = True
+    sdk = copy.deepcopy(SDK)
+    get_task(sdk)["has_retry_policy"] = True
+
+    assert compare(python, sdk, DEFAULTS) == []
+
+
+def test_accepts_a_left_out_retry_policy_flag_where_python_writes_false():
+    assert "has_retry_policy" not in get_task(SDK)
+    assert get_task(PYTHON)["has_retry_policy"] is False
+
+    assert compare(PYTHON, SDK, DEFAULTS) == []
+
+
+def test_reports_a_left_out_retry_policy_flag_where_python_writes_true():
+    python = copy.deepcopy(PYTHON)
+    get_task(python)["has_retry_policy"] = True
+
+    assert compare(python, SDK, DEFAULTS) == [
+        "d: task extract: has_retry_policy is missing, Python writes True"
+    ]
+
+
+def test_reports_a_retry_policy_flag_that_python_does_not_write():
+    python = copy.deepcopy(PYTHON)
+    del get_task(python)["has_retry_policy"]
+    sdk = copy.deepcopy(SDK)
+    get_task(sdk)["has_retry_policy"] = True
+
+    assert compare(python, sdk, DEFAULTS) == [
+        "d: task extract: has_retry_policy is True, which Python does not write"
+    ]
+
+
+def test_reports_a_retry_policy_flag_where_python_writes_false():
+    sdk = copy.deepcopy(SDK)
+    get_task(sdk)["has_retry_policy"] = True
+
+    assert compare(PYTHON, sdk, DEFAULTS) == [
+        "d: task extract: has_retry_policy is True, Python writes False"
+    ]
+
+
 def test_accepts_a_left_out_task_key_only_at_its_schema_default():
     python = copy.deepcopy(PYTHON)
     get_task(python)["retry_delay"] = 600.0
@@ -203,6 +251,13 @@ def test_reads_the_task_defaults_from_the_dag_schema():
     # A null default and no default both mean the field has none.
     assert "render_template_as_native_obj" not in defaults
     assert "task_id" not in defaults
+
+
+def test_the_dag_schema_lists_the_retry_policy_flag_without_a_default():
+    fields = json.loads(SCHEMA.read_text())["definitions"]["operator"]["properties"]
+
+    assert fields["has_retry_policy"] == {"type": "boolean"}
+    assert get_task_defaults()["has_retry_policy"] is False
 
 
 def write_outputs(received: dict):
@@ -349,7 +404,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
         "['asset_watchers', 'assets', 'branch', 'edge_labels', 'group_options', 'literal_inputs', 'loops', "
-        "'setup_teardown', 'switch', 'trigger_dag_run'] "
+        "'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -433,6 +488,7 @@ KEY_FEATURES = {
     "trigger_dag_run": {"trigger_dag_run"},
     "literals": {"literal_inputs"},
     "role": {"setup_teardown"},
+    "retry_policy": {"retry_policy"},
 }
 
 

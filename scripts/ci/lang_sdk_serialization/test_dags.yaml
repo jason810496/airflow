@@ -52,6 +52,9 @@
 #   trigger rule, and its `spec` may set `on_failure_fail_dagrun`, which Python only accepts on a
 #   teardown. A teardown's setups are the setups in its `upstream`. An edge out of a group leaves from
 #   the group's last tasks that are not teardowns, as TaskGroup.get_leaves finds them.
+# - retry_policy: a task's `retry_policy` key makes it a task that has a policy. compare.py ignores
+#   the value, since each side builds a policy of its own kind. Only the `has_retry_policy` flag that a
+#   task with a policy writes is compared.
 # - assets: an entry of a Dag's `assets` maps a key to an asset, written with the keywords of Python's
 #   `Asset`, or to an alias, as `{alias: <name>, group: <group>}`. A name or URI the author may leave out
 #   is left out, and a URI is written as typed, for Airflow to normalize. A task's `inlets` and `outlets`
@@ -556,6 +559,20 @@ dags:
       - task_id: report
     order_edges:
       - [job, report]
+
+  # One task with a retry policy and one without. Only the task with a policy writes has_retry_policy
+  # in an SDK's serialization.
+  - dag_id: conformance_retry_policy
+    requires: [retry_policy]
+    spec:
+      schedule: "@once"
+    tasks:
+      - task_id: with_policy
+        retry_policy: true
+        spec:
+          retries: 2
+      - task_id: without_policy
+        upstream: [with_policy]
 
   # Assets, an alias and a condition that nests both kinds. The orders asset has every option, customers gives
   # only a URI that is not normalized, and regions only a name. The asset keys, the condition, the

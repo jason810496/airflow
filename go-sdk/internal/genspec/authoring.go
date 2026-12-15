@@ -156,6 +156,7 @@ var taskShape = authoringShape{
 		"has_on_skipped_callback":       "derived from whether a callback is registered",
 		"has_on_success_callback":       "derived from whether a callback is registered",
 		"has_on_retry_callback":         "derived from whether a callback is registered",
+		"has_retry_policy":              "derived from whether the task has a retry policy",
 		"start_from_trigger":            "deferral is Python's, per decision 11 of ADR 8",
 		"start_trigger_args":            "deferral is Python's, per decision 11 of ADR 8",
 		"multiple_outputs":              "derived from the Go function's return type",

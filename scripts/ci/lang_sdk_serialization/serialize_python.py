@@ -64,6 +64,7 @@ from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.parse import ResolveParseRequests, resolve
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
+from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 if TYPE_CHECKING:
@@ -148,6 +149,8 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
     task_id = task["task_id"]
     spec = dict(task.get("spec", {}))
     on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None)
+    if task.get("retry_policy"):
+        spec["retry_policy"] = ExceptionRetryPolicy(rules=[])
     if "trigger_dag_run" in task:
         operator = TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec

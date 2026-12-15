@@ -112,6 +112,15 @@ def test_a_group_ending_in_two_chained_teardowns_leaves_from_the_tasks_before_th
     assert get_group(dag, "job")["downstream_task_ids"] == ["report"]
 
 
+def test_a_task_with_a_retry_policy_serializes_the_flag_and_the_others_write_false():
+    tasks = get_tasks(serialize("conformance_retry_policy"))
+
+    assert tasks["with_policy"]["has_retry_policy"] is True
+    assert tasks["with_policy"]["retries"] == 2
+    assert tasks["without_policy"]["has_retry_policy"] is False
+    assert "retry_policy" not in tasks["with_policy"]
+
+
 def test_assets_and_an_alias_serialize_in_a_condition_and_on_the_task():
     dag = serialize("conformance_assets")
     task = get_tasks(dag)["load"]

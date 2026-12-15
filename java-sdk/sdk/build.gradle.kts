@@ -413,6 +413,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
                 "is_teardown",
                 "on_failure_fail_dagrun",
                 "returns_dag_result",
+                // The SDK sets the flag when a task has a retry policy.
+                "has_retry_policy",
                 // Edges come from before/after, never from configuration.
                 "downstream_task_ids",
             )

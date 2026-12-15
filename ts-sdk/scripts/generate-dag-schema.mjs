@@ -107,6 +107,8 @@ export const EXCLUDED_TASK_FIELDS = {
   on_failure_fail_dagrun: "only valid on teardown tasks, which the SDK does not model yet",
   returns_dag_result:
     "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
+  has_retry_policy:
+    "set by the serializer from the hand-written retryPolicy field, so an author cannot set the flag",
 };
 
 /**

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 import pendulum
 import pytest
 from dateutil import relativedelta
+from jsonschema import ValidationError
 from kubernetes.client import Configuration, models as k8s
 from pendulum.tz.timezone import FixedTimezone, Timezone
 from uuid6 import uuid7
@@ -108,6 +109,7 @@ from airflow.serialization.definitions.deadline import (
 from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
+from airflow.serialization.json_schema import load_dag_schema_dict
 from airflow.serialization.serialized_objects import (
     BaseSerialization,
     DagSerialization,
@@ -1475,6 +1477,42 @@ class TestRetryPolicySerialization:
         serialized = DagSerialization.serialize_dag(dag)
         deserialized = DagSerialization.deserialize_dag(serialized)
         assert deserialized.task_dict["mapped"].has_retry_policy is False
+
+    OPERATOR = {
+        "task_id": "op",
+        "task_type": "BaseOperator",
+        "_task_module": "airflow.sdk",
+        "ui_color": "#fff",
+        "ui_fgcolor": "#000",
+        "template_fields": [],
+    }
+
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_operator_schema_accepts_a_boolean_has_retry_policy(self, flag):
+        DagSerialization._json_schema.validate(
+            {**self.OPERATOR, "has_retry_policy": flag},
+            _schema=load_dag_schema_dict()["definitions"]["operator"],
+        )
+
+    def test_operator_schema_rejects_a_has_retry_policy_that_is_not_a_boolean(self):
+        with pytest.raises(ValidationError, match="'yes' is not of type 'boolean'"):
+            DagSerialization._json_schema.validate(
+                {**self.OPERATOR, "has_retry_policy": "yes"},
+                _schema=load_dag_schema_dict()["definitions"]["operator"],
+            )
+
+    def test_python_writes_has_retry_policy_on_every_task(self):
+        """The schema gives the flag no default, so a task without a policy still writes ``false``."""
+        from airflow.sdk import DAG, BaseOperator
+
+        flag_schema = load_dag_schema_dict()["definitions"]["operator"]["properties"]["has_retry_policy"]
+        assert "default" not in flag_schema
+        with DAG(dag_id="test_retry_policy_schema", start_date=DEFAULT_DATE) as dag:
+            BaseOperator(task_id="op")
+
+        task = DagSerialization.to_dict(dag)["dag"]["tasks"][0]["__var"]
+
+        assert task["has_retry_policy"] is False
 
 
 class TestKubernetesImportAvoidance:
