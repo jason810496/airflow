@@ -103,12 +103,21 @@ export class StorageNotFoundError extends StorageError {
   }
 }
 
-/** No backend serves the scheme of a path. */
+/**
+ * No backend serves the scheme of a path. `served` lists the schemes that do have a backend, and
+ * is given once the storage package is installed.
+ */
 export class NoStorageBackendError extends Error {
-  constructor(public readonly scheme: string) {
+  constructor(
+    public readonly scheme: string,
+    served?: readonly string[],
+  ) {
     super(
-      `No storage backend for "${scheme}://". Install ${STORAGE_PACKAGE} next to the bundle ` +
-        `(npm install ${STORAGE_PACKAGE}), or call registerStorageBackend(...) first.`,
+      served === undefined
+        ? `No storage backend for "${scheme}://". Install ${STORAGE_PACKAGE} next to the bundle ` +
+            `(npm install ${STORAGE_PACKAGE}), or call registerStorageBackend(...) first.`
+        : `No storage backend for "${scheme}://". Schemes with a backend: ${served.join(", ")}. ` +
+            `Call registerStorageBackend(...) first to serve another one.`,
     );
     this.name = "NoStorageBackendError";
   }
@@ -160,7 +169,10 @@ async function findBackend(scheme: string): Promise<StorageBackend> {
   await loadStoragePackage();
   const loaded = registered.get(scheme);
   if (loaded) return loaded;
-  throw new NoStorageBackendError(scheme);
+  throw new NoStorageBackendError(
+    scheme,
+    storagePackageFound ? [...builtIn.keys(), ...registered.keys()] : undefined,
+  );
 }
 
 function fileSystemFor(backend: StorageBackend, path: StorageLocation): Promise<FileSystem> {
@@ -179,6 +191,7 @@ function fileSystemFor(backend: StorageBackend, path: StorageLocation): Promise<
 
 let storagePackageLoader: () => Promise<unknown> = () => import("@apache-airflow/ts-sdk-storage");
 let storagePackageLoad: Promise<void> | undefined;
+let storagePackageFound = false;
 
 /**
  * Import the storage package once and register what it serves for the schemes nothing else serves.
@@ -198,6 +211,7 @@ function loadStoragePackage(): Promise<void> {
     if (!Array.isArray(backends)) {
       throw new StorageError(`${STORAGE_PACKAGE} does not export "backends"`, "InvalidConfig");
     }
+    storagePackageFound = true;
     for (const backend of backends as StorageBackend[]) {
       for (const scheme of backend.schemes) {
         if (!registered.has(scheme.toLowerCase())) registered.set(scheme.toLowerCase(), backend);
@@ -219,6 +233,7 @@ function isMissingStoragePackage(error: unknown): boolean {
 export function setStoragePackageLoader(loader: (() => Promise<unknown>) | undefined): void {
   storagePackageLoader = loader ?? (() => import("@apache-airflow/ts-sdk-storage"));
   storagePackageLoad = undefined;
+  storagePackageFound = false;
 }
 
 /** Internal: forget every registered backend, file system and package load. For tests. */
@@ -226,6 +241,7 @@ export function resetStorage(): void {
   registered.clear();
   fileSystems = new WeakMap();
   storagePackageLoad = undefined;
+  storagePackageFound = false;
 }
 
 function canonicalJson(value: unknown): string {

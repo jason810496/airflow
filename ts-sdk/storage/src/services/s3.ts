@@ -22,10 +22,12 @@ import type { ConnectionResult } from "@apache-airflow/ts-sdk";
 import type { OpenDalService } from "../backend.js";
 import {
   addStorageOptions,
+  cannotUse as unusable,
   isRecord,
   optionalString,
   parseExtra,
   ServiceConfigError,
+  unknownField,
 } from "../connection.js";
 
 const DEFAULT_REGION = "us-east-1";
@@ -98,11 +100,7 @@ function applyConnection(config: Record<string, string>, conn: ConnectionResult)
   applyAssumeRole(config, conn, extra);
 }
 
-function cannotUse(conn: ConnectionResult, field: string): ServiceConfigError {
-  return new ServiceConfigError(
-    `Connection "${conn.id}" sets "${field}", which the s3 storage backend cannot use`,
-  );
-}
+const cannotUse = (conn: ConnectionResult, field: string) => unusable(conn, field, "s3");
 
 function checkFields(conn: ConnectionResult, extra: Record<string, unknown>): void {
   for (const field of Object.keys(extra)) {
@@ -111,9 +109,7 @@ function checkFields(conn: ConnectionResult, extra: Record<string, unknown>): vo
       if (field === "verify" && extra[field] === true) continue;
       throw cannotUse(conn, field);
     }
-    throw new ServiceConfigError(
-      `Connection "${conn.id}" has the unknown extra field "${field}" for the s3 storage backend`,
-    );
+    throw unknownField(conn, field, "s3");
   }
 }
 

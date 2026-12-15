@@ -24,8 +24,35 @@ import type {
   StorageBackend,
   StorageEnv,
 } from "@apache-airflow/ts-sdk";
+import { expect } from "vitest";
 
 import { openDalBackend, type OpenDalService } from "../src/backend.js";
+import { ServiceConfigError } from "../src/connection.js";
+
+/** A connection whose extra is `extra` (an object, which is written as JSON, or raw text). */
+export function connection(
+  type: string,
+  extra: Record<string, unknown> | string | null,
+  fields: Partial<ConnectionResult> = {},
+): ConnectionResult {
+  return {
+    id: `${type}_test`,
+    type,
+    extra: typeof extra === "string" || extra === null ? extra : JSON.stringify(extra),
+    ...fields,
+  };
+}
+
+/** The message of the {@link ServiceConfigError} that `build` throws. */
+export function refusal(build: () => unknown): string {
+  try {
+    build();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ServiceConfigError);
+    return (error as Error).message;
+  }
+  throw new Error("expected the configuration to be refused");
+}
 
 /** An environment that serves `connections` by id. */
 export function envWith(connections: Record<string, ConnectionResult> = {}): StorageEnv {

@@ -31,6 +31,28 @@ export class ServiceConfigError extends Error {
   }
 }
 
+/** The error for a connection field that a backend has no option for. */
+export function cannotUse(
+  conn: ConnectionResult,
+  field: string,
+  backend: string,
+): ServiceConfigError {
+  return new ServiceConfigError(
+    `Connection "${conn.id}" sets "${field}", which the ${backend} storage backend cannot use`,
+  );
+}
+
+/** The error for an extra field that no Airflow provider documents. OpenDAL would ignore it. */
+export function unknownField(
+  conn: ConnectionResult,
+  field: string,
+  backend: string,
+): ServiceConfigError {
+  return new ServiceConfigError(
+    `Connection "${conn.id}" has the unknown extra field "${field}" for the ${backend} storage backend`,
+  );
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -48,6 +70,25 @@ export function parseExtra(conn: ConnectionResult): Record<string, unknown> {
     throw new ServiceConfigError(`The extra of connection "${conn.id}" is not a JSON object`);
   }
   return parsed;
+}
+
+/**
+ * `extra` with every `<prefix><name>` key renamed to `<name>`, the way providers still read the
+ * extras that an old connection form wrote. A key without the prefix wins.
+ */
+export function withoutPrefix(
+  extra: Record<string, unknown>,
+  prefix: string,
+): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(extra)) {
+    if (name.startsWith(prefix) && name.length > prefix.length) {
+      fields[name.slice(prefix.length)] ??= value;
+    } else {
+      fields[name] = value;
+    }
+  }
+  return fields;
 }
 
 /** `values[field]` as a string, or `undefined` when it is missing or empty. */

@@ -228,6 +228,21 @@ describe("the storage package", () => {
     expect(loader).toHaveBeenCalledTimes(1);
   });
 
+  it("lists the schemes with a backend when it is installed but does not serve a scheme", async () => {
+    setStoragePackageLoader(() =>
+      Promise.resolve({ backends: [fakeStore("s3", "s3a").backend, fakeStore("gs").backend] }),
+    );
+    registerStorageBackend(fakeStore("custom").backend);
+
+    const failure = await new ObjectStoragePath("sftp://host/x").exists().catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(NoStorageBackendError);
+    expect((failure as Error).message).toContain(
+      "Schemes with a backend: file, custom, s3, s3a, gs",
+    );
+    expect((failure as Error).message).not.toContain("Install");
+  });
+
   it("rethrows an import error of anything else and imports again on the next call", async () => {
     const broken = Object.assign(new Error("Cannot find package 'opendal' imported from /x"), {
       code: "ERR_MODULE_NOT_FOUND",

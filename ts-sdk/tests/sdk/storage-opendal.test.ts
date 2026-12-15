@@ -119,4 +119,24 @@ describe("ObjectStoragePath with the OpenDAL storage package", () => {
     await expect(saml).rejects.toThrow(/assume_role_method.*saml/);
     expect(getConnectionOrThrow).toHaveBeenCalledWith("aws_saml");
   });
+
+  it("serves gs, abfs and abfss paths, and checks their connections", async () => {
+    const getConnectionOrThrow = vi.fn(async (connId: string) =>
+      connId === "gcp_retries"
+        ? { id: connId, type: "google_cloud_platform", extra: JSON.stringify({ num_retries: 5 }) }
+        : { id: connId, type: "http" },
+    );
+    const scope = scopeWith(new AbortController().signal, { getConnectionOrThrow });
+    const inTask = <T>(run: () => Promise<T>) => runInTaskScope(scope, run);
+
+    const gs = inTask(() => new ObjectStoragePath("gs://gcp_retries@bucket/x").exists());
+    await expect(gs).rejects.toMatchObject({ code: "InvalidConfig" });
+    await expect(gs).rejects.toThrow(/num_retries/);
+
+    for (const scheme of ["abfs", "abfss"]) {
+      await expect(
+        inTask(() => new ObjectStoragePath(`${scheme}://wrong_type@files/x`).exists()),
+      ).rejects.toThrow('has type "http"; the azdls storage backend accepts: adls, wasb');
+    }
+  });
 });
