@@ -17,6 +17,8 @@
 # under the License.
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
@@ -24,6 +26,10 @@ from airflow.sdk import DAG, XComArg, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import DagSerialization
+
+from tests_common.pytest_plugin import AIRFLOW_ROOT_PATH
+
+TS_MAPPED_DAG_PATH = AIRFLOW_ROOT_PATH / "ts-sdk" / "tests" / "fixtures" / "mapped-dag.json"
 
 
 def inc(x):
@@ -375,3 +381,24 @@ def test_a_mapped_task_can_expand_over_a_task_of_its_own_loop():
         create_loop(body, max_iterations=2)
 
     _check(dag)
+
+
+@pytest.mark.skipif(
+    not TS_MAPPED_DAG_PATH.is_file(),
+    reason="TypeScript SDK sources are absent (source distribution build)",
+)
+def test_a_mapped_dag_the_ts_sdk_serialized_is_accepted():
+    """The TypeScript SDK's tests write this payload, so it changes only with the SDK's serializer."""
+    data = json.loads(TS_MAPPED_DAG_PATH.read_text(encoding="utf-8"))
+
+    DagSerialization.validate_serialized_dag(data)
+    dag = DagSerialization.from_dict(data)
+    check_mapped_tasks(data, dag)
+
+    mapped = {task_id for task_id, op in dag.task_dict.items() if op.is_mapped}
+    assert mapped == {"measure", "picky", "grid", "tag", "pair", "sized", "locate", "audit", "show_null"}
+    assert dag.task_dict["measure"].partial_kwargs["queue"] == "typescript"
+    assert dag.task_dict["measure"].downstream_task_ids == {"audit", "summarize"}
+    assert dag.task_dict["summarize"].arg_bindings == [
+        {"name": "sizes", "kind": "sequence", "task_id": "measure"}
+    ]

@@ -25,11 +25,13 @@ import {
   getDagOrderEdges,
   getDagTaskGroups,
   getDagTaskInputs,
+  getDagTaskMappings,
   isTaskRef,
   type Dag,
   type LoopRecord,
   type TaskGroupRecord,
 } from "./dag.js";
+import { getSourceNode, getSourceRefs, isMappedTaskRef } from "./mapping.js";
 
 /**
  * Each task's direct downstream task IDs, with every group endpoint expanded, as
@@ -93,7 +95,16 @@ export function buildDagGraph(dag: Dag): DagGraph {
 
   for (const [taskId, inputs] of getDagTaskInputs(dag)) {
     for (const value of Object.values(inputs)) {
-      if (isTaskRef(value)) link(value.taskId, taskId);
+      if (isTaskRef(value) || isMappedTaskRef(value)) link(value.taskId, taskId);
+    }
+  }
+  // A mapped task also waits for every task its expand sources read, however deep in a map, zip or
+  // concat they sit.
+  for (const [taskId, mapping] of getDagTaskMappings(dag)) {
+    for (const source of [...Object.values(mapping.expand ?? {}), mapping.expandKwargs]) {
+      const node = getSourceNode(source);
+      if (node === undefined) continue;
+      for (const ref of getSourceRefs(node)) link(ref.taskId, taskId);
     }
   }
   const orderEdges = getDagOrderEdges(dag);

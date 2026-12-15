@@ -19,7 +19,6 @@
 
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import { serializeDag } from "../../src/coordinator/serde.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import {
   Dag,
@@ -483,15 +482,6 @@ describe("what is left to the Dag read", () => {
 
     expect(() => dag.task("sized", async () => 1, { mapIndexTemplate: "{{ x }}" })).toThrow(
       /mapIndexTemplate.*setRenderedMapIndex/,
-    );
-  });
-
-  it("does not serialize a mapped task yet", () => {
-    const { dag, files, measure } = declare();
-    measure.partial({ bucket: "raw" }).expand({ path: files });
-
-    expect(() => serializeDag(dag, "", ".")).toThrow(
-      /Task "measure" of Dag "mapping" is mapped, and a mapped task is not serialized yet/,
     );
   });
 });
