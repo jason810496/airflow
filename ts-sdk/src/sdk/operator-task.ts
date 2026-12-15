@@ -29,6 +29,7 @@ import {
   brandOperator,
   type Operator,
   type OperatorKwarg,
+  type OperatorLifecycle,
   type UnsupportedOptions,
 } from "./operator.js";
 import { toPlainJson } from "./plain-json.js";
@@ -148,6 +149,11 @@ export function defineProviderOperator<TArgs extends object | void, TResult = un
     );
   }
   const { className, module, params, templateFields } = declared;
+  const lifecycle: OperatorLifecycle | undefined = operator && {
+    create: () => new operator(),
+    params,
+    templateFields,
+  };
   const build = (args?: TaskInputs<ArgsOf<TArgs>>): OperatorTask<TResult> => {
     const call = readCall(declared, args, operator !== undefined);
     return brandOperator<OperatorTask<TResult>>({
@@ -160,8 +166,8 @@ export function defineProviderOperator<TArgs extends object | void, TResult = un
       boundInputs: call.inputs,
       operatorKwargs: call.kwargs,
       ...(declared.canSkipDownstream && { canSkipDownstream: true }),
-      ...(operator
-        ? { lifecycle: { create: () => new operator(), params, templateFields } }
+      ...(lifecycle
+        ? { lifecycle }
         : { runsInPython: true, unsupportedOptions: PYTHON_PROVIDER_UNSUPPORTED_OPTIONS }),
       serialize: () => ({
         _task_module: module,
@@ -183,7 +189,30 @@ export function defineProviderOperator<TArgs extends object | void, TResult = un
         ),
     });
   };
+  Object.defineProperty(build, PROVIDER_OPERATOR, {
+    value: Object.freeze({ module, className, ...(lifecycle && { lifecycle }) }),
+  });
   return build as ProviderOperator<TArgs, TResult>;
+}
+
+// Read back by the provider runner, which holds only the function a provider registered. A global
+// symbol, so a provider that resolves its own copy of the SDK is read by the runner's copy.
+const PROVIDER_OPERATOR = Symbol.for("airflow.ts-sdk.provider-operator");
+
+/** What `defineProviderOperator` declared for an operator the runtime can run. */
+export interface DeclaredProviderOperator {
+  readonly module: string;
+  readonly className: string;
+  /** Absent when Python implements the operator. */
+  readonly lifecycle?: OperatorLifecycle;
+}
+
+/** Internal: what `defineProviderOperator` declared for `operator`, or `undefined` for any other value. */
+export function getProviderOperator(operator: unknown): DeclaredProviderOperator | undefined {
+  if (typeof operator !== "function") return undefined;
+  return (operator as unknown as Record<symbol, DeclaredProviderOperator | undefined>)[
+    PROVIDER_OPERATOR
+  ];
 }
 
 interface DeclaredOperator {
@@ -276,8 +305,8 @@ interface ReadCall {
 
 /**
  * The arguments a task is called with, checked and copied. An omitted optional argument is left
- * out. A `Date` is written as its ISO string, and the Python worker reads it back by the argument's
- * `format`.
+ * out. A `Date` is written as its ISO string, and the runtime that runs the operator reads it back by
+ * the argument's `format`.
  */
 function readCall(declared: DeclaredOperator, args: unknown, hasClass: boolean): ReadCall {
   const { className, params, templateFields } = declared;
@@ -322,7 +351,7 @@ function readCall(declared: DeclaredOperator, args: unknown, hasClass: boolean):
       // `dag.task` rejects it where it wires the inputs, and names the task.
       kwarg = { value: value as JsonValue };
     } else {
-      kwarg = readLiteral(where, param, value, hasClass);
+      kwarg = readLiteral(where, param, value);
     }
     inputs[argument] = kwarg.value;
     kwargs.push({ name: param.name, ...kwarg });
@@ -334,16 +363,10 @@ function readLiteral(
   where: string,
   param: DeclaredParam,
   value: unknown,
-  hasClass: boolean,
 ): Pick<OperatorKwarg, "value" | "valueSchema"> {
   if (value instanceof Date) {
     if (param.format !== "date-time") {
       throw new TypeError(`${where} is a Date, but its params entry has no format "date-time"`);
-    }
-    if (hasClass) {
-      throw new TypeError(
-        `${where} is a Date, which only an operator that Python implements takes`,
-      );
     }
     if (Number.isNaN(value.getTime())) throw new TypeError(`${where} is an invalid Date`);
     return { value: value.toISOString(), valueSchema: { type: "string", format: "date-time" } };

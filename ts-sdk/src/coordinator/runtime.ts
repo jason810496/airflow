@@ -76,7 +76,10 @@ import {
   type LifecycleHost,
 } from "./lifecycle.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
-import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
+import type { OperatorContext, OperatorLifecycle, OperatorOutcome } from "../sdk/operator.js";
+import { getProviderOperator } from "../sdk/operator-task.js";
+import type { ProviderRegistry } from "../provider/registry.js";
+import type { ProviderKwargs } from "./provider-args.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
 import type { DagRun, SensorRunState, TaskContext, TaskInstance, TaskScope } from "../sdk/task.js";
 import type { JsonValue } from "../sdk/client-types.js";
@@ -95,6 +98,11 @@ export interface StartCoordinatorOptions {
   argv?: readonly string[];
   /** Ends the process after a task times out. Defaults to `process.exit`; tests replace it. */
   exitProcess?: (code: number) => never;
+  /**
+   * Where to find the operator of a task that no bundle declares, by the class path in its run
+   * context. The provider runner sets it. Without one, such a task ends as removed.
+   */
+  providerRegistry?: ProviderRegistry;
 }
 
 interface ParsedArgs {
@@ -244,6 +252,7 @@ export async function startCoordinator(
         runtimeLogs,
         logs.child("client"),
         timeout,
+        opts.providerRegistry,
       );
       await sendSupervisorResponse(firstFrame.id, response, comm, runtimeLogs);
       reported = true;
@@ -405,6 +414,7 @@ async function handleTask(
   logs: LogChannel,
   clientLogs: LogChannel,
   timeout: ExecutionTimeout,
+  registry?: ProviderRegistry,
 ): Promise<OperatorOutcome> {
   const ti = details.ti;
   // How a task ends as a failure: log the reason, then report the task as failed (or for retry, if
@@ -424,7 +434,7 @@ async function handleTask(
     });
     return buildFailureResponse(details, message, ending);
   };
-  let task: BundleTask | undefined;
+  let task: BundleTask | ProvidedOperator | undefined;
   try {
     task = getBundleTask(bundle, ti.dag_id, ti.task_id);
   } catch (err) {
@@ -432,19 +442,28 @@ async function handleTask(
   }
 
   if (!task) {
-    logs.warning("No handler registered for task", {
-      dag_id: ti.dag_id,
-      task_id: ti.task_id,
-      available: Object.fromEntries(bundleDagTaskIds(bundle)),
-    });
-    // A missing handler means this bundle cannot run the task, so retrying the
-    // same bundle/configuration mismatch would not help.
-    const response: RuntimeTaskState = {
-      type: "TaskState",
-      state: "removed",
-      end_date: new Date().toISOString(),
-    };
-    return response;
+    if (registry === undefined) {
+      logs.warning("No handler registered for task", {
+        dag_id: ti.dag_id,
+        task_id: ti.task_id,
+        available: Object.fromEntries(bundleDagTaskIds(bundle)),
+      });
+      // A missing handler means this bundle cannot run the task, so retrying the
+      // same bundle/configuration mismatch would not help.
+      const response: RuntimeTaskState = {
+        type: "TaskState",
+        state: "removed",
+        end_date: new Date().toISOString(),
+      };
+      return response;
+    }
+    // The provider runner has no bundle, so a provider's operator is all it can run. Neither a
+    // missing package nor a Dag written for another operator version is fixed by a retry.
+    try {
+      task = await findProvidedOperator(details, registry);
+    } catch (err) {
+      return fail(errorMessage(err), { retry: false }, errorStack(err));
+    }
   }
 
   let ctx: TaskContext;
@@ -490,13 +509,21 @@ async function handleTask(
 
   try {
     switch (task.kind) {
+      case PROVIDED_OPERATOR:
+        return await runLifecycle(host, task.lifecycle.create(), {
+          params: task.lifecycle.params,
+          templateFields: task.lifecycle.templateFields,
+          provider: task.provider,
+        });
       case BundleTaskKind.OPERATOR: {
         // A task an operator class backs times only its `execute`, so the lifecycle owns the timeout.
         const { lifecycle } = task.operator;
         if (lifecycle) {
+          const provider = providerKwargs(details, task.operator.taskType, mapped);
           return await runLifecycle(host, sensorOperator(lifecycle.create(), task.sensor), {
             params: lifecycle.params,
             templateFields: lifecycle.templateFields,
+            ...(provider && { provider }),
           });
         }
         return await timeout.run(() =>
@@ -519,6 +546,60 @@ async function handleTask(
   } catch (err) {
     return outcomeOfThrown(details, logs, err);
   }
+}
+
+const PROVIDED_OPERATOR = "provided-operator";
+
+/** A task that no bundle declares, run by the operator a provider registered for its class path. */
+interface ProvidedOperator {
+  readonly kind: typeof PROVIDED_OPERATOR;
+  readonly dag?: undefined;
+  readonly lifecycle: OperatorLifecycle;
+  readonly provider: ProviderKwargs;
+}
+
+/**
+ * The operator the task's run context names, looked up by class path. It fails when the run context
+ * names none, or when no provider registers one that TypeScript implements.
+ */
+async function findProvidedOperator(
+  details: StartupDetails,
+  registry: ProviderRegistry,
+): Promise<ProvidedOperator> {
+  const { dag_id: dagId, task_id: taskId } = details.ti;
+  const named = details.ti_context.provider_operator;
+  if (named == null) {
+    throw new Error(
+      `Task ${taskId} of Dag ${dagId} has no handler in a bundle and no provider operator in its run context`,
+    );
+  }
+  const declared = getProviderOperator(await registry.operator(named.classpath));
+  if (declared?.lifecycle === undefined) {
+    throw new Error(
+      `Operator ${named.classpath} is registered by a provider, but without a TypeScript class ` +
+        "to run: the provider only binds an operator that Python implements",
+    );
+  }
+  return {
+    kind: PROVIDED_OPERATOR,
+    lifecycle: declared.lifecycle,
+    provider: { className: declared.className, kwargs: named.kwargs },
+  };
+}
+
+/**
+ * The arguments of an operator class a Dag definition declared, as the run context names them in
+ * Python's terms, so a `Date` and every other argument bind as they do for a provider's operator.
+ * None for a mapped instance, which the sidecar resolves, and for a server that sends none.
+ */
+function providerKwargs(
+  details: StartupDetails,
+  className: string | undefined,
+  mapped: MappedTask | undefined,
+): ProviderKwargs | undefined {
+  const named = details.ti_context.provider_operator;
+  if (named == null || mapped !== undefined || className === undefined) return undefined;
+  return { className, kwargs: named.kwargs };
 }
 
 /** Give a sensor the settings its Dag resolved, which win over its own `settings()`. */

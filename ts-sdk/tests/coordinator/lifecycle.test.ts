@@ -355,6 +355,182 @@ describe("runLifecycle", () => {
     });
   });
 
+  describe("a provider operator's arguments", () => {
+    const params = {
+      region: { name: "region_name", required: true },
+      since: { name: "since", format: "date-time" as const },
+      bucketName: { name: "bucket_name" },
+    };
+    const className = "ReadOperator";
+    class Capture extends BaseOperator<Record<string, unknown>, void> {
+      seen: Record<string, unknown> | undefined;
+      execute(args: Record<string, unknown>): void {
+        this.seen = { ...args };
+      }
+    }
+
+    it("reads each argument under the TypeScript name the params give its Python name", async () => {
+      const { host } = makeHost();
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, {
+        params,
+        provider: {
+          className,
+          kwargs: [literal("region_name", "a"), literal("bucket_name", "b")] as never,
+        },
+      });
+
+      expect(operator.seen).toEqual({ region: "a", bucketName: "b" });
+    });
+
+    it("binds the provider's arguments in place of arg_bindings", async () => {
+      const { host } = makeHost({ argBindings: [literal("region_name", "stale")] });
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, {
+        params,
+        provider: { className, kwargs: [literal("region_name", "fresh")] as never },
+      });
+
+      expect(operator.seen).toEqual({ region: "fresh" });
+    });
+
+    it("pulls an argument that takes the output of an upstream task", async () => {
+      const { host } = makeHost({ upstream: { listing: "s3://bucket" } });
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, {
+        params,
+        provider: { className, kwargs: [xcom("region_name", "listing")] as never },
+      });
+
+      expect(operator.seen).toEqual({ region: "s3://bucket" });
+    });
+
+    it("hands an argument of format date-time over as a Date", async () => {
+      const { host } = makeHost();
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, {
+        params,
+        provider: {
+          className,
+          kwargs: [
+            literal("region_name", "a"),
+            literal("since", "2026-12-01T08:30:00.250Z"),
+          ] as never,
+        },
+      });
+
+      expect(operator.seen?.["since"]).toEqual(new Date("2026-12-01T08:30:00.250Z"));
+    });
+
+    it("reads a date-time that an upstream task produced too", async () => {
+      const { host } = makeHost({ upstream: { clock: "2026-12-01T08:30:00+02:00" } });
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, {
+        params,
+        provider: {
+          className,
+          kwargs: [literal("region_name", "a"), xcom("since", "clock")] as never,
+        },
+      });
+
+      expect(operator.seen?.["since"]).toEqual(new Date("2026-12-01T06:30:00Z"));
+    });
+
+    it("fails without a retry when a date-time argument is not one", async () => {
+      const { host, error } = makeHost({ shouldRetry: true });
+      const operator = new Capture();
+
+      const outcome = await runLifecycle(host, operator, {
+        params,
+        provider: {
+          className,
+          kwargs: [literal("region_name", "a"), literal("since", "yesterday")] as never,
+        },
+      });
+
+      expect(operator.seen).toBeUndefined();
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(error).toHaveBeenCalledWith(
+        "Cannot bind this task's call arguments",
+        expect.objectContaining({
+          error: 'Argument "since" takes a date-time, but was given "yesterday"',
+        }),
+      );
+    });
+
+    it("fails without a retry when the call names an argument the operator does not take", async () => {
+      const { host, error } = makeHost({ shouldRetry: true });
+      const operator = new Capture();
+
+      const outcome = await runLifecycle(host, operator, {
+        params,
+        provider: {
+          className,
+          kwargs: [literal("region_name", "a"), literal("zone", "eu")] as never,
+        },
+      });
+
+      expect(operator.seen).toBeUndefined();
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(error).toHaveBeenCalledWith(
+        "Cannot bind this task's call arguments",
+        expect.objectContaining({
+          error:
+            'Argument "zone" is not a parameter of ReadOperator; it takes region_name, since, bucket_name',
+        }),
+      );
+    });
+
+    it("fails before the operator runs when a required argument was not passed", async () => {
+      const { host } = makeHost();
+      const operator = new Capture();
+
+      const outcome = await runLifecycle(host, operator, {
+        params,
+        provider: { className, kwargs: [literal("bucket_name", "b")] as never },
+      });
+
+      expect(operator.seen).toBeUndefined();
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("renders a template field under its Python name and puts it back under the TypeScript one", async () => {
+      const { host, renderTemplateFields } = makeHost({
+        render: async () => ({ bucket_name: "bucket-r1" }),
+      });
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, {
+        params,
+        templateFields: ["bucket_name"],
+        provider: {
+          className,
+          kwargs: [
+            literal("region_name", "a"),
+            literal("bucket_name", "bucket-{{ run_id }}"),
+          ] as never,
+        },
+      });
+
+      expect(renderTemplateFields).toHaveBeenCalledWith({ bucket_name: "bucket-{{ run_id }}" });
+      expect(operator.seen).toEqual({ region: "a", bucketName: "bucket-r1" });
+    });
+
+    it("hands an operator with no arguments an empty object", async () => {
+      const { host } = makeHost();
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, { params: {}, provider: { className, kwargs: [] } });
+
+      expect(operator.seen).toEqual({});
+    });
+  });
+
   describe("template fields", () => {
     const params = {
       message: { name: "message" },

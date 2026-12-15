@@ -112,9 +112,16 @@ export interface OperatorDagDependency {
   readonly dependencyType: string;
 }
 
-/** The arguments of an operator class, by TypeScript name, with the name Python gives each. */
+/**
+ * The arguments of an operator class, by TypeScript name, with the name Python gives each. A
+ * `format` of `"date-time"` says the operator takes a `Date` for it.
+ */
 export interface OperatorParams {
-  readonly [argument: string]: { readonly name: string; readonly required?: boolean };
+  readonly [argument: string]: {
+    readonly name: string;
+    readonly required?: boolean;
+    readonly format?: "date-time" | "duration-seconds";
+  };
 }
 
 /** How the runtime runs a task that a `BaseOperator` class backs. */

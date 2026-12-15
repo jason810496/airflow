@@ -730,8 +730,9 @@ Python counterpart:
 The call takes the task's arguments, each a value or the result of an upstream task, which draws an edge as a task's
 input does. The factory that ``dag.task`` returns takes none. Options such as ``retries``, ``queue`` and
 ``executionTimeout`` go in the third argument of ``dag.task``, and the task needs an id. ``params`` gives each
-argument its Python name and says which ones are required. A call that misses a required argument, or names one the
-class does not declare, throws when the Dag is loaded.
+argument its Python name and says which ones are required. Set ``format`` to ``"date-time"`` for an argument that takes
+a ``Date``, and the hooks get a ``Date``. A call that misses a required argument, or names one the class does not
+declare, throws when the Dag is loaded.
 
 List the Python names of the arguments that take Jinja templates in ``templateFields``. The Dag declares them as the
 task's ``template_fields``, and the runtime renders them after binding and before ``preExecute``, so every hook gets

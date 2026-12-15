@@ -40,6 +40,7 @@ import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { ExecutionTimeout } from "./execution-timeout.js";
 import type { LogChannel } from "./log-channel.js";
 import { ArgBindingFailure, type MappedTask } from "./mapped-args.js";
+import { decodeProviderKwargs, readDateTime, type ProviderKwargs } from "./provider-args.js";
 import type {
   RuntimeRescheduleTask,
   RuntimeRetryTask,
@@ -100,6 +101,11 @@ export interface LifecycleOptions {
    * argument the call passed as a value renders: an upstream task's output is pulled as it is.
    */
   readonly templateFields?: readonly string[];
+  /**
+   * The arguments of a provider operator, named the way Python names them. They are bound in place
+   * of `ti_context.arg_bindings`, and `params` says which argument of `params` each name is.
+   */
+  readonly provider?: ProviderKwargs;
 }
 
 type LifecycleStep =
@@ -219,15 +225,21 @@ async function runSteps(
   let bound: BoundArgs;
   let args: never;
   try {
-    bound = await step("bind", () =>
-      resolveArgs(details.ti_context?.arg_bindings, {
+    bound = await step("bind", () => {
+      const { bindings, argNames } = options.provider
+        ? decodeProviderKwargs(options.provider, options.params ?? {})
+        : {
+            bindings: details.ti_context?.arg_bindings,
+            argNames: options.argNames ?? NO_ARG_NAMES,
+          };
+      return resolveArgs(bindings, {
         client,
         signal: scope.ctx.signal,
         logs,
-        argNames: options.argNames ?? NO_ARG_NAMES,
+        argNames,
         ...(host.mapped && { mapped: host.mapped }),
-      }),
-    );
+      });
+    });
     args = (options.params ? pickOperatorArgs(options.params, bound.args) : bound.args) as never;
   } catch (err) {
     // Before the operator ran, so nothing it might have written is at stake.
@@ -273,13 +285,15 @@ async function runSteps(
 /**
  * The object an operator class's hooks receive: each declared argument the call passed, by its
  * TypeScript name. Reading the bound arguments folds names, so a Python spelling binds too.
- * Copying them also keeps an argument the call left out from being logged as a miss.
+ * Copying them also keeps an argument the call left out from being logged as a miss. An argument
+ * of format `"date-time"` is read back as a `Date`.
  */
 function pickOperatorArgs(params: OperatorParams, bound: object): Record<string, unknown> {
   const picked: Record<string, unknown> = {};
-  for (const [argument, { name, required }] of Object.entries(params)) {
+  for (const [argument, { name, required, format }] of Object.entries(params)) {
     if (argument in bound) {
-      picked[argument] = (bound as Record<string, unknown>)[argument];
+      const value = (bound as Record<string, unknown>)[argument];
+      picked[argument] = format === "date-time" ? readDateTime(argument, value) : value;
     } else if (required === true) {
       throw new Error(
         `Required argument "${argument}" (Python "${name}") was not passed to this task`,

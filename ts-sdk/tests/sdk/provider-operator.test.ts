@@ -22,7 +22,11 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { serializeDag } from "../../src/coordinator/serde.js";
 import { BaseOperator } from "../../src/sdk/base-operator.js";
 import { Dag, finalizeDag, getDagTaskRecords, type TaskRef } from "../../src/sdk/dag.js";
-import { defineProviderOperator, type OperatorTask } from "../../src/sdk/operator-task.js";
+import {
+  defineProviderOperator,
+  getProviderOperator,
+  type OperatorTask,
+} from "../../src/sdk/operator-task.js";
 
 interface CreateObjectArgs {
   readonly s3Bucket?: string;
@@ -431,7 +435,69 @@ describe("a provider operator that TypeScript implements", () => {
     ]);
   });
 
-  it("rejects a Date, which its runtime would read as a string", () => {
+  it("takes a Date, which it writes as an ISO string with the date-time value_schema", () => {
+    const Until = defineProviderOperator<{ until: Date }, string>(
+      {
+        module: "my_company.operators",
+        className: "UntilOperator",
+        params: { until: { name: "until", required: true, format: "date-time" } },
+      },
+      class extends BaseOperator<{ until: Date }, string> {
+        execute(): string {
+          return "";
+        }
+      },
+    );
+    const dag = new Dag("d");
+
+    dag.task("wait", Until({ until: new Date("2027-03-01T00:00:00Z") }))();
+
+    expect(serialize(dag).get("wait")!["_operator_kwargs"]).toEqual([
+      {
+        name: "until",
+        kind: "literal",
+        value: "2027-03-01T00:00:00.000Z",
+        value_schema: { type: "string", format: "date-time" },
+      },
+    ]);
+  });
+
+  it("rejects a Date for an argument without the date-time format", () => {
+    expect(() => PingOperator({ host: new Date(0) as never })).toThrow(
+      'PingOperator(...) argument "host" is a Date, but its params entry has no format "date-time"',
+    );
+  });
+});
+
+describe("getProviderOperator", () => {
+  it("reads back the module, the class name and the lifecycle of an operator that has a class", () => {
+    const declared = getProviderOperator(PingOperator);
+
+    expect(declared).toMatchObject({
+      module: "airflow.providers.ts.net.operators.ping",
+      className: "PingOperator",
+      lifecycle: {
+        params: { host: { name: "host", required: true } },
+        templateFields: ["host"],
+      },
+    });
+    expect(declared?.lifecycle?.create()).toBeInstanceOf(Ping);
+  });
+
+  it("creates a new instance for each run", () => {
+    const { lifecycle } = getProviderOperator(PingOperator)!;
+
+    expect(lifecycle!.create()).not.toBe(lifecycle!.create());
+  });
+
+  it("has no lifecycle for an operator that Python implements", () => {
+    expect(getProviderOperator(S3CreateObjectOperator)).toMatchObject({
+      className: "S3CreateObjectOperator",
+    });
+    expect(getProviderOperator(S3CreateObjectOperator)?.lifecycle).toBeUndefined();
+  });
+
+  it("keeps the format of an argument in the params of the lifecycle", () => {
     const Until = defineProviderOperator<{ until: Date }, string>(
       {
         module: "my_company.operators",
@@ -445,9 +511,26 @@ describe("a provider operator that TypeScript implements", () => {
       },
     );
 
-    expect(() => Until({ until: new Date(0) })).toThrow(
-      'UntilOperator(...) argument "until" is a Date, which only an operator that Python implements takes',
-    );
+    expect(getProviderOperator(Until)?.lifecycle?.params["until"]).toEqual({
+      name: "until",
+      required: true,
+      format: "date-time",
+    });
+  });
+
+  it.each([
+    ["undefined", undefined],
+    ["null", null],
+    ["an object", {}],
+    ["a function that is not a provider operator", () => 1],
+  ])("knows nothing of %s", (_label, value) => {
+    expect(getProviderOperator(value)).toBeUndefined();
+  });
+
+  it("is found through the global symbol, so another copy of the SDK reads it", () => {
+    const symbol = Symbol.for("airflow.ts-sdk.provider-operator");
+
+    expect((PingOperator as unknown as Record<symbol, unknown>)[symbol]).toBeDefined();
   });
 });
 

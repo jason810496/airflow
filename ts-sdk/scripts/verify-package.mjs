@@ -29,6 +29,9 @@ import { pathToFileURL } from "node:url";
 // the registry, and pnpm pack shells out to a full TypeScript build.
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 
+// Must agree with AIRFLOW_METADATA_SENTINEL in src/coordinator/manifest.ts.
+const METADATA_SENTINEL = "__AIRFLOW_METADATA__ ";
+
 export const REQUIRED_ROOT_FILES = ["LICENSE", "NOTICE", "README.md", "package.json"];
 
 // The Dag-authoring entrypoints a consumer must be able to reach from the package root.
@@ -208,6 +211,24 @@ function verifyPackage() {
       throw new Error(
         `${binName} did not report a usage error when invoked without arguments ` +
           `(exit ${cli.status}, stderr: ${JSON.stringify(cli.stderr.trim())})`,
+      );
+    }
+
+    // The provider runner answers `--airflow-metadata` without a supervisor or any provider, so the
+    // installed shim proves it starts and its imports resolve.
+    const runnerName = "airflow-ts-provider-runner";
+    const runner = spawnSync(
+      join(consumerDirectory, "node_modules", ".bin", runnerName),
+      ["--airflow-metadata"],
+      { cwd: consumerDirectory, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS },
+    );
+    if (runner.error) {
+      throw new Error(`${runnerName} failed: ${runner.error.message}`, { cause: runner.error });
+    }
+    if (runner.status !== 0 || !runner.stdout.includes(METADATA_SENTINEL)) {
+      throw new Error(
+        `${runnerName} --airflow-metadata printed no manifest ` +
+          `(exit ${runner.status}, stderr: ${JSON.stringify(runner.stderr.trim())})`,
       );
     }
 
