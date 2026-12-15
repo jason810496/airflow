@@ -305,6 +305,9 @@ export type ExecutionTimeout = number | null;
 export type ReturnsDagResult = boolean;
 export type Classpath = string;
 export type Kwargs = TaskArgBinding[];
+export type Inlets = AssetProfile[];
+export type Outlets = AssetProfile[];
+export type ScheduleAssets = AssetProfile[];
 export type Params1 = {
   [k: string]: TaskParam;
 } | null;
@@ -1216,6 +1219,7 @@ export interface TIRunContext {
   execution_timeout?: ExecutionTimeout;
   returns_dag_result?: ReturnsDagResult;
   provider_operator?: TIProviderOperator | null;
+  task_assets?: TaskAssets | null;
   params?: Params1;
   multi_team?: MultiTeam;
 }
@@ -1318,6 +1322,17 @@ export interface TIProviderOperator {
 }
 export interface DownstreamTaskIds {
   [k: string]: string[];
+}
+/**
+ * The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskAssets".
+ */
+export interface TaskAssets {
+  inlets?: Inlets;
+  outlets?: Outlets;
+  schedule_assets?: ScheduleAssets;
 }
 /**
  * One param of a stub task, as its serialized Dag stores it.

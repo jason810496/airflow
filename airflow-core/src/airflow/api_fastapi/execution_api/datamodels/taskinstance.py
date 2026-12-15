@@ -525,6 +525,23 @@ class TIProviderOperator(BaseModel):
     """The direct downstream task ids of every task of the Dag, keyed by task id."""
 
 
+class TaskAssets(BaseModel):
+    """The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on."""
+
+    inlets: list[AssetProfile] = Field(default_factory=list)
+    """The inlets the task declares, as stored in the Dag: assets, references and aliases."""
+
+    outlets: list[AssetProfile] = Field(default_factory=list)
+    """The outlets the task declares, as stored in the Dag: assets, references and aliases."""
+
+    schedule_assets: list[AssetProfile] = Field(default_factory=list)
+    """
+    The assets in the schedule of the Dag, with their conditions flattened.
+
+    References and aliases are left out. An asset the task also declares appears in each list.
+    """
+
+
 class TIRunContext(BaseModel):
     """Response schema for TaskInstance run context."""
 
@@ -623,6 +640,13 @@ class TIRunContext(BaseModel):
     The provider operator a stub task runs, from its serialized Dag.
 
     Set only for a task written as a call to a provider operator. ``None`` for every other task.
+    """
+
+    task_assets: TaskAssets | None = None
+    """
+    The inlets, outlets and schedule assets of a stub task, from its serialized Dag.
+
+    ``None`` for a regular task, whose own runner reads them from the Dag file.
     """
 
     params: dict[str, TaskParam] | None = None

@@ -54,6 +54,7 @@ from task_sdk.execution_time.schema._mock_version_bundle import (
 
 from airflow.sdk import TaskInstanceState
 from airflow.sdk.api.datamodels._generated import (
+    AssetProfile,
     BundleInfo,
     DagRun,
     DagRunState,
@@ -61,6 +62,7 @@ from airflow.sdk.api.datamodels._generated import (
     LoopContext,
     PreviousTIResponse,
     TaskArgBinding,
+    TaskAssets,
     TaskInstance,
     TaskParam,
     TaskParamSource,
@@ -821,6 +823,22 @@ class TestRealBundleArgBindingsDowngrade:
             assert context["provider_operator"]["kwargs"][0]["value"] == "reports"
         else:
             assert "provider_operator" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_task_assets_follow_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.task_assets = TaskAssets(
+            outlets=[AssetProfile(name="orders", uri="s3://shop/orders", type="Asset")],
+            schedule_assets=[AssetProfile(name="clicks", uri="s3://shop/clicks", type="Asset")],
+        )
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["task_assets"]["outlets"] == [
+                {"name": "orders", "uri": "s3://shop/orders", "type": "Asset"}
+            ]
+            assert context["task_assets"]["schedule_assets"][0]["name"] == "clicks"
+        else:
+            assert "task_assets" not in context
 
     @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
     def test_params_follow_supervisor_version(self, real_migrator, startup_details, version):

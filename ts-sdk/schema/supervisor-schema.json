@@ -6019,6 +6019,17 @@
           ],
           "default": null
         },
+        "task_assets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAssets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "params": {
           "anyOf": [
             {
@@ -6045,6 +6056,34 @@
         "max_tries"
       ],
       "title": "TIRunContext",
+      "type": "object"
+    },
+    "TaskAssets": {
+      "description": "The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on.",
+      "properties": {
+        "inlets": {
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Inlets",
+          "type": "array"
+        },
+        "outlets": {
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Outlets",
+          "type": "array"
+        },
+        "schedule_assets": {
+          "items": {
+            "$ref": "#/$defs/AssetProfile"
+          },
+          "title": "Schedule Assets",
+          "type": "array"
+        }
+      },
+      "title": "TaskAssets",
       "type": "object"
     },
     "TaskInstance": {

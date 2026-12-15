@@ -107,6 +107,20 @@ class AddProviderOperatorToTIRunContext(VersionChangeWithSideEffects):
         response.body.pop("provider_operator", None)
 
 
+class AddTaskAssetsToTIRunContext(VersionChangeWithSideEffects):
+    """Add ``task_assets`` so a language SDK task gets the inlets, outlets and schedule assets of its Dag."""
+
+    description = __doc__
+
+    # A side-effect change so ti_run skips reading the assets for a client that never receives them.
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("task_assets").didnt_exist,)
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_task_assets_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``task_assets`` from the run context for older clients."""
+        response.body.pop("task_assets", None)
+
+
 class AddParamsToTIRunContext(VersionChange):
     """Add ``params`` so a language SDK task gets the params of its serialized Dag."""
 

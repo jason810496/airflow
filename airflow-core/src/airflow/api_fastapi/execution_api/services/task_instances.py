@@ -20,11 +20,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskParam, TaskParamSource
+from airflow.api_fastapi.execution_api.datamodels.asset import AssetProfile
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    TaskAssets,
+    TaskParam,
+    TaskParamSource,
+)
+from airflow.serialization.definitions.assets import (
+    SerializedAsset,
+    SerializedAssetAlias,
+    SerializedAssetNameRef,
+    SerializedAssetUriRef,
+)
 from airflow.serialization.definitions.mappedoperator import is_mapped
 from airflow.serialization.definitions.notset import is_arg_set
+from airflow.serialization.serialized_objects import BaseSerialization
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from sqlalchemy.orm import Session
 
     from airflow.models.dagbag import DBDagBag
@@ -36,6 +50,10 @@ _LEGACY_BINDING_KINDS = frozenset({"xcom", "literal"})
 
 ARG_BINDINGS_NEED_NEWER_CLIENT_MESSAGE = (
     "The task's arguments need a client at Execution API version 2027-02-28 or later"
+)
+
+TASK_ASSETS_NEED_NEWER_CLIENT_MESSAGE = (
+    "The task's outlets need a client at Execution API version 2027-02-28 or later"
 )
 
 
@@ -73,6 +91,14 @@ def client_supports_provider_operator() -> bool:
     return AddProviderOperatorToTIRunContext.is_applied
 
 
+def client_supports_task_assets() -> bool:
+    """Whether the request's negotiated API version can receive ``task_assets``."""
+    # Imported locally for the same circular import as in client_supports_arg_bindings.
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddTaskAssetsToTIRunContext
+
+    return AddTaskAssetsToTIRunContext.is_applied
+
+
 def get_task(dag_bag: DBDagBag, ti: Any, *, session: Session) -> SerializedOperator | None:
     """Return the task of *ti* from its Dag version, or ``None`` if it cannot be found."""
     if ti.dag_version_id is None:
@@ -107,6 +133,62 @@ def bindings_need_newer_client(task: SerializedOperator) -> bool:
     if not task.is_stub or client_supports_mapped_arg_bindings() or not (bindings := task.arg_bindings):
         return False
     return is_mapped(task) or any(entry.get("kind") not in _LEGACY_BINDING_KINDS for entry in bindings)
+
+
+def get_newer_client_requirement(task: SerializedOperator) -> tuple[str, str] | None:
+    """
+    Return the error reason and message for a stub *task* the request's client cannot run, if any.
+
+    ``ti_run`` fails such a task before it starts, so it never runs with less than it declares.
+    """
+    if bindings_need_newer_client(task):
+        return "arg_bindings_need_newer_client", ARG_BINDINGS_NEED_NEWER_CLIENT_MESSAGE
+    if outlets_need_newer_client(task):
+        return "task_assets_need_newer_client", TASK_ASSETS_NEED_NEWER_CLIENT_MESSAGE
+    return None
+
+
+def outlets_need_newer_client(task: SerializedOperator) -> bool:
+    """
+    Whether *task* is a stub that declares outlets the request's client cannot report.
+
+    A client without ``task_assets`` never learns the outlets, so the task would finish without its asset
+    events. A stub that declares only inlets still runs.
+    """
+    return task.is_stub and not client_supports_task_assets() and bool(_to_asset_profiles(task.outlets))
+
+
+def get_task_assets(task: SerializedOperator) -> TaskAssets:
+    """
+    Return the inlets, outlets and schedule assets of *task*, as its serialized Dag stores them.
+
+    No URI handler runs here: the Dag processor normalized the URIs before it stored the Dag.
+    """
+    schedule_assets: dict[Any, AssetProfile] = {}
+    if task.dag is not None:
+        for key, asset in task.dag.timetable.asset_condition.iter_assets():
+            schedule_assets[key] = asset.asprofile()
+    return TaskAssets(
+        inlets=_to_asset_profiles(task.inlets),
+        outlets=_to_asset_profiles(task.outlets),
+        schedule_assets=list(schedule_assets.values()),
+    )
+
+
+def _to_asset_profiles(items: Iterable[Any]) -> list[AssetProfile]:
+    profiles = []
+    for item in items:
+        # A serialized mapped task keeps the assets of its partial arguments encoded.
+        obj = BaseSerialization.deserialize(item) if isinstance(item, dict) else item
+        if isinstance(obj, SerializedAsset):
+            profiles.append(obj.asprofile())
+        elif isinstance(obj, SerializedAssetNameRef):
+            profiles.append(AssetProfile(name=obj.name, type="AssetNameRef"))
+        elif isinstance(obj, SerializedAssetUriRef):
+            profiles.append(AssetProfile(uri=obj.uri, type="AssetUriRef"))
+        elif isinstance(obj, SerializedAssetAlias):
+            profiles.append(AssetProfile(name=obj.name, type="AssetAlias"))
+    return profiles
 
 
 def get_provider_operator(task: SerializedOperator) -> dict[str, Any] | None:
