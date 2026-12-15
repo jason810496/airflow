@@ -36,7 +36,10 @@ import {
   startCoordinator,
 } from "../../src/coordinator/runtime.js";
 import { CommChannel } from "../../src/coordinator/comm-channel.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BaseOperator } from "../../src/sdk/base-operator.js";
 import { Dag } from "../../src/sdk/dag.js";
+import { defineProviderOperator } from "../../src/sdk/operator-task.js";
 import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
@@ -1213,6 +1216,231 @@ describe("coordinator runtime integration", () => {
 
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
     expect(requestsOf(result, "SetXCom")).toEqual([]);
+  });
+
+  describe("an operator class task", () => {
+    interface ScaleArgs {
+      readonly baseValue: number;
+      readonly factor?: number;
+    }
+
+    /** Keeps its phases in an instance field, and sends them from postExecute. */
+    class Scale extends BaseOperator<ScaleArgs, number> {
+      private readonly phases: string[] = [];
+      private seen: ScaleArgs | undefined;
+
+      preExecute(args: ScaleArgs): void {
+        this.phases.push("pre");
+        this.seen = args;
+      }
+
+      execute({ baseValue, factor = 2 }: ScaleArgs): number {
+        this.phases.push("execute");
+        return baseValue * factor;
+      }
+
+      async postExecute(args: ScaleArgs): Promise<void> {
+        this.phases.push(this.seen === args ? "post" : "post-with-other-args");
+        await getClient().setXCom({ key: "phases", value: this.phases });
+      }
+    }
+
+    const scaleMeta = {
+      module: "my_company.operators",
+      className: "ScaleOperator",
+      params: { baseValue: { name: "base_value", required: true }, factor: { name: "factor" } },
+    };
+    const ScaleOperator = defineProviderOperator<ScaleArgs, number>(scaleMeta, Scale);
+
+    const acceptXComs: Responder = (msgType) => (msgType === "SetXCom" ? { body: null } : null);
+
+    it("runs the hooks in order on one instance, then pushes the result", async () => {
+      testDag.task("scale", ScaleOperator({ baseValue: 3, factor: 7 }))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("scale", "test_dag", "r1", {
+          arg_bindings: [
+            { name: "baseValue", kind: "literal", value: 3 },
+            { name: "factor", kind: "literal", value: 7 },
+          ],
+        }),
+        acceptXComs,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")).toMatchObject([
+        { key: "phases", value: ["pre", "execute", "post"] },
+        { key: "return_value", value: 21 },
+      ]);
+      const steps = result.logRecords
+        .filter((r) => r["event"] === "[ts-sdk.runtime] Operator step")
+        .map((r) => r["step"]);
+      expect(steps).toEqual(["bind", "preExecute", "execute", "postExecute", "push"]);
+    });
+
+    it("hands the hooks the declared arguments by TypeScript name, whichever spelling bound them", async () => {
+      testDag.task("scale", ScaleOperator({ baseValue: 3 }))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("scale", "test_dag", "r1", {
+          arg_bindings: [
+            { name: "base_value", kind: "literal", value: 5 },
+            { name: "unrelated", kind: "literal", value: "x" },
+          ],
+        }),
+        acceptXComs,
+      );
+
+      expect(requestsOf(result, "SetXCom")[1]).toMatchObject({ key: "return_value", value: 10 });
+      // An argument the call left out is no miss to log: only a destructured one the call lacked is.
+      expect(
+        result.logRecords.some((r) => String(r["event"]).includes("not bound by this task's call")),
+      ).toBe(false);
+    });
+
+    it("pulls an upstream result into the argument it was called with", async () => {
+      const produce = testDag.task("produce", () => 3)();
+      testDag.task("scale", ScaleOperator({ baseValue: produce, factor: 7 }))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("scale", "test_dag", "r1", {
+          arg_bindings: [
+            { name: "baseValue", kind: "xcom", task_id: "produce" },
+            { name: "factor", kind: "literal", value: 7 },
+          ],
+        }),
+        (msgType, body) =>
+          msgType === "GetXCom"
+            ? { body: { type: "XComResult", key: body["key"], value: 3 } }
+            : acceptXComs(msgType, body),
+      );
+
+      expect(requestsOf(result, "GetXCom")[0]).toMatchObject({ task_id: "produce" });
+      expect(requestsOf(result, "SetXCom")[1]).toMatchObject({ key: "return_value", value: 21 });
+    });
+
+    it("fails before preExecute when a required argument was not passed", async () => {
+      testDag.task("scale", ScaleOperator({ baseValue: 3 }))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("scale", "test_dag", "r1", {
+          arg_bindings: [{ name: "factor", kind: "literal", value: 7 }],
+        }),
+        acceptXComs,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+      expect(result.logRecords).toContainEqual(
+        expect.objectContaining({
+          event: "[ts-sdk.runtime] Cannot bind this task's call arguments",
+          error: 'Required argument "baseValue" (Python "base_value") was not passed to this task',
+        }),
+      );
+    });
+
+    it.each([
+      ["preExecute", ["pre"]],
+      ["execute", ["pre", "execute"]],
+      ["postExecute", ["pre", "execute", "post"]],
+    ] as const)("fails for retry and pushes no return_value when %s throws", async (hook, ran) => {
+      const calls: string[] = [];
+      class Failing extends BaseOperator<void, string> {
+        preExecute(): void {
+          calls.push("pre");
+          if (hook === "preExecute") throw new Error("pre failed");
+        }
+        execute(): string {
+          calls.push("execute");
+          if (hook === "execute") throw new Error("execute failed");
+          return "value";
+        }
+        postExecute(): void {
+          calls.push("post");
+          if (hook === "postExecute") throw new Error("post failed");
+        }
+      }
+      const FailingOperator = defineProviderOperator<void, string>(
+        { module: "my_company.operators", className: "FailingOperator", params: {} },
+        Failing,
+      );
+      testDag.task("failing", FailingOperator())();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("failing", "test_dag", "r1", { should_retry: true }),
+        acceptXComs,
+      );
+
+      expect(calls).toEqual(ran);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: `${hook === "preExecute" ? "pre" : hook === "execute" ? "execute" : "post"} failed`,
+      });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("pushes no return_value when the operator returns null", async () => {
+      class Nothing extends BaseOperator<void, null> {
+        execute(): null {
+          return null;
+        }
+      }
+      const NothingOperator = defineProviderOperator<void, null>(
+        { module: "my_company.operators", className: "NothingOperator", params: {} },
+        Nothing,
+      );
+      testDag.task("nothing", NothingOperator())();
+
+      const result = await driveSupervisor(makeStartupDetails("nothing"), acceptXComs);
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    describe("with an execution timeout", () => {
+      class Timed extends BaseOperator<{ pauseMs: number }, string> {
+        async preExecute({ pauseMs }: { pauseMs: number }): Promise<void> {
+          await sleep(pauseMs);
+        }
+        async execute({ pauseMs }: { pauseMs: number }): Promise<string> {
+          await sleep(pauseMs);
+          return "done";
+        }
+      }
+      const TimedOperator = defineProviderOperator<{ pauseMs: number }, string>(
+        {
+          module: "my_company.operators",
+          className: "TimedOperator",
+          params: { pauseMs: { name: "pause_ms", required: true } },
+        },
+        Timed,
+      );
+      const timedDetails = (pauseMs: number) =>
+        makeStartupDetails("timed", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          arg_bindings: [{ name: "pauseMs", kind: "literal", value: pauseMs }],
+        });
+
+      it("times only execute, once, so a slow preExecute does not count", async () => {
+        testDag.task("timed", TimedOperator({ pauseMs: 70 }))();
+
+        const result = await driveSupervisor(timedDetails(70), acceptXComs);
+
+        // 140 ms of hooks in all, against a 100 ms timeout.
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(requestsOf(result, "SetExecutionTimeout")).toHaveLength(1);
+        expect(requestsOf(result, "SetXCom")).toMatchObject([{ value: "done" }]);
+      });
+
+      it("fails the task when execute runs past the timeout", async () => {
+        testDag.task("timed", TimedOperator({ pauseMs: 400 }))();
+
+        const result = await driveSupervisor(timedDetails(400), acceptXComs);
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(requestsOf(result, "SetXCom")).toEqual([]);
+      });
+    });
   });
 
   describe("triggerDagRun", () => {

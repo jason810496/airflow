@@ -125,6 +125,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | dag.if |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | dag.switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | triggerDagRun |
+| capability: `operator-interface` | MAY † | ✓ | 3.5.0 | 1.1.0 | BaseOperator, defineProviderOperator |
 | capability: `dynamic-dag-generation` | MAY † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `human-in-the-loop` | MAY † | ✓ | 3.4.0 | 1.0.0 | approval() / hitl() |
 | capability: `task-test` | SHOULD † | ✗ | – | – | a handler can be unit-tested through bundle.getTaskHandler(), but there is no local task runner yet; the "airflow tasks test" command does not take a TypeScript Dag |

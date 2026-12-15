@@ -36,10 +36,13 @@ import type {
   LoopOptions,
   LoopRef,
   Node,
+  OperatorTask,
   OwnerLinks,
   Param,
   Params,
   PreviousSuccessfulDagRun,
+  ProviderOperator,
+  ProviderOperatorMeta,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -62,9 +65,11 @@ import type {
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
 import {
+  BaseOperator,
   Bundle,
   ConnectionNotFoundError,
   Dag,
+  defineProviderOperator,
   getClient,
   getContext,
   getLoop,
@@ -274,6 +279,39 @@ describe("public API", () => {
       void handler.handler;
     };
     void rejectsFactoryMisuse;
+  });
+
+  it("exports BaseOperator and defineProviderOperator for a task written as a class", () => {
+    interface ScaleArgs {
+      readonly base: number;
+      readonly factor: number;
+    }
+    class Scale extends BaseOperator<ScaleArgs, number> {
+      execute({ base, factor }: ScaleArgs): number {
+        return base * factor;
+      }
+    }
+    const meta: ProviderOperatorMeta<ScaleArgs> = {
+      module: "my_company.operators",
+      className: "ScaleOperator",
+      params: { base: { name: "base", required: true }, factor: { name: "factor" } },
+    };
+    const ScaleOperator = defineProviderOperator<ScaleArgs, number>(meta, Scale);
+
+    // The call takes the arguments, and the factory dag.task returns takes none.
+    expectTypeOf(ScaleOperator).toEqualTypeOf<ProviderOperator<ScaleArgs, number>>();
+    expectTypeOf<ReturnType<typeof ScaleOperator>>().toEqualTypeOf<OperatorTask<number>>();
+    const dag = new Dag("operator_api_dag");
+    const scaled = dag.task("scale", ScaleOperator({ base: 3, factor: 7 }))();
+    expectTypeOf(scaled).toEqualTypeOf<TaskRef<number>>();
+    expect(dag.taskIds).toEqual(["scale"]);
+    // Only execute is required, and the hooks take the arguments alone.
+    expectTypeOf<BaseOperator<ScaleArgs, number>["preExecute"]>().toEqualTypeOf<
+      ((args: ScaleArgs) => void | Promise<void>) | undefined
+    >();
+    expectTypeOf<BaseOperator<ScaleArgs, number>["postExecute"]>().toEqualTypeOf<
+      ((args: ScaleArgs) => void | Promise<void>) | undefined
+    >();
   });
 
   it("exports withArgNames for a name the Python side never used", () => {

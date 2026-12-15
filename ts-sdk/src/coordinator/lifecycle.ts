@@ -37,26 +37,16 @@ import type {
   StartupDetails,
 } from "./protocol.js";
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
+import { BaseOperator } from "../sdk/base-operator.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
+import type { OperatorParams } from "../sdk/operator.js";
 import {
   runInTaskScope,
   TaskTimeoutError,
   type TaskFunction,
   type TaskScope,
 } from "../sdk/task.js";
-
-/**
- * What a task runs as. The runtime creates one instance per task run, so the hooks share state
- * through instance fields. Each method takes only the bound arguments and reads the context with
- * `getContext()` and the client with `getClient()`.
- */
-export abstract class BaseOperator<TArgs = void, TResult = unknown> {
-  abstract execute(args: TArgs): TResult | Promise<TResult>;
-  preExecute?(args: TArgs): void | Promise<void>;
-  postExecute?(args: TArgs): void | Promise<void>;
-  onKill?(): void | Promise<void>;
-}
 
 /** Adapts a task function, or the function of a stub TaskHandler, to the operator shape. */
 export class TaskOperator<TArgs, TResult> extends BaseOperator<TArgs, TResult> {
@@ -86,6 +76,11 @@ export interface LifecycleHost {
 export interface LifecycleOptions {
   /** The renames of `withArgNames`, which beat folding when arguments are bound. */
   readonly argNames?: ReadonlyMap<string, string>;
+  /**
+   * The arguments of an operator class. Its hooks get an object of these, by TypeScript name, and
+   * a required one the call did not pass fails the task before `preExecute`.
+   */
+  readonly params?: OperatorParams;
 }
 
 type LifecycleStep = "bind" | "preExecute" | "execute" | "postExecute" | "push";
@@ -126,6 +121,7 @@ export async function runLifecycle(
   };
 
   let bound: BoundArgs;
+  let args: never;
   try {
     bound = await step("bind", () =>
       resolveArgs(details.ti_context?.arg_bindings, {
@@ -136,6 +132,7 @@ export async function runLifecycle(
         ...(host.allIterationsArgs && { allIterationsArgs: host.allIterationsArgs }),
       }),
     );
+    args = (options.params ? pickOperatorArgs(options.params, bound.args) : bound.args) as never;
   } catch (err) {
     // Before the operator ran, so nothing it might have written is at stake.
     const message = errorMessage(err);
@@ -143,7 +140,6 @@ export async function runLifecycle(
     return buildFailureResponse(details, message);
   }
 
-  const args = bound.args as never;
   try {
     if (operator.preExecute) await step("preExecute", () => operator.preExecute?.(args));
     const result = await host.timeout.run(async () =>
@@ -161,6 +157,25 @@ export async function runLifecycle(
     // its own, so a failing task says what its call actually delivered.
     return failTask(details, logs, err, { bound_args: bound.names });
   }
+}
+
+/**
+ * The object an operator class's hooks receive: each declared argument the call passed, by its
+ * TypeScript name. Reading the bound arguments folds names, so a Python spelling binds too.
+ * Copying them also keeps an argument the call left out from being logged as a miss.
+ */
+function pickOperatorArgs(params: OperatorParams, bound: object): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const [argument, { name, required }] of Object.entries(params)) {
+    if (argument in bound) {
+      picked[argument] = (bound as Record<string, unknown>)[argument];
+    } else if (required === true) {
+      throw new Error(
+        `Required argument "${argument}" (Python "${name}") was not passed to this task`,
+      );
+    }
+  }
+  return picked;
 }
 
 /** Log the error a task's work ended with, and build the response that fails the task. */

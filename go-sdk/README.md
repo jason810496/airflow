@@ -140,6 +140,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun |
+| capability: `operator-interface` | MAY † | ✗ | – | – |  |
 | capability: `dynamic-dag-generation` | MAY † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `human-in-the-loop` | MAY † | ✗ | – | – |  |
 | capability: `task-test` | SHOULD † | ✗ | – | – | a task can be unit-tested with a Context from airflow.NewContext, but there is no local task runner yet; the "airflow tasks test" command does not take a Go Dag |

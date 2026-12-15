@@ -117,6 +117,7 @@ CAPABILITY_DIMENSIONS: list[Capability] = [
     Capability("if-else-branching", "SHOULD", "dag-definition", True),
     Capability("switch-case-branching", "SHOULD", "dag-definition", True),
     Capability("trigger-dag-run", "MAY", "dag-definition", True),
+    Capability("operator-interface", "MAY", "dag-definition", True),
     Capability("dynamic-dag-generation", "MAY", "dag-definition", True),
     Capability("human-in-the-loop", "MAY", "dag-definition", True),
     Capability("task-test", "SHOULD", "dag-definition", True),

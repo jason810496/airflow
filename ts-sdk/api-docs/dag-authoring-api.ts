@@ -20,8 +20,10 @@
 /** @module Authoring */
 
 export {
+  BaseOperator,
   Bundle,
   Dag,
+  defineProviderOperator,
   getClient,
   getContext,
   getLoop,
@@ -41,9 +43,12 @@ export type {
   LoopDecision,
   LoopOptions,
   LoopRef,
+  OperatorTask,
   OwnerLinks,
   Param,
   Params,
+  ProviderOperator,
+  ProviderOperatorMeta,
   Registerable,
   TaskClient,
   TaskContext,

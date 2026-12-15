@@ -33,6 +33,7 @@ import type {
   RuntimeTaskState,
   StartupDetails,
 } from "../coordinator/protocol.js";
+import type { BaseOperator } from "./base-operator.js";
 import { brand, hasBrand } from "./brand.js";
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import type { JsonValue } from "./client-types.js";
@@ -107,6 +108,19 @@ export interface OperatorDagDependency {
   readonly dependencyType: string;
 }
 
+/** The arguments of an operator class, by TypeScript name, with the name Python gives each. */
+export interface OperatorParams {
+  readonly [argument: string]: { readonly name: string; readonly required?: boolean };
+}
+
+/** How the runtime runs a task that a `BaseOperator` class backs. */
+export interface OperatorLifecycle {
+  /** A new instance for one task run. */
+  create(): BaseOperator<never, unknown>;
+  /** What the operator's hooks receive: the arguments declared here, read off the task's call. */
+  readonly params: OperatorParams;
+}
+
 // Carries an operator's argument and result types without carrying a value, as `TaskRef` does
 // for its return type. The argument is a parameter so that an operator of any argument type is
 // an `Operator<never, unknown>`.
@@ -134,6 +148,16 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
   readonly taskIdExample?: string;
   /** @internal Whether the task's factory must be called without inputs. */
   readonly takesNoInputs?: boolean;
+  /**
+   * @internal The inputs the task's factory wires when it is called without any, for an operator
+   * that took its arguments when it was built.
+   */
+  readonly boundInputs?: object;
+  /**
+   * @internal Set for a task that a `BaseOperator` class backs. The runtime runs it through the
+   * operator lifecycle in place of `execute`.
+   */
+  readonly lifecycle?: OperatorLifecycle;
   /**
    * @internal The option that bounds how long it waits, which `dag.task` names when it rejects an
    * `executionTimeout`: the operator does not enforce that one.

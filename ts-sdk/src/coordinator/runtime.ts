@@ -64,7 +64,13 @@ import {
 import { finalizeDag, getAllIterationsArgNames, getDagTaskRecords, type Dag } from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
-import { buildFailureResponse, failTask, runLifecycle, TaskOperator } from "./lifecycle.js";
+import {
+  buildFailureResponse,
+  failTask,
+  runLifecycle,
+  TaskOperator,
+  type LifecycleHost,
+} from "./lifecycle.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
@@ -452,25 +458,27 @@ async function handleTask(
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
+  const host: LifecycleHost = {
+    details,
+    scope,
+    client,
+    logs,
+    timeout,
+    doXcomPush,
+    ...(allIterationsArgs && { allIterationsArgs }),
+  };
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runLifecycle(
-      {
-        details,
-        scope,
-        client,
-        logs,
-        timeout,
-        doXcomPush,
-        ...(allIterationsArgs && { allIterationsArgs }),
-      },
-      new TaskOperator(task.fn),
-      { argNames: getArgNames(task.fn) },
-    );
+    return runLifecycle(host, new TaskOperator(task.fn), { argNames: getArgNames(task.fn) });
   }
 
   try {
     switch (task.kind) {
-      case BundleTaskKind.OPERATOR:
+      case BundleTaskKind.OPERATOR: {
+        // A task an operator class backs times only its `execute`, so the lifecycle owns the timeout.
+        const { lifecycle } = task.operator;
+        if (lifecycle) {
+          return await runLifecycle(host, lifecycle.create(), { params: lifecycle.params });
+        }
         return await timeout.run(() =>
           runOperator(
             task.operator,
@@ -487,6 +495,7 @@ async function handleTask(
             }),
           ),
         );
+      }
     }
   } catch (err) {
     return failTask(details, logs, err);

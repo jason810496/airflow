@@ -524,6 +524,67 @@ not rendered.
 The task runs on Node.js like the Dag's other tasks, and inherits the Dag's ``queue``. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
+.. _typescript-sdk/operators:
+
+Writing a task as an operator class
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write an operator class when a task needs setup before its work, cleanup after it, or state shared between the two.
+The class extends ``BaseOperator``, and ``defineProviderOperator`` declares it under the module and class name of its
+Python counterpart:
+
+.. code-block:: typescript
+
+    import { BaseOperator, defineProviderOperator, getClient } from "@apache-airflow/ts-sdk";
+
+    interface ScaleArgs {
+      readonly base: number;
+      readonly factor: number;
+    }
+
+    class Scale extends BaseOperator<ScaleArgs, number> {
+      private startedAt = 0;
+
+      preExecute() {
+        this.startedAt = Date.now();
+      }
+
+      execute({ base, factor }: ScaleArgs) {
+        return base * factor;
+      }
+
+      async postExecute() {
+        await getClient().setVariable("scale_ms", String(Date.now() - this.startedAt));
+      }
+    }
+
+    const ScaleOperator = defineProviderOperator<ScaleArgs, number>(
+      {
+        module: "my_company.operators",
+        className: "ScaleOperator",
+        params: { base: { name: "base", required: true }, factor: { name: "factor", required: true } },
+      },
+      Scale,
+    );
+
+    const produced = dag.task("produce", () => 3)();
+    dag.task("scale", ScaleOperator({ base: produced, factor: 7 }))();
+
+The call takes the task's arguments, each a value or the result of an upstream task, which draws an edge as a task's
+input does. The factory that ``dag.task`` returns takes none. Options such as ``retries``, ``queue`` and
+``executionTimeout`` go in the third argument of ``dag.task``, and the task needs an id. ``params`` gives each
+argument its Python name and says which ones are required. A call that misses a required argument, or names one the
+class does not declare, throws when the Dag is loaded.
+
+The runtime creates one instance for each task run and calls ``preExecute``, ``execute`` and ``postExecute`` in that
+order. Only ``execute`` is required. Each hook takes the task's arguments, reads the context with ``getContext()``
+and the client with ``getClient()``, and shares state with the others through instance fields. Only ``execute`` runs
+under ``executionTimeout``, and ``postExecute`` gets no result. An error in any hook fails the task, or retries it,
+and pushes no XCom. Otherwise the result of ``execute`` is pushed as ``return_value`` after ``postExecute``, unless
+it is ``undefined`` or ``null``.
+
+A task function runs through the same steps, without the two hooks.
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
@@ -701,9 +762,9 @@ throw outside it. Await everything the handler starts: work still running after 
 after Airflow has recorded the task's result.
 
 A value the handler returns becomes the task's ``return_value`` XCom, as with Python's ``@task``, and is what a
-downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
-stores a null XCom. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught exception or
-a rejected promise fails the task, and retries it if the task has retries.
+downstream task receives. A handler that returns ``undefined`` or ``null`` pushes nothing, as a Python task that
+returns ``None`` pushes nothing. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught
+exception or a rejected promise fails the task, and retries it if the task has retries.
 
 When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
 handler then has until Airflow sends SIGTERM,

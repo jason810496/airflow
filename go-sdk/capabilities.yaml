@@ -176,6 +176,8 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
     note: "airflow.TriggerDagRun"
+  operator-interface:
+    supported: false
   dynamic-dag-generation:
     supported: true
     since: "3.4.0"

@@ -1346,7 +1346,8 @@ export class Dag {
             `${operator.label ?? operator.operatorName} task, which takes no inputs`,
         );
       }
-      this.#wire(taskId, inputs[0]);
+      // An operator that took its arguments when it was built wires them here.
+      this.#wire(taskId, operator?.boundInputs ?? inputs[0]);
       return task;
     }) as TaskFactory<TArgs, TReturn>;
   }

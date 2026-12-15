@@ -24,7 +24,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import { createExecutionTimeout } from "../../src/coordinator/execution-timeout.js";
 import {
-  BaseOperator,
   buildFailureResponse,
   buildSucceedTask,
   runLifecycle,
@@ -33,6 +32,7 @@ import {
 } from "../../src/coordinator/lifecycle.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
+import { BaseOperator } from "../../src/sdk/base-operator.js";
 import { getClient, getContext, type TaskContext } from "../../src/sdk/task.js";
 
 interface HostOptions {
@@ -245,6 +245,69 @@ describe("runLifecycle", () => {
     expect(seen).toBe("nightly");
   });
 
+  describe("an operator class's arguments", () => {
+    const params = {
+      bashCommand: { name: "bash_command", required: true },
+      env: { name: "env" },
+    };
+    class Capture extends BaseOperator<object, void> {
+      seen: object | undefined;
+      execute(args: object): void {
+        this.seen = args;
+      }
+    }
+
+    it("hands execute an object of the declared arguments that the call passed", async () => {
+      const { host } = makeHost({
+        argBindings: [
+          { name: "bash_command", kind: "literal", value: "echo hi" },
+          { name: "other", kind: "literal", value: 1 },
+        ],
+      });
+      const operator = new Capture();
+
+      await runLifecycle(host, operator, { params });
+
+      expect(operator.seen).toEqual({ bashCommand: "echo hi" });
+      expect(operator.seen).not.toHaveProperty("env");
+    });
+
+    it("fails before the operator runs when a required argument was not passed", async () => {
+      const { host, error } = makeHost({
+        argBindings: [{ name: "env", kind: "literal", value: {} }],
+      });
+      const operator = new Capture();
+
+      const outcome = await runLifecycle(host, operator, { params });
+
+      expect(operator.seen).toBeUndefined();
+      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(error).toHaveBeenCalledWith(
+        "Cannot bind this task's call arguments",
+        expect.objectContaining({
+          error:
+            'Required argument "bashCommand" (Python "bash_command") was not passed to this task',
+        }),
+      );
+    });
+
+    it("hands a task function the bound arguments as they are, with no params declared", async () => {
+      const { host } = makeHost({
+        argBindings: [{ name: "bash_command", kind: "literal", value: "echo hi" }],
+      });
+      let seen: unknown;
+
+      await runLifecycle(
+        host,
+        new TaskOperator((args: { bashCommand: string }) => {
+          seen = args.bashCommand;
+        }),
+      );
+
+      expect(seen).toBe("echo hi");
+    });
+  });
+
   it("logs the steps it runs", async () => {
     const { host, info } = makeHost();
 
@@ -369,7 +432,6 @@ describe("TaskOperator", () => {
 
     expect(operator.preExecute).toBeUndefined();
     expect(operator.postExecute).toBeUndefined();
-    expect(operator.onKill).toBeUndefined();
   });
 });
 
