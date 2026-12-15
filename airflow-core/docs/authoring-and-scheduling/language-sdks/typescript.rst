@@ -552,6 +552,25 @@ In the handler, ``getContext().ti.mapIndex`` and ``getContext().ti.expandedTiCou
 is in the expansion. ``getClient().setRenderedMapIndex(label)`` names the instance in the UI. A handler that
 throws ``SkipError`` ends its instance as skipped and pushes no XCom.
 
+A task in a loop body can be mapped. It expands again in every iteration, over a task of the same loop or over a
+task outside it. A task outside the loop reads every instance of every iteration through the loop's ``all()``,
+ordered by iteration and then by map index:
+
+.. code-block:: typescript
+
+    const rounds = dag.taskGroup("rounds");
+    const produce = rounds.task("produce", async (): Promise<number[]> => [1, 10])();
+    const double = rounds.task("double", async ({ n }: { n: number }) => n * 2).expand({ n: produce });
+    const loop = rounds.loop({ maxIterations: 3 });
+
+    dag.task("collect", async ({ values }: { values: XComSequence<number> }) => values.length())({
+      values: loop.all(double),   // six values: the two instances of iteration 1, then of 2, then of 3
+    });
+
+When a mapped task ends the loop body, ``getLoop().getPrevious()`` and the ``until`` handler receive that
+iteration's instances as an ``XComSequence``. A task outside the loop cannot expand over a body task, and it cannot
+take a mapped body task without ``all()``. The Dag fails to load in both cases.
+
 Some mappings are not available yet:
 
 * A task group cannot be expanded, because it takes no inputs. A task inside one can be.

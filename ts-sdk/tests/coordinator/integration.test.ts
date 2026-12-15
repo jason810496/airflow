@@ -3367,6 +3367,45 @@ describe("coordinator runtime integration", () => {
       });
     });
 
+    it("hands a task outside the loop every instance of a mapped body task, iteration by iteration", async () => {
+      let seen: unknown;
+      const group = testDag.taskGroup("body");
+      const produce = group.task("produce", async (): Promise<number[]> => [1, 2])();
+      const double = group
+        .task("double", async ({ n }: { n: number }) => n * 2)
+        .expand({ n: produce });
+      const loop = group.loop({ maxIterations: 2 });
+      testDag.task("total", async ({ values }: { values: XComSequence<number> }) => {
+        seen = values;
+        return (await values.slice()).reduce((sum, value) => sum + value, 0);
+      })({ values: loop.all(double) });
+      // Two iterations of two instances, in iteration order and then map index order.
+      const doubled = [2, 4, 2, 4];
+      const responder: Responder = (msgType) => {
+        if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 4 } };
+        if (msgType === "GetXComSequenceSlice") {
+          return { body: { type: "XComSequenceSliceResult", root: doubled } };
+        }
+        return { body: null };
+      };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("total", "test_dag", "r1", {
+          arg_bindings: [{ name: "values", kind: "sequence", task_id: "body.double" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen).toBeDefined();
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value: 12 });
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+      expect(requestsOf(result, "GetXComSequenceSlice")[0]).toMatchObject({
+        task_id: "body.double",
+        key: "return_value",
+      });
+    });
+
     it("binds what the wire says, not what the Dag's all() recorded", async () => {
       let seen: unknown;
       const group = testDag.taskGroup("g");

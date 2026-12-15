@@ -42,6 +42,7 @@ import {
 import type { JsonValue } from "../sdk/client-types.js";
 import {
   DOWNSTREAM_JOIN_SUFFIX,
+  getAllIterationsRead,
   getDagEdgeLabellings,
   getDagLoops,
   getDagTaskGroups,
@@ -510,7 +511,12 @@ function serializeArgBindings(
   const entries = Object.entries(inputs);
   if (entries.length === 0) return undefined;
   return entries.map(([name, value]): SerializedValue => {
-    if (isTaskRef(value)) return { name, kind: "xcom", task_id: value.taskId };
+    // Core turns the xcom read of any other loop task into a sequence. A mapped task's instances
+    // are one already, so it is written as one.
+    if (isTaskRef(value)) {
+      const kind = isMappedTaskRef(getAllIterationsRead(value)) ? "sequence" : "xcom";
+      return { name, kind, task_id: value.taskId };
+    }
     // A mapped task read whole is a reduce: every instance's result, as a lazy sequence.
     if (isMappedTaskRef(value)) return { name, kind: "sequence", task_id: value.taskId };
     return { name, kind: "literal", value: toPlainJson(value, `Input "${name}" of ${label}`) };

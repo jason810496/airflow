@@ -21,6 +21,7 @@ import json
 
 import pytest
 
+from airflow.dag_processing.loop_checks import normalize_loops
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
 from airflow.sdk import DAG, XComArg, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -30,6 +31,7 @@ from airflow.serialization.serialized_objects import DagSerialization
 from tests_common.pytest_plugin import AIRFLOW_ROOT_PATH
 
 TS_MAPPED_DAG_PATH = AIRFLOW_ROOT_PATH / "ts-sdk" / "tests" / "fixtures" / "mapped-dag.json"
+TS_MAPPED_LOOP_DAG_PATH = AIRFLOW_ROOT_PATH / "ts-sdk" / "tests" / "fixtures" / "mapped-loop-dag.json"
 
 
 def inc(x):
@@ -420,4 +422,33 @@ def test_a_mapped_dag_the_ts_sdk_serialized_is_accepted():
     assert dag.task_dict["measure"].downstream_task_ids == {"audit", "summarize"}
     assert dag.task_dict["summarize"].arg_bindings == [
         {"name": "sizes", "kind": "sequence", "task_id": "measure"}
+    ]
+
+
+@pytest.mark.skipif(
+    not TS_MAPPED_LOOP_DAG_PATH.is_file(),
+    reason="TypeScript SDK sources are absent (source distribution build)",
+)
+def test_mapped_tasks_in_loop_bodies_the_ts_sdk_serialized_are_accepted():
+    """The TypeScript SDK's tests write this payload, so it changes only with the SDK's serializer."""
+    data = json.loads(TS_MAPPED_LOOP_DAG_PATH.read_text(encoding="utf-8"))
+
+    dag = DagSerialization.validate_serialized_dag(data)
+    normalize_loops(data, dag)
+    check_mapped_tasks(data, dag)
+
+    assert {task_id for task_id, op in dag.task_dict.items() if op.is_mapped} == {
+        "rounds.double",
+        "grow.step",
+    }
+    assert dag.task_dict["rounds.double"].downstream_task_ids == {"rounds.__loop_gate"}
+    assert dag.task_dict["rounds.__loop_gate"].downstream_task_ids == {"collect", "grow.seed"}
+    # A mapped terminal task ends each loop body, and the gate of the second one reads its instances.
+    assert dag.task_group.get_task_group_dict()["rounds"].terminal_task_id == "rounds.double"
+    assert dag.task_dict["grow.__loop_gate"].arg_bindings == [
+        {"name": "values", "kind": "sequence", "task_id": "grow.step"}
+    ]
+    # A task outside a loop reads every instance of every iteration, which is a sequence.
+    assert dag.task_dict["collect"].arg_bindings == [
+        {"name": "values", "kind": "sequence", "task_id": "rounds.double"}
     ]

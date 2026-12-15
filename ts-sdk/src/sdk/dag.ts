@@ -389,6 +389,10 @@ export interface TaskGroupRef extends Node {
    * returns: an order-only edge from a body task to a task outside the loop is rejected too, since it
    * would follow one iteration. A loop cannot be nested in another. Call it once per group, after or
    * before filling the group.
+   *
+   * A body task can be mapped and expands again in every iteration. Only a task of the same loop can
+   * expand over a body task's output, and the Dag is rejected when it is read otherwise. The terminal
+   * task can be mapped too: `getPrevious` and the gate then read its instances as an `XComSequence`.
    */
   loop(options: LoopOptions): LoopRef;
   /**
@@ -451,12 +455,21 @@ export interface LoopRef extends Node {
    * report({ history: loop.all(evaluated) }); // XComSequence<Metrics>
    * ```
    *
+   * A mapped task of the loop gives every instance of every iteration, ordered by iteration and
+   * then by map index:
+   *
+   * ```ts
+   * const doubled = body.task(double).expand({ n: produce });
+   * report({ values: loop.all(doubled) }); // XComSequence<number>
+   * ```
+   *
    * The reading task runs after the last iteration. The reference it returns cannot be ordered:
    * order the whole loop through the {@link LoopRef} instead.
    *
    * @throws when `task` is not a task of this loop, or when the returned reference is used with
    * `before()`, `after()`, `Label.of(...).on()`, `then()` or `case()`.
    */
+  all<TElement>(task: MappedTaskRef<TElement>): TaskRef<XComSequence<TElement>>;
   all<TReturn>(task: TaskRef<TReturn>): TaskRef<XComSequence<TReturn>>;
   before(...downstream: readonly Node[]): LoopRef;
   after(...upstream: readonly Node[]): LoopRef;
@@ -583,7 +596,7 @@ function isReferenceLike(value: unknown): boolean {
 const placedNodes = new WeakMap<object, Node>();
 
 // Each reference a loop's `all()` returned, to the body task whose every iteration it reads.
-const allIterationReads = new WeakMap<object, TaskRef>();
+const allIterationReads = new WeakMap<object, TaskRef | MappedTaskRef>();
 
 const labelledNodes = new WeakMap<
   object,
@@ -1007,7 +1020,7 @@ export class Dag {
   readonly #loopDeclarations = new Map<string, LoopDeclaration>();
   readonly #loops = new Map<string, LoopRecord>();
   // Each body task's reference to the one a loop's all() returned for it.
-  readonly #allIterationRefs = new WeakMap<TaskRef, TaskRef>();
+  readonly #allIterationRefs = new WeakMap<TaskRef | MappedTaskRef, TaskRef>();
   #finalized = false;
 
   static {
@@ -1570,6 +1583,12 @@ export class Dag {
       }
       return true;
     }
+    if (typeof value === "object" && value !== null && allIterationReads.has(value)) {
+      throw new Error(
+        `${what} of task "${taskId}" of Dag "${this.dagId}" is a loop's all(), whose sequence no ` +
+          "expand can read; only a task of the same loop can expand over a body task's output",
+      );
+    }
     const items: readonly unknown[] = Array.isArray(value) ? value : [];
     const hasElements =
       method === "expand"
@@ -1854,8 +1873,7 @@ export class Dag {
     const placed: LoopRef = {
       dagId: this.dagId,
       groupId,
-      all: <TReturn>(task: TaskRef<TReturn>) =>
-        this.#readAllIterations(groupId, task) as TaskRef<XComSequence<TReturn>>,
+      all: ((task: unknown) => this.#readAllIterations(groupId, task)) as LoopRef["all"],
       before: (...downstream) => {
         group.before(...downstream);
         return placed;
@@ -2020,7 +2038,7 @@ export class Dag {
     for (const [taskId, inputs] of this.#inputs) {
       const ownLoop = this.#findEnclosingLoop(taskId);
       for (const [name, value] of Object.entries(inputs)) {
-        if (!isTaskRef(value)) continue;
+        if (!isTaskRef(value) && !isMappedTaskRef(value)) continue;
         const producer = value.taskId;
         const loop = this.#findEnclosingLoop(producer);
         const label = `Input "${name}" of task "${taskId}" of Dag "${this.dagId}"`;
@@ -2036,6 +2054,22 @@ export class Dag {
             `${label} takes "${producer}", a task of loop "${loop}", from outside that loop, ` +
               "where only every iteration's value can be read; read it with all() on the " +
               `reference loop() returned for "${loop}"`,
+          );
+        }
+      }
+    }
+    for (const [taskId, mapping] of this.#mappings) {
+      const ownLoop = this.#findEnclosingLoop(taskId);
+      for (const source of [...Object.values(mapping.expand ?? {}), mapping.expandKwargs]) {
+        const node = getSourceNode(source);
+        if (node === undefined) continue;
+        for (const { taskId: producer } of getSourceRefs(node)) {
+          const loop = this.#findEnclosingLoop(producer);
+          if (loop === undefined || loop === ownLoop) continue;
+          throw new Error(
+            `Task "${taskId}" of Dag "${this.dagId}" cannot expand over "${producer}", a task of ` +
+              `loop "${loop}", from outside that loop; only a task of the same loop can expand ` +
+              "over its output",
           );
         }
       }
@@ -2063,7 +2097,7 @@ export class Dag {
   /** The reference that reads every iteration of `task`, a task of loop `loopId`: one per task. */
   #readAllIterations(loopId: string, task: unknown): TaskRef {
     const label = `all() of loop "${loopId}" of Dag "${this.dagId}"`;
-    if (!isTaskRef(task) || allIterationReads.has(task)) {
+    if (!(isTaskRef(task) || isMappedTaskRef(task)) || allIterationReads.has(task)) {
       throw new Error(`${label} takes a task reference, not ${describeValue(task)}`);
     }
     if (task.dagId !== this.dagId || this.#findEnclosingLoop(task.taskId) !== loopId) {
@@ -2311,7 +2345,8 @@ export class Dag {
       // Identity, not just the ID pair: two Dag objects can carry the same
       // dagId, and a second resolved copy of this package brands its own
       // references, so matching IDs do not make a reference this Dag handed out.
-      if (upstream.task !== (allIterationReads.get(value) ?? value)) {
+      const read = allIterationReads.get(value) ?? value;
+      if ((isMappedTaskRef(read) ? this.#mappedRefs.get(read.taskId) : upstream.task) !== read) {
         throw new Error(
           `Input "${key}" of task "${taskId}" was not returned by this Dag's "${value.taskId}"; ` +
             `it comes from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
@@ -2526,6 +2561,14 @@ export function getDagTaskRecords(dag: Dag): ReadonlyMap<string, TaskRecord> {
 /** Internal: every loop of a Dag, keyed by the full ID of its group. */
 export function getDagLoops(dag: Dag): ReadonlyMap<string, LoopRecord> {
   return loopsOf(dag);
+}
+
+/**
+ * Internal: the body task whose every iteration a reference returned by a loop's `all()` reads, or
+ * `undefined` for any other reference.
+ */
+export function getAllIterationsRead(ref: TaskRef): TaskRef | MappedTaskRef | undefined {
+  return allIterationReads.get(ref);
 }
 
 /** Internal: how each mapped task of a Dag was called, keyed by task ID. */

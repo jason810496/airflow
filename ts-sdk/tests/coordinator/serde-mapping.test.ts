@@ -110,6 +110,34 @@ function declareFixtureDag(): Dag {
   return dag;
 }
 
+/** The Dag the committed `mapped-loop-dag.json` fixture holds: mapped tasks in two loop bodies. */
+function declareLoopFixtureDag(): Dag {
+  const dag = new Dag("typescript_mapping_loop", { queue: "typescript" });
+  const rounds = dag.taskGroup("rounds");
+  const produce = rounds.task("produce", async (): Promise<number[]> => [1, 10])();
+  const double = rounds
+    .task("double", async ({ n }: { n: number }) => n * 2)
+    .expand({ n: produce });
+  const everyRound = rounds.loop({ maxIterations: 3 });
+  dag.task("collect", async ({ values }: { values: XComSequence<number> }) => values.length())({
+    values: everyRound.all(double),
+  });
+
+  const grow = dag.taskGroup("grow");
+  const seeds = grow.task("seed", async (): Promise<number[]> => [1, 2])();
+  const step = grow.task("step", async ({ n }: { n: number }) => n + 1).expand({ n: seeds });
+  const growth = grow.loop(
+    async ({ values }: { values: XComSequence<number> }) => ({ stop: (await values.at(-1)) > 5 }),
+    { values: step },
+    { maxIterations: 6 },
+  );
+  growth.after(everyRound);
+  dag.task("history", async ({ values }: { values: XComSequence<number> }) => values.length())({
+    values: growth.all(step),
+  });
+  return dag;
+}
+
 describe("a mapped task", () => {
   it("writes what Python's decorated mapped operator writes, for expand over literals", () => {
     const { dag, measure } = declare();
@@ -556,6 +584,23 @@ describe("a mapped task", () => {
     };
 
     // Formatted as the repository formats JSON, so `format:check` accepts the file as written.
+    const text = await format(JSON.stringify(payload), {
+      ...(await resolveConfig(path)),
+      parser: "json",
+    });
+
+    await expect(text).toMatchFileSnapshot(path);
+  });
+
+  it("serializes mapped tasks in a loop body as the fixture core's loop checks read", async () => {
+    const dag = declareLoopFixtureDag();
+    finalizeDag(dag);
+    const path = fileURLToPath(new URL("../fixtures/mapped-loop-dag.json", import.meta.url));
+    const payload = {
+      __version: SERIALIZATION_VERSION,
+      dag: serializeDag(dag, "/bundles/app/bundle.mjs", "bundle.mjs"),
+    };
+
     const text = await format(JSON.stringify(payload), {
       ...(await resolveConfig(path)),
       parser: "json",
