@@ -22,6 +22,8 @@ export { triggerDagRun } from "./sdk/trigger-dag-run.js";
 export { BaseOperator } from "./sdk/base-operator.js";
 export { BaseSensor } from "./sdk/sensor.js";
 export { defineProviderOperator } from "./sdk/operator-task.js";
+export { Hook } from "./provider/hook.js";
+export { registerProvider } from "./provider/registry.js";
 export { Bundle } from "./sdk/bundle.js";
 export { TaskHandler } from "./sdk/task-handler.js";
 export { withArgNames } from "./sdk/arg-names.js";
@@ -44,6 +46,8 @@ export type { ArgNameMap } from "./sdk/arg-names.js";
 export type { Registerable } from "./sdk/bundle.js";
 export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/trigger-dag-run.js";
 export type { OperatorTask, ProviderOperator, ProviderOperatorMeta } from "./sdk/operator-task.js";
+export type { HookClass } from "./provider/hook.js";
+export type { AnyProviderOperator, ProviderInfo } from "./provider/registry.js";
 export type {
   PokeFunction,
   PokeResult,

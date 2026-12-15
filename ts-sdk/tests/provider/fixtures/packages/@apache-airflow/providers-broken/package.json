@@ -1,0 +1,8 @@
+{
+  "name": "@apache-airflow/providers-broken",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "airflow": {},
+  "main": "./index.ts"
+}

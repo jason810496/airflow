@@ -1,0 +1,14 @@
+{
+  "name": "@apache-airflow/providers-fake",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "airflow": {},
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "import": "./index.ts"
+    },
+    "./operators/echo": "./operators.ts"
+  }
+}

@@ -28,3 +28,8 @@
  *  the wire, but exposed so callers can read it for bundle metadata,
  *  health checks, or to confirm which schema their build is pinned to. */
 export { SUPERVISOR_API_VERSION } from "./protocol.js";
+
+/** Reads the providers installed next to the runtime. Internal, like `startCoordinator`: a Dag
+ *  author registers a provider through `registerProvider()` and never reads the registry. */
+export { loadProviderRegistry } from "../provider/registry.js";
+export type { ProviderRegistry } from "../provider/registry.js";

@@ -18,6 +18,7 @@
  */
 
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { loadProviderRegistry } from "../src/coordinator/index.js";
 import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
 import type { DagRunType as SupervisorDagRunType } from "../src/generated/supervisor.js";
 import type { JsonCompatible } from "../src/sdk/client-types.js";
@@ -32,6 +33,7 @@ import type {
   FileInfo,
   FileSystem,
   GetXComOpts,
+  HookClass,
   JsonValue,
   LoopContext,
   LoopDecision,
@@ -48,6 +50,8 @@ import type {
   PokeFunction,
   PokeResult,
   PreviousSuccessfulDagRun,
+  AnyProviderOperator,
+  ProviderInfo,
   ProviderOperator,
   ProviderOperatorMeta,
   ResumableJob,
@@ -90,12 +94,14 @@ import {
   getContext,
   getLoop,
   getParams,
+  Hook,
   isTriggerRule,
   isWeightRule,
   Label,
   NEVER_EXPIRE,
   NoStorageBackendError,
   ObjectStoragePath,
+  registerProvider,
   registerStorageBackend,
   SensorTimeoutError,
   SkipError,
@@ -358,6 +364,50 @@ describe("public API", () => {
     const listed = dag.task("list", ListOperator({ bucket: "reports", since: new Date(0) }))();
     expectTypeOf(listed).toEqualTypeOf<TaskRef<string[]>>();
     expect(dag.taskIds).toEqual(["list"]);
+  });
+
+  it("exports Hook and registerProvider for a provider package, and keeps the registry internal", async () => {
+    class S3Hook extends Hook<string> {
+      static override readonly connTypes = ["aws"];
+
+      constructor(connId = "aws_default") {
+        super(connId);
+      }
+
+      async getConn(): Promise<string> {
+        return (await this.getConnection()).login ?? "";
+      }
+    }
+    const S3List = defineProviderOperator<{ bucket: string }, string[]>({
+      module: "airflow.providers.ts.amazon.operators.s3",
+      className: "S3ListOperator",
+      params: { bucket: { name: "bucket", required: true } },
+    });
+    const info: ProviderInfo = {
+      provider: "ts.public_api",
+      pythonPackage: "apache-airflow-providers-ts-public-api",
+      operators: {
+        "airflow.providers.ts.amazon.operators.s3.S3ListOperator": async () => S3List,
+      },
+      hooks: { aws: async () => S3Hook },
+    };
+
+    registerProvider(info);
+
+    try {
+      expectTypeOf(S3Hook).toExtend<HookClass>();
+      expectTypeOf(S3List).toExtend<AnyProviderOperator>();
+      expectTypeOf<Extract<keyof Hook<string>, string>>().toEqualTypeOf<"connId" | "getConn">();
+      expectTypeOf<typeof sdk>().not.toHaveProperty("loadProviderRegistry");
+      expect("loadProviderRegistry" in sdk).toBe(false);
+      const registry = await loadProviderRegistry([]);
+      expect(registry.list()).toEqual([info]);
+      await expect(registry.hook("aws")).resolves.toBe(S3Hook);
+    } finally {
+      delete (globalThis as unknown as Record<symbol, unknown>)[
+        Symbol.for("airflow.ts-sdk.provider-registry")
+      ];
+    }
   });
 
   it("exports BaseSensor with the poke result and the sensor settings", () => {

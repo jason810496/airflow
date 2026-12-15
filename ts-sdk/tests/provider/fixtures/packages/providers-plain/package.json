@@ -1,0 +1,10 @@
+{
+  "name": "providers-plain",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "airflow": {
+    "provider": "ts.plain"
+  },
+  "main": "./main.ts"
+}
