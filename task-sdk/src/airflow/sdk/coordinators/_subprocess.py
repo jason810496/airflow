@@ -31,6 +31,7 @@ import contextlib
 import ipaddress
 import itertools
 import logging
+import math
 import os
 import selectors
 import signal
@@ -48,6 +49,7 @@ import structlog
 
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstanceState
 from airflow.sdk.bases.xcom import (
@@ -63,10 +65,11 @@ from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
 from airflow.sdk.coordinators._params import resolve_task_params
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
-from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.comms import CUT_SHORT_ERROR, ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.assets import NormalizeAssetUriCall
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_bindings
 from airflow.sdk.coordinators._sidecar.jobs.render import RenderedValues, RenderTemplateFieldsCall
+from airflow.sdk.coordinators._sidecar.jobs.retry_policy import SidecarEvaluateRetryPolicy
 from airflow.sdk.coordinators._sidecar.jobs.state_store import (
     AssetStateKey,
     ClearAssetBackend,
@@ -102,6 +105,7 @@ from airflow.sdk.execution_time.comms import (
     DeleteAssetStateStoreByUri,
     DeleteXCom,
     ErrorResponse,
+    EvaluateRetryPolicy,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
     GetXCom,
@@ -112,6 +116,7 @@ from airflow.sdk.execution_time.comms import (
     RenderedTemplateFieldsResult,
     RenderTemplateFields,
     ResolveArgBindings,
+    RetryDecisionResult,
     RetryTask,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
@@ -163,7 +168,7 @@ if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
     from airflow.sdk.bases.xcom import _OwnTaskInstance
-    from airflow.sdk.execution_time.comms import SetTaskStateStore
+    from airflow.sdk.execution_time.comms import LangSdkError, SetTaskStateStore
     from airflow.sdk.execution_time.supervisor import RequestResult
 
     Tracked = TypeVar("Tracked", socket.socket, subprocess.Popen)
@@ -175,6 +180,9 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subpr
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
+# Seconds before the next signal of ``execution_timeout`` at which a pending retry policy call is cut short,
+# so that the runtime can still send its final state.
+_RETRY_CAP_MARGIN = 3.0
 
 _GetAssetState = GetAssetStateStoreByName | GetAssetStateStoreByUri
 _SetAssetState = SetAssetStateStoreByName | SetAssetStateStoreByUri
@@ -330,6 +338,8 @@ def _build_runtime_env() -> dict[str, str]:
         "AIRFLOW__TRIGGERER__QUEUES_ENABLED": str(conf.getboolean("triggerer", "queues_enabled")),
         "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS": conf.get("state_store", "default_retention_days"),
         "AIRFLOW__SENSORS__DEFAULT_TIMEOUT": str(conf.getfloat("sensors", "default_timeout")),
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRIES": str(conf.getint("core", "default_task_retries")),
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY": str(conf.getint("core", "default_task_retry_delay")),
     }
 
 
@@ -691,6 +701,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     _stored_ti_context: TIRunContext | None = attrs.field(default=None, init=False, repr=False)
     _render_start_date: datetime | None = attrs.field(default=None, init=False, repr=False)
     _rendered_fields: dict[str, JsonValue] = attrs.field(factory=dict, init=False, repr=False)
+    _retry_call: SidecarEvaluateRetryPolicy | None = attrs.field(default=None, init=False, repr=False)
+    """The retry policy call that the Python sidecar has not answered yet."""
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -918,25 +930,61 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _service_subprocess(
         self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
     ):
-        exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
-        # Once the task exits or is being stopped, a restart would run its queued calls after the task is over.
-        if exit_code is None and not self._task_stopping:
+        # The wait ends in time to cut a pending retry policy call short, even while the task is being killed.
+        wait = min(max_wait_time, self._retry_cap_due_in())
+        exit_code = super()._service_subprocess(wait, raise_on_timeout, expect_signal)
+        if exit_code is not None:
+            return exit_code
+        self._cut_short_retry_call_if_needed()
+        # Once the task is being stopped, a restart would run its queued calls after the task is over.
+        if not self._task_stopping:
             try:
                 self._sidecar_client.check_deadlines()
             except Exception:
                 self.process_log.exception("Failed to check the Python sidecar's deadlines")
         return exit_code
 
+    def _retry_cap_at(self) -> float | None:
+        """
+        Return the monotonic time at which a pending retry policy call is cut short, or None if nothing caps it.
+
+        That is ``_RETRY_CAP_MARGIN`` before the next signal that ``execution_timeout`` makes the supervisor send.
+        Other kills have no cap.
+        """
+        if self._execution_timeout_sigkill_at is not None:
+            return self._execution_timeout_sigkill_at - _RETRY_CAP_MARGIN
+        if self._execution_timeout_enforce_at is not None and not self._terminal_state:
+            return self._execution_timeout_enforce_at - _RETRY_CAP_MARGIN
+        return None
+
+    def _retry_cap_due_in(self) -> float:
+        if self._retry_call is None or (cap_at := self._retry_cap_at()) is None:
+            return math.inf
+        return cap_at - time.monotonic()
+
+    def _cut_short_retry_call_if_needed(self) -> None:
+        if self._retry_call is None or self._retry_cap_due_in() > 0:
+            return
+        call, self._retry_call = self._retry_call, None
+        self.process_log.warning("The retry policy is cut short; execution_timeout is about to stop the task")
+        try:
+            # The call answers with its fallback, and the Python sidecar is replaced.
+            self._sidecar_client.cancel(call, CUT_SHORT_ERROR)
+        except Exception:
+            self.process_log.exception("Failed to cut the retry policy short")
+
     def _call_sidecar(
         self,
         call: SidecarCall[ReplyT],
         then: Callable[[ReplyT], RequestResult],
         req_id: int,
+        on_finish: Callable[[], None] | None = None,
     ) -> ResponseSent:
         """
         Answer request ``req_id`` with ``then(reply)`` once the Python sidecar has run ``call``.
 
         The request loop keeps servicing the task while the call runs. A call that fails fails the request.
+        ``on_finish`` runs first, whichever way the call ends.
         """
 
         def answer(resp: BaseModel | None, error: ErrorResponse | None, **dump_opts: bool) -> None:
@@ -946,6 +994,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 )
 
         def finish(outcome: ReplyT | SidecarCallFailed) -> None:
+            if on_finish is not None:
+                on_finish()
             try:
                 if isinstance(outcome, SidecarCallFailed):
                     raise call.error_type(outcome.error)
@@ -1100,15 +1150,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         ti_context = self._stored_ti_context
         start_date = self._render_start_date
         if ti_context is None or start_date is None:
-            error = ErrorResponse(
-                error=ErrorType.GENERIC_ERROR,
-                detail={
-                    "status_code": None,
-                    "message": "The task has not started, so its template fields cannot render",
-                },
+            return self._answer_with_error(
+                req_id, "The task has not started, so its template fields cannot render"
             )
-            self.send_msg(None, request_id=req_id, error=error)
-            return ResponseSent.ALREADY_SENT
 
         def store(reply: RenderedValues) -> RequestResult:
             self._rendered_fields.update(reply.rendered_fields)
@@ -1126,6 +1170,52 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             ),
             store,
             req_id,
+        )
+
+    def _answer_with_error(self, req_id: int, message: str) -> ResponseSent:
+        error = ErrorResponse(error=ErrorType.GENERIC_ERROR, detail={"status_code": None, "message": message})
+        self.send_msg(None, request_id=req_id, error=error)
+        return ResponseSent.ALREADY_SENT
+
+    def _handle_evaluate_retry_policy(
+        self, msg: EvaluateRetryPolicy, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult | ResponseSent:
+        """
+        Have the Python sidecar evaluate the retry policy that the runtime's Dag names, on the task's error.
+
+        The supervisor knows every secret that the task used, so it masks the error before the sidecar sees
+        it, and the reason of the decision before the runtime does. A sidecar that cannot decide fails the
+        request, and the runtime treats the policy as not having decided. A call that passes its timeout
+        answers ``default``, and so does one that ``execution_timeout`` is about to cut short.
+        """
+        ti_context = self._stored_ti_context
+        start_date = self._render_start_date
+        if ti_context is None or start_date is None:
+            return self._answer_with_error(
+                req_id, "The task has not started, so its retry policy cannot be evaluated"
+            )
+        try:
+            call = SidecarEvaluateRetryPolicy(
+                error=_mask_lang_sdk_error(msg.error),
+                ref=msg.ref,
+                max_tries=ti_context.max_tries,
+                ti=cast("TaskInstance", self.ti),
+                dag_run=ti_context.dag_run,
+                start_date=start_date,
+                timeout_seconds=conf.getfloat("sdk", "retry_policy_timeout"),
+            )
+        except Exception as e:
+            self.process_log.exception("Failed to build the retry policy call", request_id=req_id)
+            self.send_msg(None, request_id=req_id, error=_build_request_error(e, ErrorType.GENERIC_ERROR))
+            return ResponseSent.ALREADY_SENT
+        self._retry_call = call
+
+        def forget_call() -> None:
+            if self._retry_call is call:
+                self._retry_call = None
+
+        return self._call_sidecar(
+            call, lambda reply: (_mask_retry_reason(reply), {}), req_id, on_finish=forget_call
         )
 
     def _handle_normalize_asset_uris(
@@ -1324,6 +1414,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 register_request_method(DeleteAssetStateStoreByName, _handle_delete_asset_state),
                 register_request_method(DeleteAssetStateStoreByUri, _handle_delete_asset_state),
                 register_request_method(DeleteXCom, _handle_delete_xcom),
+                register_request_method(EvaluateRetryPolicy, _handle_evaluate_retry_policy),
                 register_request_method(GetAssetStateStoreByName, _handle_get_asset_state),
                 register_request_method(GetAssetStateStoreByUri, _handle_get_asset_state),
                 register_request_method(GetXCom, _handle_get_xcom),
@@ -1363,6 +1454,22 @@ def _asset_state_key(msg: _AssetStateRequest) -> AssetStateKey:
     ):
         return AssetStateKey(name=msg.name)
     return AssetStateKey(uri=msg.uri)
+
+
+def _mask_lang_sdk_error(error: LangSdkError) -> LangSdkError:
+    """Mask the secrets that the supervisor knows in the message and stack of ``error``."""
+    return error.model_copy(
+        update={
+            "message": str(redact(error.message)),
+            "stack": None if error.stack is None else str(redact(error.stack)),
+        }
+    )
+
+
+def _mask_retry_reason(decision: RetryDecisionResult) -> RetryDecisionResult:
+    if decision.reason is None:
+        return decision
+    return decision.model_copy(update={"reason": str(redact(decision.reason))})
 
 
 def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
