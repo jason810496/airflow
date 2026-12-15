@@ -763,6 +763,34 @@ from ``onKill`` is logged and does not change how the task ends.
 
 A task function runs through the same steps, without these hooks.
 
+Using an operator that Python implements
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Leave out the class to use an operator of a Python provider. The Dag only names the Python class and its arguments, and
+a Python worker builds and runs the operator:
+
+.. code-block:: typescript
+
+    const S3CreateObjectOperator = defineProviderOperator<{ s3Key: string; data: string; expiresAt?: Date }>({
+      module: "airflow.providers.amazon.aws.operators.s3",
+      className: "S3CreateObjectOperator",
+      params: {
+        s3Key: { name: "s3_key", required: true },
+        data: { name: "data", required: true },
+        expiresAt: { name: "expires_at", format: "date-time" },
+      },
+      templateFields: ["s3_key", "data"],
+    });
+
+    const report = dag.task("build_report", async () => JSON.stringify({ total: 120 }))();
+    dag.task("write_report", S3CreateObjectOperator({ s3Key: "runs/{{ run_id }}.json", data: report }))();
+
+The task takes ``[operators] default_queue`` instead of the Dag's ``queue``, so it needs a worker that serves that queue
+and has the provider installed. Only an argument listed in ``templateFields`` takes the result of another task.
+Set ``format`` to ``"date-time"`` for an argument that takes a ``Date``, or to ``"duration-seconds"`` for one that
+takes a number of seconds for a Python ``timedelta``. The task cannot be mapped, and ``dag.task`` rejects
+``doXcomPush`` and ``returnsDagResult`` for it, because the Python worker does not apply them.
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 

@@ -38,7 +38,7 @@ import type { BaseOperator } from "./base-operator.js";
 import { brand, hasBrand } from "./brand.js";
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import type { JsonValue } from "./client-types.js";
-import type { Dag } from "./dag.js";
+import type { Dag, RecordedInputs, TaskSpec } from "./dag.js";
 import type { TaskContext } from "./task.js";
 
 /** What an operator may end the task with. */
@@ -127,6 +127,22 @@ export interface OperatorLifecycle {
   readonly templateFields: readonly string[];
 }
 
+/** One constructor argument of a provider operator, which the task's `_operator_kwargs` lists in parameter order. */
+export interface OperatorKwarg {
+  /** The Python argument name. */
+  readonly name: string;
+  /** The result of an upstream task, or a JSON value. A `Date` has become its ISO string. */
+  readonly value: RecordedInputs[string];
+  /** The `type` and `format` of a value that JSON has no type for, by which the Python worker converts it. */
+  readonly valueSchema?: Readonly<Record<string, JsonValue>>;
+}
+
+/** Task options an operator cannot apply, which `dag.task` rejects. */
+export interface UnsupportedOptions {
+  readonly names: readonly (keyof TaskSpec)[];
+  readonly reason: string;
+}
+
 // Carries an operator's argument and result types without carrying a value, as `TaskRef` does
 // for its return type. The argument is a parameter so that an operator of any argument type is
 // an `Operator<never, unknown>`.
@@ -164,6 +180,15 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
    * operator lifecycle in place of `execute`.
    */
   readonly lifecycle?: OperatorLifecycle;
+  /** @internal Set for a provider operator: its arguments by Python name, written as `_operator_kwargs`. */
+  readonly operatorKwargs?: readonly OperatorKwarg[];
+  /**
+   * @internal Set when Python implements the operator, so a Python worker runs the task. It takes the
+   * default queue, not the Dag's, and carries its arguments in `_operator_kwargs` only.
+   */
+  readonly runsInPython?: boolean;
+  /** @internal Task options the operator cannot apply. */
+  readonly unsupportedOptions?: UnsupportedOptions;
   /**
    * @internal The option that bounds how long it waits, which `dag.task` names when it rejects an
    * `executionTimeout`: the operator does not enforce that one.

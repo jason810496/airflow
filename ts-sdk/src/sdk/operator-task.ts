@@ -17,47 +17,96 @@
  * under the License.
  */
 
-// Declares an operator class under its Python class path, and builds the task a Dag adds from it.
-// The runtime runs the class through the operator lifecycle (`coordinator/lifecycle.ts`).
+// Declares an operator under its Python class path, and builds the task a Dag adds from it. With a
+// class, the runtime runs it through the operator lifecycle (`coordinator/lifecycle.ts`). Without
+// one, Python implements the operator, and the task only carries the class path and the arguments.
 
 import type { BaseOperator } from "./base-operator.js";
-import { isPlainRecord, isTaskRef, type TaskInputs } from "./dag.js";
-import { brandOperator, type Operator, type OperatorParams } from "./operator.js";
+import type { JsonValue } from "./client-types.js";
+import { findNestedTaskRef, isPlainRecord, isTaskRef, type TaskInputs } from "./dag.js";
+import { isMappedTaskRef } from "./mapping.js";
+import {
+  brandOperator,
+  type Operator,
+  type OperatorKwarg,
+  type UnsupportedOptions,
+} from "./operator.js";
+import { toPlainJson } from "./plain-json.js";
 
 // The arguments of an operator as one object, which is empty for an operator that takes none.
 type ArgsOf<TArgs extends object | void> = [TArgs] extends [void] ? Record<never, never> : TArgs;
 
-/** What names an operator class the way its Python counterpart is named. */
+/** How a Python value that JSON has no type for is written: a `datetime`, or a `timedelta` in seconds. */
+type ParamFormat = "date-time" | "duration-seconds";
+
+interface DeclaredParam {
+  readonly name: string;
+  readonly required?: boolean;
+  readonly format?: ParamFormat;
+}
+
+/** What names an operator the way its Python counterpart is named. */
 export interface ProviderOperatorMeta<TArgs extends object | void> {
   /** The Python module of the operator's class path. */
   readonly module: string;
   /** The Python class name of the operator's class path. */
   readonly className: string;
-  /** The Python argument name of each TypeScript argument. */
+  /**
+   * The Python argument name of each TypeScript argument. Set `format` to `"date-time"` for an
+   * argument that takes a `Date`, or to `"duration-seconds"` for one that takes a number of seconds
+   * for a Python `timedelta`.
+   */
   readonly params: {
-    readonly [K in keyof ArgsOf<TArgs>]-?: { readonly name: string; readonly required?: boolean };
+    readonly [K in keyof ArgsOf<TArgs>]-?: {
+      readonly name: string;
+      readonly required?: boolean;
+      readonly format?: ParamFormat;
+    };
   };
   /**
    * Python names of the arguments that are template fields. The Dag lists them as `template_fields`,
-   * and the runtime renders a value the call passed for one before `preExecute`.
+   * and Python renders a value the call passed for one before the operator runs.
    */
   readonly templateFields?: readonly string[];
+  /** Whether the operator is a sensor, so Airflow holds a task that reschedules until its next poke. */
+  readonly isSensor?: boolean;
+  /** Whether the operator skips its downstream tasks, as Python's `SkipMixin` does. */
+  readonly canSkipDownstream?: boolean;
+  /** The color of the task in the UI, as Python's `ui_color`. */
+  readonly uiColor?: string;
+  /** The label color of the task in the UI, as Python's `ui_fgcolor`. */
+  readonly uiFgcolor?: string;
 }
 
-/** A task an operator class backs, which `dag.task(taskId, operatorTask, options)` adds to a Dag. */
+/** A task an operator backs, which `dag.task(taskId, operatorTask, options)` adds to a Dag. */
 export type OperatorTask<TResult = unknown> = Operator<void, TResult>;
+
+/** The arguments of a provider operator: `TaskInputs`, where a `Date` also stands for a date-time argument. */
+type ProviderInputs<TArgs extends object | void> = {
+  [K in keyof ArgsOf<TArgs>]:
+    TaskInputs<ArgsOf<TArgs>>[K] | (Date extends ArgsOf<TArgs>[K] ? Date : never);
+};
 
 /**
  * What `defineProviderOperator` returns: call it with the task's arguments to get the task. An
  * argument is a value, or the result of an upstream task, which draws an edge as a task's input does.
  */
 export type ProviderOperator<TArgs extends object | void, TResult = unknown> =
-  object extends TaskInputs<ArgsOf<TArgs>>
-    ? (args?: TaskInputs<ArgsOf<TArgs>>) => OperatorTask<TResult>
-    : (args: TaskInputs<ArgsOf<TArgs>>) => OperatorTask<TResult>;
+  object extends ProviderInputs<TArgs>
+    ? (args?: ProviderInputs<TArgs>) => OperatorTask<TResult>
+    : (args: ProviderInputs<TArgs>) => OperatorTask<TResult>;
+
+// A Python worker builds the operator from its arguments, and applies no other setting of the task.
+const PYTHON_PROVIDER_UNSUPPORTED_OPTIONS: UnsupportedOptions = {
+  names: ["doXcomPush", "returnsDagResult"],
+  reason:
+    "the Python worker builds the operator from its arguments and applies no other task setting",
+};
 
 /**
- * Declare an operator class, and get the function that builds its tasks.
+ * Declare an operator, and get the function that builds its tasks.
+ *
+ * With a class that extends `BaseOperator`, TypeScript implements the operator:
  *
  * ```ts
  * const ScaleOperator = defineProviderOperator<ScaleArgs, number>(
@@ -72,44 +121,83 @@ export type ProviderOperator<TArgs extends object | void, TResult = unknown> =
  * dag.task("scale", ScaleOperator({ base: produce, factor: 7 }))();
  * ```
  *
+ * Without a class, Python implements it, and a Python worker runs the task. Only the result of a
+ * task can be passed as a whole argument, and only for a template field:
+ *
+ * ```ts
+ * const S3CreateObjectOperator = defineProviderOperator<S3CreateObjectArgs>({
+ *   module: "airflow.providers.amazon.aws.operators.s3",
+ *   className: "S3CreateObjectOperator",
+ *   params: { s3Key: { name: "s3_key", required: true }, data: { name: "data", required: true } },
+ *   templateFields: ["s3_key", "data"],
+ * });
+ * ```
+ *
  * The task takes its arguments here, not from the factory `dag.task` returns, which is called with
  * none. Its serialized `task_type` is `className`, and the arguments are bound to it by name.
  */
 export function defineProviderOperator<TArgs extends object | void, TResult = unknown>(
   meta: ProviderOperatorMeta<TArgs>,
-  operator: new () => BaseOperator<TArgs, TResult>,
+  operator?: new () => BaseOperator<TArgs, TResult>,
 ): ProviderOperator<TArgs, TResult> {
   const declared = readMeta(meta);
-  if (typeof operator !== "function") {
+  if (operator !== undefined && typeof operator !== "function") {
     throw new Error(
-      `defineProviderOperator(...) for "${declared.className}" needs the operator class as its second argument`,
+      `defineProviderOperator(...) for "${declared.className}" needs the operator class as its second ` +
+        "argument, or none to bind an operator that Python implements",
     );
   }
   const { className, module, params, templateFields } = declared;
-  const build = (args?: TaskInputs<ArgsOf<TArgs>>): OperatorTask<TResult> =>
-    brandOperator<OperatorTask<TResult>>({
+  const build = (args?: TaskInputs<ArgsOf<TArgs>>): OperatorTask<TResult> => {
+    const call = readCall(declared, args, operator !== undefined);
+    return brandOperator<OperatorTask<TResult>>({
       operatorName: className,
       taskType: className,
       requiresTaskId: true,
       label: className,
       taskIdExample: `dag.task("my_task", ${className}({ ... }))`,
       takesNoInputs: true,
-      boundInputs: readCall(declared, args),
-      lifecycle: { create: () => new operator(), params, templateFields },
-      serialize: () => ({ _task_module: module, template_fields: [...templateFields] }),
-      // A class-backed task runs through the lifecycle, which the runtime picks before `execute`.
+      boundInputs: call.inputs,
+      operatorKwargs: call.kwargs,
+      ...(declared.canSkipDownstream && { canSkipDownstream: true }),
+      ...(operator
+        ? { lifecycle: { create: () => new operator(), params, templateFields } }
+        : { runsInPython: true, unsupportedOptions: PYTHON_PROVIDER_UNSUPPORTED_OPTIONS }),
+      serialize: () => ({
+        _task_module: module,
+        template_fields: [...templateFields],
+        ...(declared.isSensor && { _is_sensor: true }),
+        ...(declared.uiColor !== undefined && { ui_color: declared.uiColor }),
+        ...(declared.uiFgcolor !== undefined && { ui_fgcolor: declared.uiFgcolor }),
+      }),
+      // A runtime reaches `execute` for a task it cannot run: a class-backed one runs through the
+      // lifecycle, and a Python-implemented one runs on a Python worker.
       execute: (op) =>
-        Promise.resolve(op.fail(`${className} runs through the operator lifecycle, not execute()`)),
+        Promise.resolve(
+          op.fail(
+            operator
+              ? `${className} runs through the operator lifecycle, not execute()`
+              : `${className} is implemented in Python, so a Python worker has to run it; ` +
+                  "do not route its queue to a TypeScript coordinator",
+          ),
+        ),
     });
+  };
   return build as ProviderOperator<TArgs, TResult>;
 }
 
 interface DeclaredOperator {
   readonly module: string;
   readonly className: string;
-  readonly params: OperatorParams;
+  readonly params: Readonly<Record<string, DeclaredParam>>;
   readonly templateFields: readonly string[];
+  readonly isSensor: boolean;
+  readonly canSkipDownstream: boolean;
+  readonly uiColor?: string;
+  readonly uiFgcolor?: string;
 }
+
+const PARAM_FORMATS: readonly unknown[] = ["date-time", "duration-seconds"];
 
 function readMeta(meta: unknown): DeclaredOperator {
   if (!isPlainRecord(meta)) {
@@ -125,7 +213,7 @@ function readMeta(meta: unknown): DeclaredOperator {
   const label = `defineProviderOperator(...) meta of "${className}"`;
   if (!isPlainRecord(params)) throw new Error(`${label} needs params, an object keyed by argument`);
   const pythonNames = new Set<string>();
-  const declaredParams: Record<string, { readonly name: string; readonly required?: boolean }> = {};
+  const declaredParams: Record<string, DeclaredParam> = {};
   for (const [argument, param] of Object.entries(params)) {
     const name = isPlainRecord(param) ? param["name"] : undefined;
     if (typeof name !== "string" || name.length === 0) {
@@ -135,9 +223,18 @@ function readMeta(meta: unknown): DeclaredOperator {
       throw new Error(`${label} gives two arguments the Python name "${name}"`);
     }
     pythonNames.add(name);
-    declaredParams[argument] = Object.freeze(
-      isPlainRecord(param) && param["required"] === true ? { name, required: true } : { name },
-    );
+    const { required, format } = param as Record<string, unknown>;
+    if (format !== undefined && !PARAM_FORMATS.includes(format)) {
+      throw new Error(
+        `${label} gives argument "${argument}" the format ${JSON.stringify(format)}; ` +
+          'it is "date-time" or "duration-seconds"',
+      );
+    }
+    declaredParams[argument] = Object.freeze({
+      name,
+      ...(required === true && { required: true }),
+      ...(format !== undefined && { format: format as ParamFormat }),
+    });
   }
   if (
     !Array.isArray(templateFields) ||
@@ -148,35 +245,112 @@ function readMeta(meta: unknown): DeclaredOperator {
         `the names are ${[...pythonNames].join(", ") || "(none)"}`,
     );
   }
+  for (const flag of ["isSensor", "canSkipDownstream"] as const) {
+    if (meta[flag] !== undefined && typeof meta[flag] !== "boolean") {
+      throw new Error(`${label} needs ${flag} to be a boolean`);
+    }
+  }
+  for (const color of ["uiColor", "uiFgcolor"] as const) {
+    if (meta[color] !== undefined && typeof meta[color] !== "string") {
+      throw new Error(`${label} needs ${color} to be a string`);
+    }
+  }
   return {
     module,
     className,
     params: Object.freeze(declaredParams),
     templateFields: [...(templateFields as string[])],
+    isSensor: meta["isSensor"] === true,
+    canSkipDownstream: meta["canSkipDownstream"] === true,
+    ...(typeof meta["uiColor"] === "string" && { uiColor: meta["uiColor"] }),
+    ...(typeof meta["uiFgcolor"] === "string" && { uiFgcolor: meta["uiFgcolor"] }),
   };
 }
 
-/** The arguments a task is called with: a plain copy, with an omitted optional argument left out. */
-function readCall(declared: DeclaredOperator, args: unknown): Record<string, unknown> {
-  const { className, params } = declared;
+interface ReadCall {
+  /** What the Dag wires, by TypeScript name: an upstream result or a JSON value. */
+  readonly inputs: Record<string, OperatorKwarg["value"]>;
+  /** The same arguments by Python name, in the order `params` declares them. */
+  readonly kwargs: readonly OperatorKwarg[];
+}
+
+/**
+ * The arguments a task is called with, checked and copied. An omitted optional argument is left
+ * out. A `Date` is written as its ISO string, and the Python worker reads it back by the argument's
+ * `format`.
+ */
+function readCall(declared: DeclaredOperator, args: unknown, hasClass: boolean): ReadCall {
+  const { className, params, templateFields } = declared;
   if (args === undefined) args = {};
   // A reference is a plain object too, so `Scale(produce)` would otherwise read as a map of arguments.
   if (!isPlainRecord(args) || isTaskRef(args)) {
     throw new Error(`${className}(...) takes one object naming its arguments`);
   }
-  const inputs: Record<string, unknown> = {};
-  for (const [argument, value] of Object.entries(args)) {
+  for (const argument of Object.keys(args)) {
     if (!Object.hasOwn(params, argument)) {
       throw new Error(
         `Unknown argument "${argument}" for ${className}(...); it takes ${Object.keys(params).join(", ") || "none"}`,
       );
     }
-    if (value !== undefined) inputs[argument] = value;
   }
-  for (const [argument, { required }] of Object.entries(params)) {
-    if (required === true && !Object.hasOwn(inputs, argument)) {
-      throw new Error(`${className}(...) needs the argument "${argument}"`);
+  const inputs: Record<string, OperatorKwarg["value"]> = {};
+  const kwargs: OperatorKwarg[] = [];
+  for (const [argument, param] of Object.entries(params)) {
+    const value = args[argument];
+    if (value === undefined) {
+      if (param.required === true) {
+        throw new Error(`${className}(...) needs the argument "${argument}"`);
+      }
+      continue;
     }
+    const where = `${className}(...) argument "${argument}"`;
+    let kwarg: Pick<OperatorKwarg, "value" | "valueSchema">;
+    if (isMappedTaskRef(value)) {
+      if (!hasClass) {
+        throw new Error(`${where} was given the result of a mapped task, which Python cannot take`);
+      }
+      kwarg = { value };
+    } else if (isTaskRef(value)) {
+      if (!hasClass && !templateFields.includes(param.name)) {
+        throw new Error(
+          `${where} was given the result of task "${value.taskId}", but "${param.name}" is not a ` +
+            "template field, so Python cannot take a task result for it",
+        );
+      }
+      kwarg = { value };
+    } else if (findNestedTaskRef(value, new WeakSet())) {
+      // `dag.task` rejects it where it wires the inputs, and names the task.
+      kwarg = { value: value as JsonValue };
+    } else {
+      kwarg = readLiteral(where, param, value, hasClass);
+    }
+    inputs[argument] = kwarg.value;
+    kwargs.push({ name: param.name, ...kwarg });
   }
-  return inputs;
+  return { inputs, kwargs };
+}
+
+function readLiteral(
+  where: string,
+  param: DeclaredParam,
+  value: unknown,
+  hasClass: boolean,
+): Pick<OperatorKwarg, "value" | "valueSchema"> {
+  if (value instanceof Date) {
+    if (param.format !== "date-time") {
+      throw new TypeError(`${where} is a Date, but its params entry has no format "date-time"`);
+    }
+    if (hasClass) {
+      throw new TypeError(
+        `${where} is a Date, which only an operator that Python implements takes`,
+      );
+    }
+    if (Number.isNaN(value.getTime())) throw new TypeError(`${where} is an invalid Date`);
+    return { value: value.toISOString(), valueSchema: { type: "string", format: "date-time" } };
+  }
+  const json: JsonValue = toPlainJson(value, where);
+  if (param.format === "duration-seconds" && typeof json === "number") {
+    return { value: json, valueSchema: { type: "number", format: "duration-seconds" } };
+  }
+  return { value: json };
 }

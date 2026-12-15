@@ -61,6 +61,7 @@ import {
 } from "../sdk/dag.js";
 import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
 import { getSourceNode, isMappedTaskRef, type SourceNode } from "../sdk/mapping.js";
+import type { OperatorKwarg } from "../sdk/operator.js";
 import type { Param, Params } from "../sdk/params.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 import { serializeSensorSettings } from "../sdk/sensor-settings.js";
@@ -329,9 +330,20 @@ function serializeTask(
     }
     Object.assign(data, record.operator.serialize?.(label));
   }
-  const bindings =
-    mapping === undefined ? serializeArgBindings(inputs, label) : serializeMappedBindings(mapping);
+  // A task that Python runs carries its arguments in `_operator_kwargs` alone, where Python reads them.
+  const bindings = record.operator?.runsInPython
+    ? undefined
+    : mapping === undefined
+      ? serializeArgBindings(inputs, label)
+      : serializeMappedBindings(mapping);
   if (bindings) data["_arg_bindings"] = bindings;
+  if (record.operator?.operatorKwargs) {
+    data["_operator_kwargs"] = serializeOperatorKwargs(
+      record.operator.operatorKwargs,
+      record.operator.runsInPython === true,
+      label,
+    );
+  }
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   // The trigger rule and `on_failure_fail_dagrun` of a teardown come from its spec.
@@ -347,7 +359,8 @@ function serializeTask(
   }
   applySchemaFields(
     data,
-    withDagQueue(record.spec, dagQueue),
+    // A task that Python runs takes the default queue, since no coordinator serves its Python operator.
+    withDagQueue(record.spec, record.operator?.runsInPython ? undefined : dagQueue),
     TASK_FIELD_RULES,
     label,
     partialKwargs,
@@ -520,16 +533,42 @@ function serializeArgBindings(
   if (inputs === undefined) return undefined;
   const entries = Object.entries(inputs);
   if (entries.length === 0) return undefined;
-  return entries.map(([name, value]): SerializedValue => {
-    // Core turns the xcom read of any other loop task into a sequence. A mapped task's instances
-    // are one already, so it is written as one.
-    if (isTaskRef(value)) {
-      const kind = isMappedTaskRef(getAllIterationsRead(value)) ? "sequence" : "xcom";
-      return { name, kind, task_id: value.taskId };
+  return entries.map(([name, value]) => bindInput(name, value, label));
+}
+
+/** One input as a binding: an upstream task's result, or a literal. */
+function bindInput(name: string, value: unknown, label: string): Record<string, SerializedValue> {
+  // Core turns the xcom read of any other loop task into a sequence. A mapped task's instances
+  // are one already, so it is written as one.
+  if (isTaskRef(value)) {
+    const kind = isMappedTaskRef(getAllIterationsRead(value)) ? "sequence" : "xcom";
+    return { name, kind, task_id: value.taskId };
+  }
+  // A mapped task read whole is a reduce: every instance's result, as a lazy sequence.
+  if (isMappedTaskRef(value)) return { name, kind: "sequence", task_id: value.taskId };
+  return { name, kind: "literal", value: toPlainJson(value, `Input "${name}" of ${label}`) };
+}
+
+/**
+ * The constructor arguments of a provider operator, in the order its params declare them, keyed by
+ * the Python argument name. A value JSON has no type for carries the `value_schema` that tells the
+ * Python worker how to convert it. A worker builds a Python operator from `xcom` and `literal`
+ * bindings only, so a sequence is refused.
+ */
+function serializeOperatorKwargs(
+  kwargs: readonly OperatorKwarg[],
+  runsInPython: boolean,
+  label: string,
+): SerializedValue[] {
+  return kwargs.map(({ name, value, valueSchema }) => {
+    const binding = bindInput(name, value, label);
+    if (runsInPython && binding["kind"] === "sequence") {
+      throw new Error(
+        `Argument "${name}" of ${label} reads every iteration of a loop, ` +
+          "which Python cannot take as an operator argument",
+      );
     }
-    // A mapped task read whole is a reduce: every instance's result, as a lazy sequence.
-    if (isMappedTaskRef(value)) return { name, kind: "sequence", task_id: value.taskId };
-    return { name, kind: "literal", value: toPlainJson(value, `Input "${name}" of ${label}`) };
+    return valueSchema === undefined ? binding : { ...binding, value_schema: valueSchema };
   });
 }
 

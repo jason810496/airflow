@@ -328,12 +328,9 @@ describe("defineProviderOperator", () => {
       ).toThrow('Input "message" of task "echo" holds a reference to "produce"');
     });
 
-    it("rejects a value JSON cannot carry when the Dag is serialized", () => {
-      const dag = new Dag("d");
-      dag.task("echo", EchoOperator({ message: new Date(0) as unknown as string }))();
-
-      expect(() => serialize(dag)).toThrow(
-        /Input "message" of task "echo" of Dag "d" holds a Date/,
+    it("rejects a value JSON cannot carry", () => {
+      expect(() => EchoOperator({ message: new Map() as unknown as string })).toThrow(
+        /EchoOperator\(\.\.\.\) argument "message" holds a Map/,
       );
     });
   });

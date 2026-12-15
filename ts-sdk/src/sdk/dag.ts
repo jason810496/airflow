@@ -772,7 +772,7 @@ function isLabelledNode(value: unknown): boolean {
  * TypeScript rejects that for a well-typed argument, so this catches the `any`,
  * the cast and the plain-JavaScript caller.
  */
-function findNestedTaskRef(
+export function findNestedTaskRef(
   value: unknown,
   seen: WeakSet<object>,
 ): { readonly taskId: string } | undefined {
@@ -1617,6 +1617,14 @@ export class Dag {
     const sensor = this.#sensorOf(taskId, operator, declaredSensor, split?.settings ?? {});
     const declaredSpec = this.#taskSpecOf(taskId, (split?.taskOptions ?? options) as TaskOptions);
     const spec = this.#applyRole(taskId, declaredSpec, role);
+    const unsupported = operator?.unsupportedOptions;
+    const unapplied = unsupported?.names.find((name) => declaredSpec[name] !== undefined);
+    if (unsupported !== undefined && unapplied !== undefined) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" is a ${operator!.label ?? operator!.operatorName} ` +
+          `task, which does not apply ${unapplied}: ${unsupported.reason}`,
+      );
+    }
     if (
       operator?.executionTimeoutAlternative !== undefined &&
       spec.executionTimeout !== undefined

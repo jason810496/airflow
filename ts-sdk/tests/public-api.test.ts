@@ -337,6 +337,29 @@ describe("public API", () => {
     >();
   });
 
+  it("binds an operator that Python implements when defineProviderOperator is given no class", () => {
+    interface ListArgs {
+      readonly bucket: string;
+      readonly since?: Date;
+    }
+    const ListOperator = defineProviderOperator<ListArgs, string[]>({
+      module: "airflow.providers.amazon.aws.operators.s3",
+      className: "S3ListOperator",
+      params: {
+        bucket: { name: "bucket", required: true },
+        since: { name: "since", format: "date-time" },
+      },
+      templateFields: ["bucket"],
+      isSensor: false,
+    });
+
+    expectTypeOf(ListOperator).toEqualTypeOf<ProviderOperator<ListArgs, string[]>>();
+    const dag = new Dag("python_operator_api_dag");
+    const listed = dag.task("list", ListOperator({ bucket: "reports", since: new Date(0) }))();
+    expectTypeOf(listed).toEqualTypeOf<TaskRef<string[]>>();
+    expect(dag.taskIds).toEqual(["list"]);
+  });
+
   it("exports BaseSensor with the poke result and the sensor settings", () => {
     class ReportReady extends BaseSensor<{ path: string }, string> {
       override settings(): SensorSettings {
