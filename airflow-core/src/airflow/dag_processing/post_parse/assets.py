@@ -30,6 +30,9 @@ from typing import Any
 import attrs
 
 from airflow.configuration import conf
+from airflow.dag_processing.post_parse.builders.envelope import KWARGS
+from airflow.dag_processing.post_parse.builders.mappers import MAPPER_CONFIG, PARTITIONED_ASSET_TIMETABLE
+from airflow.dag_processing.post_parse.builders.timetables import ASSET_TIMETABLES
 from airflow.serialization.enums import DagAttributeTypes, Encoding
 
 _TYPE = Encoding.TYPE.value
@@ -65,17 +68,13 @@ def iter_declared_assets(dag: dict[str, Any]) -> Iterator[DeclaredAsset]:
     """
     Yield each concrete asset the Dag schedules on or declares as a task inlet or outlet.
 
-    *dag* is the ``dag`` object of the Dag data. It reads the stored shape of a timetable, which is an
-    envelope with the asset condition and the partition mapper config in its ``__var``. A reference or an
-    alias has no URI to normalize, so it is not yielded.
+    *dag* is the ``dag`` object of the Dag data. It reads a timetable in the stored form, an envelope with the
+    asset condition and the partition mapper config in its ``__var``, and in the form an SDK writes, an
+    envelope with them in its ``__kwargs``. A reference or an alias has no URI to normalize, so it is not
+    yielded.
     """
-    timetable = dag.get("timetable")
-    if isinstance(timetable, dict) and isinstance(var := timetable.get(_VAR), dict):
-        base = f"/timetable/{_VAR}"
-        yield from _condition_assets(var.get("asset_condition"), f"{base}/asset_condition")
-        for index, pair in enumerate(var.get("partition_mapper_config") or ()):
-            if isinstance(pair, (list, tuple)) and pair:
-                yield from _condition_assets(pair[0], f"{base}/partition_mapper_config/{index}/0")
+    if isinstance(timetable := dag.get("timetable"), dict):
+        yield from _timetable_assets(timetable)
     for position, encoded in enumerate(dag.get("tasks") or ()):
         task = encoded[_VAR]
         # A mapped task keeps its inlets and outlets in its partial arguments.
@@ -86,6 +85,29 @@ def iter_declared_assets(dag: dict[str, Any]) -> Iterator[DeclaredAsset]:
             for index, item in enumerate(ports.get(port) or ()):
                 if _is_wrapped_asset(item):
                     yield DeclaredAsset(f"{base}/{port}/{index}/{_VAR}", item[_VAR])
+
+
+def _timetable_assets(timetable: dict[str, Any]) -> Iterator[DeclaredAsset]:
+    if isinstance(var := timetable.get(_VAR), dict):
+        base = f"/timetable/{_VAR}"
+        yield from _condition_assets(var.get("asset_condition"), f"{base}/asset_condition")
+        yield from _mapper_config_assets(
+            var.get("partition_mapper_config"), f"{base}/partition_mapper_config"
+        )
+    kwargs = timetable.get(KWARGS)
+    if isinstance(kwargs, dict) and timetable.get(_TYPE) in ASSET_TIMETABLES:
+        base = f"/timetable/{KWARGS}"
+        yield from _condition_assets(kwargs.get("assets"), f"{base}/assets")
+        if timetable[_TYPE] == PARTITIONED_ASSET_TIMETABLE:
+            yield from _mapper_config_assets(kwargs.get(MAPPER_CONFIG), f"{base}/{MAPPER_CONFIG}")
+
+
+def _mapper_config_assets(pairs: Any, location: str) -> Iterator[DeclaredAsset]:
+    if not isinstance(pairs, (list, tuple)):
+        return
+    for index, pair in enumerate(pairs):
+        if isinstance(pair, (list, tuple)) and pair:
+            yield from _condition_assets(pair[0], f"{location}/{index}/0")
 
 
 def iter_watcher_triggers(dag: dict[str, Any]) -> Iterator[DeclaredWatcherTrigger]:

@@ -79,6 +79,8 @@ FEATURES = frozenset(
         "setup_teardown",
         "derived_gate_names",
         "params",
+        "assets",
+        "asset_watchers",
     }
 )
 
