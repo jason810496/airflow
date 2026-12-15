@@ -1,0 +1,114 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Language SDK provider operator spec",
+    "description": "The operators and sensors of one provider that a language SDK can express, with a JSON Schema of the constructor arguments JSON can carry. Written to providers/<provider>/operator-spec.json by scripts/ci/lang_sdk_providers/generate_operator_specs.py. A language SDK generates its provider bindings from it.",
+    "$comment": "See ADR-0025, Python provider operators in Lang SDK Dags.",
+    "type": "object",
+    "properties": {
+        "spec_version": {
+            "description": "Version of this format, as major.minor. A language SDK generator rejects a major version it does not know.",
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+$"
+        },
+        "package": {
+            "description": "Distribution that holds the operators, such as apache-airflow-providers-amazon.",
+            "type": "string"
+        },
+        "version": {
+            "description": "Version of the distribution the spec was read from.",
+            "type": "string"
+        },
+        "operators": {
+            "description": "The operators by Python class path.",
+            "type": "object",
+            "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"},
+            "additionalProperties": {"$ref": "#/definitions/operator"}
+        }
+    },
+    "required": ["spec_version", "package", "version", "operators"],
+    "additionalProperties": false,
+    "definitions": {
+        "operator": {
+            "type": "object",
+            "properties": {
+                "is_sensor": {"type": "boolean"},
+                "can_skip_downstream": {
+                    "description": "Whether the operator can skip its downstream tasks, such as a branch operator.",
+                    "type": "boolean"
+                },
+                "ui_color": {"type": "string"},
+                "ui_fgcolor": {"type": "string"},
+                "template_fields": {
+                    "description": "Names of the templated arguments and attributes, sorted.",
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "uniqueItems": true
+                },
+                "args": {
+                    "description": "The constructor arguments that JSON can carry, without the arguments every task takes.",
+                    "allOf": [{"$ref": "#/definitions/schema"}],
+                    "required": ["type", "properties"],
+                    "properties": {"type": {"const": "object"}}
+                }
+            },
+            "required": ["is_sensor", "can_skip_downstream", "template_fields", "args"],
+            "additionalProperties": false
+        },
+        "json_type": {
+            "enum": ["string", "number", "integer", "boolean", "array", "object", "null"]
+        },
+        "schema": {
+            "description": "The JSON Schema keywords a spec uses. A language SDK generator maps each of them.",
+            "type": "object",
+            "properties": {
+                "type": {
+                    "oneOf": [
+                        {"$ref": "#/definitions/json_type"},
+                        {
+                            "type": "array",
+                            "items": {"$ref": "#/definitions/json_type"},
+                            "minItems": 2,
+                            "uniqueItems": true
+                        }
+                    ]
+                },
+                "format": {
+                    "description": "date-time is a string, duration-seconds a number of seconds. Both are kept only at the top of an argument.",
+                    "enum": ["date-time", "duration-seconds"]
+                },
+                "enum": {
+                    "type": "array",
+                    "items": {"type": ["string", "integer", "boolean", "null"]},
+                    "minItems": 1
+                },
+                "default": {
+                    "description": "Python default, when JSON can carry it and it is not None."
+                },
+                "items": {"$ref": "#/definitions/schema"},
+                "prefixItems": {
+                    "type": "array",
+                    "items": {"$ref": "#/definitions/schema"},
+                    "minItems": 1
+                },
+                "minItems": {"type": "integer", "minimum": 0},
+                "maxItems": {"type": "integer", "minimum": 0},
+                "properties": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/definitions/schema"}
+                },
+                "required": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "uniqueItems": true
+                },
+                "additionalProperties": {"$ref": "#/definitions/schema"},
+                "anyOf": {
+                    "type": "array",
+                    "items": {"$ref": "#/definitions/schema"},
+                    "minItems": 2
+                }
+            },
+            "additionalProperties": false
+        }
+    }
+}

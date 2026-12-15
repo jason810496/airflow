@@ -567,6 +567,21 @@ repos:
         additional_dependencies: ['PyYAML>=6.0', 'rich>=13.6.0']
         pass_filenames: false
         require_serial: true
+      - id: generate-lang-sdk-operator-specs
+        name: Generate the operator specs that language SDKs build their provider bindings from
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: Reads each provider in its own uv environment, so the first run installs the provider
+        entry: ./scripts/ci/lang_sdk_providers/generate_operator_specs.py --allow-list amazon,common.ai
+        language: python
+        files: >
+          (?x)
+          ^providers/(amazon|common/ai)/provider\.yaml$|
+          ^providers/(amazon|common/ai)/src/airflow/providers/.*/(operators|sensors)/[^/]+\.py$|
+          ^airflow-core/src/airflow/lang_sdk_provider_operators\.schema\.json$|
+          ^scripts/ci/lang_sdk_providers/generate_operator_specs\.py$
+        pass_filenames: false
+        require_serial: true
       - id: check-go-example-mod-tidy
         name: Check lang-SDK Go example module is tidy against the Go SDK
         env:

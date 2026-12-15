@@ -682,6 +682,9 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+            # A scripts test checks the provider operator specs against their schema and their provider.
+            r"^providers/.*/operator-spec\.json$",
+            r"^airflow-core/src/airflow/lang_sdk_provider_operators\.schema\.json$",
         ],
         FileGroupForCi.PREK_FILES: [
             r"^scripts/ci/prek",

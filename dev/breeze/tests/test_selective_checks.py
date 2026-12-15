@@ -1589,6 +1589,14 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Run ts-sdk unit tests when the lock file changes",
         ),
         pytest.param(
+            ("providers/amazon/operator-spec.json",),
+            {
+                "run-scripts-tests": "true",
+                "run-ts-sdk-tests": "false",
+            },
+            id="Run scripts tests when a provider operator spec changes",
+        ),
+        pytest.param(
             ("ts-sdk/docs/package.json",),
             {
                 "run-ts-sdk-tests": "false",

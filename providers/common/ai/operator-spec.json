@@ -1,0 +1,302 @@
+{
+  "spec_version": "1.0",
+  "package": "apache-airflow-providers-common-ai",
+  "version": "1.3.0",
+  "operators": {
+    "airflow.providers.common.ai.operators.agent.AgentOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["agent_params", "fallback_conn_ids", "llm_conn_id", "message_history", "model_id", "prompt", "system_prompt", "usage_limits"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "prompt": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "fallback_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "system_prompt": {"type": "string", "default": ""},
+          "enable_tool_logging": {"type": "boolean", "default": true},
+          "agent_params": {"type": ["object", "null"]},
+          "usage_limits": {"type": ["object", "null"]},
+          "durable": {"type": ["boolean", "null"]},
+          "cache_prompt": {"type": "boolean", "default": true},
+          "message_history": {"type": ["string", "null"]},
+          "emit_message_history": {"type": ["boolean", "null"]},
+          "enable_hitl_review": {"type": "boolean", "default": false},
+          "max_hitl_iterations": {"type": "integer", "default": 5},
+          "hitl_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "hitl_poll_interval": {"type": "number", "default": 10.0},
+          "hitl_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]},
+          "fail_on_reject": {"type": "boolean", "default": true},
+          "ignore_downstream_trigger_rules": {"type": "boolean", "default": false},
+          "serialize_output": {"type": "boolean", "default": false},
+          "tool_approval_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "on_tool_approval_timeout": {"type": "string", "enum": ["fail", "deny"], "default": "fail"},
+          "tool_approval_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]}
+        },
+        "required": ["prompt", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.document_loader.DocumentLoaderOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["file_extensions", "file_type", "metadata_fields", "parser", "source_conn_id", "source_path"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "source_path": {"type": ["string", "null"]},
+          "source_conn_id": {"type": ["string", "null"]},
+          "file_type": {"type": ["string", "null"]},
+          "parser": {"type": "string", "default": "auto"},
+          "file_extensions": {"type": ["array", "null"], "items": {"type": "string"}},
+          "metadata_fields": {"type": ["object", "null"]},
+          "encoding": {"type": "string", "default": "utf-8"},
+          "encoding_errors": {"type": "string", "default": "strict"},
+          "json_text_field": {"type": ["string", "null"]},
+          "on_empty_page": {"type": "string", "enum": ["skip", "keep", "fail"], "default": "skip"},
+          "on_file_error": {"type": "string", "enum": ["raise", "fail", "skip"], "default": "raise"},
+          "content_hash": {"type": "boolean", "default": false}
+        }
+      }
+    },
+    "airflow.providers.common.ai.operators.llamaindex_embedding.LlamaIndexEmbeddingOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["documents", "embed_conn_id", "embed_model", "embedding_kwargs", "llm_conn_id", "persist_conn_id", "persist_dir"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "documents": {"type": "array", "items": {"type": "object"}},
+          "embed_model": {"type": ["string", "null"]},
+          "llm_conn_id": {"type": ["string", "null"]},
+          "embed_conn_id": {"type": ["string", "null"]},
+          "embedding_kwargs": {"type": ["object", "null"]},
+          "chunk_size": {"type": "integer", "default": 512},
+          "chunk_overlap": {"type": "integer", "default": 50},
+          "excluded_metadata_keys": {"type": "array", "items": {"type": "string"}, "default": ["content_sha256", "file_size", "has_text", "document_id"]},
+          "persist_dir": {"type": ["string", "null"]},
+          "persist_conn_id": {"type": ["string", "null"]},
+          "durable": {"type": "boolean", "default": false},
+          "durable_batch_size": {"type": "integer", "default": 100},
+          "return_vectors": {"type": ["boolean", "null"]}
+        },
+        "required": ["documents"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llamaindex_retrieval.LlamaIndexRetrievalOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["embed_conn_id", "embed_model", "embedding_kwargs", "index_persist_dir", "llm_conn_id", "persist_conn_id", "query"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string"},
+          "index_persist_dir": {"type": ["string", "null"]},
+          "persist_conn_id": {"type": ["string", "null"]},
+          "embed_model": {"type": ["string", "null"]},
+          "llm_conn_id": {"type": ["string", "null"]},
+          "embed_conn_id": {"type": ["string", "null"]},
+          "embedding_kwargs": {"type": ["object", "null"]},
+          "top_k": {"type": "integer", "default": 5}
+        },
+        "required": ["query"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llm.LLMOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["fallback_conn_ids", "llm_conn_id", "model_id", "model_settings", "prompt", "system_prompt", "usage_limits"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "prompt": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "fallback_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "system_prompt": {"type": "string", "default": ""},
+          "model_settings": {"type": ["object", "null"], "properties": {"max_tokens": {"type": "integer"}, "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"}, "timeout": {"type": "number"}, "request_timeout": {"type": "number"}, "first_event_timeout": {"type": "number"}, "framing_announcement": {"type": "string", "enum": ["always", "when_needed", "never"]}, "max_retries": {"type": "integer"}, "parallel_tool_calls": {"type": "boolean"}, "tool_choice": {"anyOf": [{"type": "string", "enum": ["none", "required", "auto"]}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}, "seed": {"type": "integer"}, "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"}, "logit_bias": {"type": "object", "additionalProperties": {"type": "integer"}}, "stop_sequences": {"type": "array", "items": {"type": "string"}}, "extra_headers": {"type": "object", "additionalProperties": {"type": "string"}}, "thinking": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]}]}, "thinking_summary": {"type": "boolean"}, "citations": {"type": "boolean"}, "cache": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, {"type": "object", "properties": {"retention": {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, "messages": {"type": "boolean"}}}]}, "service_tier": {"type": "string", "enum": ["auto", "default", "flex", "priority"]}, "extra_body": {}}},
+          "output_retries": {"type": ["integer", "null"]},
+          "usage_limits": {"type": ["object", "null"]},
+          "require_approval": {"type": "boolean", "default": false},
+          "approval_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "on_approval_timeout": {"type": "string", "enum": ["fail", "approve", "reject"], "default": "fail"},
+          "allow_modifications": {"type": "boolean", "default": false},
+          "approval_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]},
+          "fail_on_reject": {"type": "boolean", "default": true},
+          "ignore_downstream_trigger_rules": {"type": "boolean", "default": false},
+          "serialize_output": {"type": "boolean", "default": false}
+        },
+        "required": ["prompt", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llm_batch.LLMBatchOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["llm_conn_id", "model_id", "request_params", "requests", "result_path", "system_prompt"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "requests": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "array", "items": {"type": "object", "properties": {"prompt": {"type": "string"}, "model": {"type": ["string", "null"]}, "system_prompt": {"type": ["string", "null"]}, "max_tokens": {"type": ["integer", "null"]}, "params": {"type": "object"}}}}]},
+          "result_path": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "system_prompt": {"type": "string", "default": ""},
+          "max_tokens": {"type": "integer", "default": 1024},
+          "request_params": {"type": ["object", "null"]},
+          "poll_interval": {"type": "integer", "default": 60},
+          "timeout": {"type": "integer", "default": 86400},
+          "deferrable": {"type": "boolean", "default": false},
+          "cancel_on_kill": {"type": "boolean", "default": true},
+          "cancel_on_timeout": {"type": "boolean", "default": true},
+          "fail_on_partial_error": {"type": "boolean", "default": false},
+          "on_stale_state": {"type": "string", "enum": ["cancel_and_resubmit", "fail"], "default": "cancel_and_resubmit"},
+          "on_orphaned_intent": {"type": "string", "enum": ["resubmit", "fail"], "default": "resubmit"},
+          "completion_window": {"type": "string", "default": "24h"}
+        },
+        "required": ["requests", "result_path", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llm_branch.LLMBranchOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": true,
+      "template_fields": ["branches", "fallback_conn_ids", "llm_conn_id", "model_id", "model_settings", "prompt", "system_prompt", "usage_limits"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "branches": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+          "allow_multiple_branches": {"type": "boolean", "default": false},
+          "fail_on_reject": {"type": "boolean", "default": false},
+          "prompt": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "fallback_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "system_prompt": {"type": "string", "default": ""},
+          "model_settings": {"type": ["object", "null"], "properties": {"max_tokens": {"type": "integer"}, "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"}, "timeout": {"type": "number"}, "request_timeout": {"type": "number"}, "first_event_timeout": {"type": "number"}, "framing_announcement": {"type": "string", "enum": ["always", "when_needed", "never"]}, "max_retries": {"type": "integer"}, "parallel_tool_calls": {"type": "boolean"}, "tool_choice": {"anyOf": [{"type": "string", "enum": ["none", "required", "auto"]}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}, "seed": {"type": "integer"}, "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"}, "logit_bias": {"type": "object", "additionalProperties": {"type": "integer"}}, "stop_sequences": {"type": "array", "items": {"type": "string"}}, "extra_headers": {"type": "object", "additionalProperties": {"type": "string"}}, "thinking": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]}]}, "thinking_summary": {"type": "boolean"}, "citations": {"type": "boolean"}, "cache": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, {"type": "object", "properties": {"retention": {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, "messages": {"type": "boolean"}}}]}, "service_tier": {"type": "string", "enum": ["auto", "default", "flex", "priority"]}, "extra_body": {}}},
+          "output_retries": {"type": ["integer", "null"]},
+          "usage_limits": {"type": ["object", "null"]},
+          "require_approval": {"type": "boolean", "default": false},
+          "approval_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "on_approval_timeout": {"type": "string", "enum": ["fail", "approve", "reject"], "default": "fail"},
+          "allow_modifications": {"type": "boolean", "default": false},
+          "approval_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]},
+          "ignore_downstream_trigger_rules": {"type": "boolean", "default": false},
+          "serialize_output": {"type": "boolean", "default": false}
+        },
+        "required": ["prompt", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llm_file_analysis.LLMFileAnalysisOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["fallback_conn_ids", "file_conn_id", "file_path", "llm_conn_id", "model_id", "model_settings", "prompt", "system_prompt", "usage_limits"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "file_path": {"type": "string"},
+          "file_conn_id": {"type": ["string", "null"]},
+          "multi_modal": {"type": "boolean", "default": false},
+          "max_files": {"type": "integer", "default": 20},
+          "max_file_size_bytes": {"type": "integer", "default": 5242880},
+          "max_total_size_bytes": {"type": "integer", "default": 20971520},
+          "max_text_chars": {"type": "integer", "default": 100000},
+          "sample_rows": {"type": "integer", "default": 10},
+          "prompt": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "fallback_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "system_prompt": {"type": "string", "default": ""},
+          "model_settings": {"type": ["object", "null"], "properties": {"max_tokens": {"type": "integer"}, "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"}, "timeout": {"type": "number"}, "request_timeout": {"type": "number"}, "first_event_timeout": {"type": "number"}, "framing_announcement": {"type": "string", "enum": ["always", "when_needed", "never"]}, "max_retries": {"type": "integer"}, "parallel_tool_calls": {"type": "boolean"}, "tool_choice": {"anyOf": [{"type": "string", "enum": ["none", "required", "auto"]}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}, "seed": {"type": "integer"}, "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"}, "logit_bias": {"type": "object", "additionalProperties": {"type": "integer"}}, "stop_sequences": {"type": "array", "items": {"type": "string"}}, "extra_headers": {"type": "object", "additionalProperties": {"type": "string"}}, "thinking": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]}]}, "thinking_summary": {"type": "boolean"}, "citations": {"type": "boolean"}, "cache": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, {"type": "object", "properties": {"retention": {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, "messages": {"type": "boolean"}}}]}, "service_tier": {"type": "string", "enum": ["auto", "default", "flex", "priority"]}, "extra_body": {}}},
+          "output_retries": {"type": ["integer", "null"]},
+          "usage_limits": {"type": ["object", "null"]},
+          "require_approval": {"type": "boolean", "default": false},
+          "approval_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "on_approval_timeout": {"type": "string", "enum": ["fail", "approve", "reject"], "default": "fail"},
+          "allow_modifications": {"type": "boolean", "default": false},
+          "approval_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]},
+          "fail_on_reject": {"type": "boolean", "default": true},
+          "ignore_downstream_trigger_rules": {"type": "boolean", "default": false},
+          "serialize_output": {"type": "boolean", "default": false}
+        },
+        "required": ["file_path", "prompt", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["context_strategy", "data_sources", "db_conn_ids", "fallback_conn_ids", "llm_conn_id", "model_id", "model_settings", "prompt", "system_prompt", "table_names", "usage_limits"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "db_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "table_names": {"type": ["array", "null"], "items": {"type": "string"}},
+          "context_strategy": {"type": "string", "enum": ["basic", "full"], "default": "full"},
+          "system_prompt": {"type": "string", "default": "Consider cross-system type equivalences:\n- varchar(n) / text / string / TEXT may be compatible\n- int / integer / int4 / INT32 are equivalent\n- bigint / int8 / int64 / BIGINT are equivalent\n- timestamp / timestamptz / TIMESTAMP_NTZ / datetime may differ in timezone handling\n- numeric(p,s) / decimal(p,s) / NUMBER — check precision and scale\n- boolean / bool / BOOLEAN / tinyint(1) — check semantic equivalence\n\nSeverity levels:\n- critical: Will cause data loading failures or data loss (e.g., column missing in target, incompatible types)\n- warning: May cause data quality issues (e.g., precision loss, timezone mismatch)\n- info: Cosmetic differences that won't affect data loading (e.g., varchar length differences within safe range)\n\n"},
+          "prompt": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "fallback_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "model_settings": {"type": ["object", "null"], "properties": {"max_tokens": {"type": "integer"}, "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"}, "timeout": {"type": "number"}, "request_timeout": {"type": "number"}, "first_event_timeout": {"type": "number"}, "framing_announcement": {"type": "string", "enum": ["always", "when_needed", "never"]}, "max_retries": {"type": "integer"}, "parallel_tool_calls": {"type": "boolean"}, "tool_choice": {"anyOf": [{"type": "string", "enum": ["none", "required", "auto"]}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}, "seed": {"type": "integer"}, "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"}, "logit_bias": {"type": "object", "additionalProperties": {"type": "integer"}}, "stop_sequences": {"type": "array", "items": {"type": "string"}}, "extra_headers": {"type": "object", "additionalProperties": {"type": "string"}}, "thinking": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]}]}, "thinking_summary": {"type": "boolean"}, "citations": {"type": "boolean"}, "cache": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, {"type": "object", "properties": {"retention": {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, "messages": {"type": "boolean"}}}]}, "service_tier": {"type": "string", "enum": ["auto", "default", "flex", "priority"]}, "extra_body": {}}},
+          "output_retries": {"type": ["integer", "null"]},
+          "usage_limits": {"type": ["object", "null"]},
+          "require_approval": {"type": "boolean", "default": false},
+          "approval_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "on_approval_timeout": {"type": "string", "enum": ["fail", "approve", "reject"], "default": "fail"},
+          "allow_modifications": {"type": "boolean", "default": false},
+          "approval_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]},
+          "fail_on_reject": {"type": "boolean", "default": true},
+          "ignore_downstream_trigger_rules": {"type": "boolean", "default": false},
+          "serialize_output": {"type": "boolean", "default": false}
+        },
+        "required": ["prompt", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.llm_sql.LLMSQLQueryOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["db_conn_id", "fallback_conn_ids", "llm_conn_id", "model_id", "model_settings", "prompt", "schema_context", "system_prompt", "table_names", "usage_limits"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "db_conn_id": {"type": ["string", "null"]},
+          "table_names": {"type": ["array", "null"], "items": {"type": "string"}},
+          "schema_context": {"type": ["string", "null"]},
+          "validate_sql": {"type": "boolean", "default": true},
+          "dialect": {"type": ["string", "null"]},
+          "prompt": {"type": "string"},
+          "llm_conn_id": {"type": "string"},
+          "model_id": {"type": ["string", "null"]},
+          "fallback_conn_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+          "system_prompt": {"type": "string", "default": ""},
+          "model_settings": {"type": ["object", "null"], "properties": {"max_tokens": {"type": "integer"}, "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"}, "timeout": {"type": "number"}, "request_timeout": {"type": "number"}, "first_event_timeout": {"type": "number"}, "framing_announcement": {"type": "string", "enum": ["always", "when_needed", "never"]}, "max_retries": {"type": "integer"}, "parallel_tool_calls": {"type": "boolean"}, "tool_choice": {"anyOf": [{"type": "string", "enum": ["none", "required", "auto"]}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}, "seed": {"type": "integer"}, "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"}, "logit_bias": {"type": "object", "additionalProperties": {"type": "integer"}}, "stop_sequences": {"type": "array", "items": {"type": "string"}}, "extra_headers": {"type": "object", "additionalProperties": {"type": "string"}}, "thinking": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]}]}, "thinking_summary": {"type": "boolean"}, "citations": {"type": "boolean"}, "cache": {"anyOf": [{"type": "boolean"}, {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, {"type": "object", "properties": {"retention": {"type": "string", "enum": ["5m", "30m", "1h", "12h"]}, "messages": {"type": "boolean"}}}]}, "service_tier": {"type": "string", "enum": ["auto", "default", "flex", "priority"]}, "extra_body": {}}},
+          "output_retries": {"type": ["integer", "null"]},
+          "usage_limits": {"type": ["object", "null"]},
+          "require_approval": {"type": "boolean", "default": false},
+          "approval_timeout": {"type": ["number", "null"], "format": "duration-seconds"},
+          "on_approval_timeout": {"type": "string", "enum": ["fail", "approve", "reject"], "default": "fail"},
+          "allow_modifications": {"type": "boolean", "default": false},
+          "approval_assigned_users": {"anyOf": [{"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}, {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id", "name"]}}, {"type": "null"}]},
+          "fail_on_reject": {"type": "boolean", "default": true},
+          "ignore_downstream_trigger_rules": {"type": "boolean", "default": false},
+          "serialize_output": {"type": "boolean", "default": false}
+        },
+        "required": ["prompt", "llm_conn_id"]
+      }
+    },
+    "airflow.providers.common.ai.operators.mcp.MCPToolOperator": {
+      "is_sensor": false,
+      "can_skip_downstream": false,
+      "template_fields": ["arguments", "mcp_conn_id", "tool_name"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "tool_name": {"type": "string"},
+          "arguments": {"type": ["object", "null"]},
+          "mcp_conn_id": {"type": "string", "default": "mcp_default"},
+          "timeout": {"type": ["number", "null"]},
+          "log_response": {"type": "boolean", "default": false}
+        },
+        "required": ["tool_name"]
+      }
+    }
+  }
+}
