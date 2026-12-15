@@ -31,6 +31,8 @@ New bodies in this version:
 - ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
 - ``ArgBindingsFailed``: the supervisor's reply to ``ResolveArgBindings`` when they cannot be resolved,
   with how to end the task.
+- ``NormalizeAssetUris``: a runtime sends the asset URIs it builds at run time to have them normalized.
+- ``NormalizedAssetUris``: the supervisor's reply to ``NormalizeAssetUris``, with the normalized URIs.
 """
 
 from __future__ import annotations
