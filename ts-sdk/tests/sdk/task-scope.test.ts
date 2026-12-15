@@ -24,27 +24,39 @@ import {
   getClient,
   getContext,
   runInTaskScope,
+  type DagRun,
   type TaskContext,
   type TaskScope,
 } from "../../src/sdk/task.js";
 
 function makeScope(taskId: string): TaskScope {
-  const ctx: TaskContext = {
+  const dagRun: DagRun = {
     dagId: "scope_dag",
-    taskId,
     runId: "r1",
-    tryNumber: 1,
-    mapIndex: -1,
-    dagRun: {
+    logicalDate: null,
+    dataIntervalStart: null,
+    dataIntervalEnd: null,
+    runAfter: new Date("2026-01-01T00:00:00Z"),
+    runType: "manual",
+    conf: {},
+    startDate: null,
+    clearNumber: 0,
+    partitionKey: null,
+    partitionDate: null,
+    triggeringUserName: null,
+  };
+  const ctx: TaskContext = {
+    ti: {
+      taskId,
+      mapIndex: -1,
+      tryNumber: 1,
+      maxTries: 0,
+      startDate: new Date("2026-01-01T00:00:00Z"),
+      dagRun,
       dagId: "scope_dag",
       runId: "r1",
-      logicalDate: null,
-      dataIntervalStart: null,
-      dataIntervalEnd: null,
-      runAfter: new Date("2026-01-01T00:00:00Z"),
-      runType: "manual",
-      conf: {},
     },
+    dagRun,
     signal: new AbortController().signal,
   };
   // Identity is all these tests read, so a cast beats a full fake client.
@@ -71,7 +83,7 @@ describe("the task scope", () => {
     async function readTaskIdDeep(): Promise<string> {
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      return getContext().taskId;
+      return getContext().ti.taskId;
     }
 
     const taskId = await runInTaskScope(makeScope("deep"), async () => {
@@ -89,7 +101,7 @@ describe("the task scope", () => {
     const run = (taskId: string, delayMs: number) =>
       runInTaskScope(makeScope(taskId), async () => {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
-        return getContext().taskId;
+        return getContext().ti.taskId;
       });
 
     // The slower one is started first, so a shared store would answer "second".
@@ -121,7 +133,7 @@ describe("the task scope", () => {
     await runInTaskScope(makeScope("floating"), async () => {
       floating = (async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
-        return getContext().taskId;
+        return getContext().ti.taskId;
       })();
     });
 
@@ -132,8 +144,8 @@ describe("the task scope", () => {
     const outer = makeScope("outer");
 
     const seen = await runInTaskScope(outer, async () => {
-      const inner = await runInTaskScope(makeScope("inner"), async () => getContext().taskId);
-      return { inner, afterInner: getContext().taskId };
+      const inner = await runInTaskScope(makeScope("inner"), async () => getContext().ti.taskId);
+      return { inner, afterInner: getContext().ti.taskId };
     });
 
     expect(seen).toEqual({ inner: "inner", afterInner: "outer" });
@@ -148,7 +160,7 @@ describe("the task scope", () => {
 
     await runInTaskScope(makeScope("global"), async () => {
       expect(holder[key]).toBeDefined();
-      expect(getContext().taskId).toBe("global");
+      expect(getContext().ti.taskId).toBe("global");
     });
   });
 

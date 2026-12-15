@@ -24,7 +24,7 @@ import { createCoordinatorClient } from "../../src/coordinator/client.js";
 import type { CommChannel } from "../../src/coordinator/comm-channel.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
-import type { TaskContext } from "../../src/sdk/task.js";
+import type { DagRun, TaskContext } from "../../src/sdk/task.js";
 
 const RETENTION_ENV_VAR = "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS";
 
@@ -35,22 +35,34 @@ function fakeComm(frames: { body: unknown; error?: unknown }[]): CommChannel {
   } as unknown as CommChannel;
 }
 
-const FAKE_CTX: TaskContext = {
+const FAKE_DAG_RUN: DagRun = {
   dagId: "d",
-  taskId: "t",
   runId: "r",
-  tryNumber: 1,
-  mapIndex: -1,
-  dagRun: {
+  logicalDate: null,
+  dataIntervalStart: null,
+  dataIntervalEnd: null,
+  runAfter: new Date("2026-01-01T00:00:00Z"),
+  runType: "manual",
+  conf: {},
+  startDate: null,
+  clearNumber: 0,
+  partitionKey: null,
+  partitionDate: null,
+  triggeringUserName: null,
+};
+
+const FAKE_CTX: TaskContext = {
+  ti: {
+    taskId: "t",
+    mapIndex: -1,
+    tryNumber: 1,
+    maxTries: 0,
+    startDate: new Date("2026-01-01T00:00:00Z"),
+    dagRun: FAKE_DAG_RUN,
     dagId: "d",
     runId: "r",
-    logicalDate: null,
-    dataIntervalStart: null,
-    dataIntervalEnd: null,
-    runAfter: new Date("2026-01-01T00:00:00Z"),
-    runType: "manual",
-    conf: {},
   },
+  dagRun: FAKE_DAG_RUN,
   signal: new AbortController().signal,
 };
 
@@ -60,7 +72,7 @@ function client(frames: { body: unknown; error?: unknown }[]) {
   return createCoordinatorClient(fakeComm(frames), FAKE_CTX, FAKE_TI_ID);
 }
 
-const MAPPED_CTX: TaskContext = { ...FAKE_CTX, mapIndex: 3 };
+const MAPPED_CTX: TaskContext = { ...FAKE_CTX, ti: { ...FAKE_CTX.ti, mapIndex: 3 } };
 
 type XComOpts = Pick<SetXComOpts, "key" | "dagId" | "runId" | "taskId" | "mapIndex">;
 
@@ -349,7 +361,7 @@ describe("client is bound to TaskContext", () => {
       },
     } as unknown as CommChannel;
     // A mapped ctx, to prove getXCom does not default to the running task's map index.
-    const mappedCtx: TaskContext = { ...FAKE_CTX, mapIndex: 3 };
+    const mappedCtx: TaskContext = { ...FAKE_CTX, ti: { ...FAKE_CTX.ti, mapIndex: 3 } };
     const c = createCoordinatorClient(recordingComm, mappedCtx, FAKE_TI_ID);
 
     await c.getXCom({ key: "k", taskId: "up" });
@@ -378,7 +390,7 @@ describe("client is bound to TaskContext", () => {
     } as unknown as CommChannel;
     // ctx with a real map index, to prove -1 from opts wins over a
     // mapped ctx value (caller is explicitly asking "the non-mapped row").
-    const mappedCtx: TaskContext = { ...FAKE_CTX, mapIndex: 3 };
+    const mappedCtx: TaskContext = { ...FAKE_CTX, ti: { ...FAKE_CTX.ti, mapIndex: 3 } };
     const c = createCoordinatorClient(recordingComm, mappedCtx, FAKE_TI_ID);
 
     await c.setXCom({ key: "k", value: 1, mapIndex: -1 });

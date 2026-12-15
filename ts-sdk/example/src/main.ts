@@ -52,7 +52,7 @@ const SCRATCH_VARIABLE = "typescript_example_scratch";
 
 export async function writeAndDeleteVariable() {
   const client = getClient();
-  const { runId } = getContext();
+  const { runId } = getContext().ti;
 
   await client.setVariable(LAST_RUN_VARIABLE, runId, "Run id of the last typescript_example run");
   await client.setVariable(SCRATCH_VARIABLE, runId);
@@ -64,7 +64,7 @@ const STATE_SCRATCH_KEY = "typescript_example_scratch";
 
 export async function writeAndReadTaskState() {
   const store = getClient().taskStateStore;
-  const { runId, tryNumber } = getContext();
+  const { runId, tryNumber } = getContext().ti;
 
   await store.set(JOB_ID_KEY, runId, { retention: NEVER_EXPIRE });
   await store.set(STATE_SCRATCH_KEY, { attempt: tryNumber });

@@ -121,13 +121,13 @@ export async function buildSummaryMessage() {
   const ctx = getContext();
   const summary = await getClient().getXCom<Summary>({ taskId: "summarize" });
   if (summary === null) {
-    throw new Error(`task ${ctx.taskId} has no summary to report`);
+    throw new Error(`task ${ctx.ti.taskId} has no summary to report`);
   }
 
   return {
     // The dag_id is in the return value on purpose: it is how the end-to-end test tells this task
     // apart from `typescript_example`'s `build_message`.
-    dagId: ctx.dagId,
+    dagId: ctx.ti.dagId,
     message: `${summary.regionCode}: ${summary.orders} orders averaging ${summary.averageOrder} ${summary.currency}`,
   };
 }

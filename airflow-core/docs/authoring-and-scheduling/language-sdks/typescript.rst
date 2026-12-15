@@ -612,13 +612,17 @@ Two functions give it what it needs while it runs:
    * - Function
      - Returns
    * - ``getContext()``
-     - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
-       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``dagRun``, and ``signal``,
+     - The task's context (a ``TaskContext``), which is read-only: ``ti``, ``dagRun`` and ``signal``,
        an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
-       ``dagRun`` (a ``DagRun``) holds the Dag run's ``dagId``, ``runId``, ``logicalDate``, ``dataIntervalStart`` and
-       ``dataIntervalEnd`` (each a ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the
-       run has no logical date), ``runType`` (such as ``"scheduled"`` or ``"manual"``), and ``conf``
-       (``{}`` when the run has none).
+       ``ti`` (a ``TaskInstance``) holds ``taskId`` (including any task group prefix), ``mapIndex`` (``-1`` for an
+       unmapped task), ``tryNumber``, ``maxTries``, ``startDate`` (a ``Date``) and ``dagRun``. ``ti.dagId`` and
+       ``ti.runId`` are shortcuts for the same fields of ``dagRun``.
+       ``dagRun`` (a ``DagRun``, the same object as ``ti.dagRun``) holds the Dag run's ``dagId``, ``runId``,
+       ``logicalDate``, ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``partitionDate`` (each a
+       ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the run has no logical date),
+       ``runType`` (such as ``"scheduled"`` or ``"manual"``), ``conf`` (``{}`` when the run has none),
+       ``clearNumber`` (``0`` for a run that was never cleared), ``partitionKey`` and ``triggeringUserName``
+       (each ``null`` when the run has none).
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
        ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
    * - ``getClient()``

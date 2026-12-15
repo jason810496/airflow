@@ -44,6 +44,7 @@ import type {
   TaskGroupRef,
   TaskInput,
   TaskInputs,
+  TaskInstance,
   TaskOptions,
   TaskRef,
   TaskSpec,
@@ -501,13 +502,19 @@ describe("public API", () => {
 
   it("uses idiomatic TypeScript names for public client types", () => {
     expectTypeOf<TaskContext>().toEqualTypeOf<{
-      readonly dagId: string;
-      readonly taskId: string;
-      readonly runId: string;
-      readonly tryNumber: number;
-      readonly mapIndex: number;
+      readonly ti: TaskInstance;
       readonly dagRun: DagRun;
       readonly signal: AbortSignal;
+    }>();
+    expectTypeOf<TaskInstance>().toEqualTypeOf<{
+      readonly taskId: string;
+      readonly mapIndex: number;
+      readonly tryNumber: number;
+      readonly maxTries: number;
+      readonly startDate: Date;
+      readonly dagRun: DagRun;
+      readonly dagId: string;
+      readonly runId: string;
     }>();
     expectTypeOf<DagRun>().toEqualTypeOf<{
       readonly dagId: string;
@@ -518,6 +525,11 @@ describe("public API", () => {
       readonly runAfter: Date;
       readonly runType: DagRunType;
       readonly conf: Readonly<Record<string, JsonValue>>;
+      readonly startDate: Date | null;
+      readonly clearNumber: number;
+      readonly partitionKey: string | null;
+      readonly partitionDate: Date | null;
+      readonly triggeringUserName: string | null;
     }>();
     expectTypeOf<DagRunType>().toEqualTypeOf<
       | "backfill"

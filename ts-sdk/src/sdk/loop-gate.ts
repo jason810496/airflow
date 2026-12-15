@@ -67,7 +67,7 @@ async function executeLoopGate(
   const loop = op.details.ti_context.loop;
   if (loop == null) {
     return op.fail(
-      `Task "${ctx.taskId}" is the gate of a loop, but Airflow ran it with no loop context; ` +
+      `Task "${ctx.ti.taskId}" is the gate of a loop, but Airflow ran it with no loop context; ` +
         "the Dag version it ran against does not declare the loop",
       { retry: false },
     );
@@ -111,7 +111,7 @@ async function executeLoopGate(
     }
   }
   logs.info(`Loop iteration ${loop.index}: ${decision.stop ? "stop" : "continue"}`, {
-    task_id: ctx.taskId,
+    task_id: ctx.ti.taskId,
     index: loop.index,
     max_iterations: loop.max_iterations,
     ...(decision.reason !== undefined && { reason: decision.reason }),

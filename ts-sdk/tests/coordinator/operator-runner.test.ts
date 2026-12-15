@@ -46,7 +46,7 @@ function makeContext(tiContext: Record<string, unknown> = {}) {
   const skipDownstreamTasks = vi.fn(async () => undefined);
   const error = vi.fn();
   const fail = vi.fn((message: string) => ({ type: "TaskState", state: "failed", message }));
-  const ctx = { taskId: "t", signal: new AbortController().signal } as TaskContext;
+  const ctx = { ti: { taskId: "t" }, signal: new AbortController().signal } as TaskContext;
   const client = { setXCom, skipDownstreamTasks } as unknown as CoordinatorClient;
   const op = buildOperatorContext({
     details: makeDetails(tiContext),
@@ -149,7 +149,7 @@ describe("buildOperatorContext", () => {
   it("runs a callable in the task's scope", () => {
     const { op } = makeContext();
 
-    expect(op.runInScope(() => getContext().taskId)).toBe("t");
+    expect(op.runInScope(() => getContext().ti.taskId)).toBe("t");
   });
 
   it("skips tasks as SkipMixin does", async () => {

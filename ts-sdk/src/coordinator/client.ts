@@ -83,9 +83,9 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
   assertMapIndex(opts.mapIndex);
   return {
     key,
-    dag_id: opts.dagId ?? ctx.dagId,
-    task_id: opts.taskId ?? ctx.taskId,
-    run_id: opts.runId ?? ctx.runId,
+    dag_id: opts.dagId ?? ctx.ti.dagId,
+    task_id: opts.taskId ?? ctx.ti.taskId,
+    run_id: opts.runId ?? ctx.ti.runId,
   };
 }
 
@@ -428,8 +428,8 @@ export function createCoordinatorClient(
       const msg: GetXComCount = {
         type: "GetXComCount",
         key: opts.key,
-        dag_id: ctx.dagId,
-        run_id: ctx.runId,
+        dag_id: ctx.ti.dagId,
+        run_id: ctx.ti.runId,
         task_id: opts.taskId,
         previous_iteration: opts.previousIteration ?? false,
       };
@@ -447,8 +447,8 @@ export function createCoordinatorClient(
       const msg: GetXComSequenceItem = {
         type: "GetXComSequenceItem",
         key: opts.key,
-        dag_id: ctx.dagId,
-        run_id: ctx.runId,
+        dag_id: ctx.ti.dagId,
+        run_id: ctx.ti.runId,
         task_id: opts.taskId,
         offset: opts.offset,
         previous_iteration: opts.previousIteration ?? false,
@@ -469,8 +469,8 @@ export function createCoordinatorClient(
       const msg: GetXComSequenceSlice = {
         type: "GetXComSequenceSlice",
         key: opts.key,
-        dag_id: ctx.dagId,
-        run_id: ctx.runId,
+        dag_id: ctx.ti.dagId,
+        run_id: ctx.ti.runId,
         task_id: opts.taskId,
         start: opts.start ?? null,
         stop: opts.stop ?? null,
@@ -497,9 +497,11 @@ export function createCoordinatorClient(
       // A map index only names a row of the task that owns it, so another task or
       // run does not inherit it. `mapIndex` is nullable: an explicit null stays null.
       const targetsSelf =
-        target.dag_id === ctx.dagId && target.task_id === ctx.taskId && target.run_id === ctx.runId;
+        target.dag_id === ctx.ti.dagId &&
+        target.task_id === ctx.ti.taskId &&
+        target.run_id === ctx.ti.runId;
       const mapIndex =
-        opts.mapIndex === undefined ? (targetsSelf ? ctx.mapIndex : null) : opts.mapIndex;
+        opts.mapIndex === undefined ? (targetsSelf ? ctx.ti.mapIndex : null) : opts.mapIndex;
       const msg: SetXCom = {
         type: "SetXCom",
         ...target,

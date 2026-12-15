@@ -42,7 +42,7 @@ import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
-import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
+import { getClient, getContext, TaskTimeoutError, type TaskContext } from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
@@ -137,6 +137,7 @@ function makeStartupDetails(
     bundle_info: { name: "test", version: null },
     start_date: "2026-04-23T00:00:00Z",
     ti_context: {
+      max_tries: 0,
       ...tiContext,
       dag_run: {
         dag_id: dagId,
@@ -304,11 +305,13 @@ describe("coordinator runtime integration", () => {
       outlet_events: [],
     });
     expect(observedCtx).toMatchObject({
-      taskId: "say_hello",
-      dagId: "test_dag",
-      runId: "r1",
-      tryNumber: 1,
-      mapIndex: -1,
+      ti: {
+        taskId: "say_hello",
+        dagId: "test_dag",
+        runId: "r1",
+        tryNumber: 1,
+        mapIndex: -1,
+      },
       dagRun: {
         dagId: "test_dag",
         runId: "r1",
@@ -365,6 +368,38 @@ describe("coordinator runtime integration", () => {
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
     expect(observedCtx).toMatchObject({
       dagRun: { runAfter: new Date("2026-01-02T03:04:05Z"), runType: "scheduled" },
+    });
+  });
+
+  it("hands a handler the task instance and the Dag run's own fields", async () => {
+    let observedCtx: TaskContext | null = null;
+    testDag.task("read_ti", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_ti", "test_dag", "r7", {
+        max_tries: 2,
+        dag_run: { clear_number: 1, partition_key: "eu", triggering_user_name: "jason" },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    const ctx = observedCtx as TaskContext | null;
+    expect(ctx?.ti).toMatchObject({
+      taskId: "read_ti",
+      dagId: "test_dag",
+      runId: "r7",
+      mapIndex: -1,
+      tryNumber: 1,
+      maxTries: 2,
+      startDate: new Date("2026-04-23T00:00:00Z"),
+    });
+    expect(ctx?.dagRun).toBe(ctx?.ti.dagRun);
+    expect(ctx?.dagRun).toMatchObject({
+      clearNumber: 1,
+      partitionKey: "eu",
+      triggeringUserName: "jason",
     });
   });
 
@@ -544,7 +579,7 @@ describe("coordinator runtime integration", () => {
     const result = await driveSupervisor(makeStartupDetails("transform", "py_dag"));
 
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
-    expect(observedCtx).toMatchObject({ dagId: "py_dag", taskId: "transform" });
+    expect(observedCtx).toMatchObject({ ti: { dagId: "py_dag", taskId: "transform" } });
     const setXComReqs = result.runtimeRequests.filter((r) => r.type === "SetXCom");
     expect(setXComReqs[0]!.body).toMatchObject({
       key: "return_value",
@@ -853,15 +888,15 @@ describe("coordinator runtime integration", () => {
       await client.setXCom({
         key: "echo",
         value: `node says: ${observedGreeting}`,
-        dagId: ctx.dagId,
-        taskId: ctx.taskId,
-        runId: ctx.runId,
+        dagId: ctx.ti.dagId,
+        taskId: ctx.ti.taskId,
+        runId: ctx.ti.runId,
       });
       const back = await client.getXCom({
         key: "echo",
-        dagId: ctx.dagId,
-        taskId: ctx.taskId,
-        runId: ctx.runId,
+        dagId: ctx.ti.dagId,
+        taskId: ctx.ti.taskId,
+        runId: ctx.ti.runId,
       });
       if (back !== `node says: ${observedGreeting}`) {
         throw new Error(`xcom round-trip mismatch: ${back}`);

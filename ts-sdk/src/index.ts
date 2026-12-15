@@ -58,6 +58,6 @@ export type {
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "./sdk/client-types.js";
-export type { DagRun, DagRunType, TaskContext, TaskFunction } from "./sdk/task.js";
+export type { DagRun, DagRunType, TaskContext, TaskFunction, TaskInstance } from "./sdk/task.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
 export type { XComSequence } from "./sdk/xcom-sequence.js";

@@ -71,10 +71,10 @@ async function executeHITL(task: HITLTask<never>, op: OperatorContext): Promise<
   const subject = await render(task.subject);
   const body = task.body === undefined ? null : await render(task.body);
   if (typeof subject !== "string" || subject.length === 0) {
-    return op.fail(`The subject of task "${ctx.taskId}" has to be a non-empty string`);
+    return op.fail(`The subject of task "${ctx.ti.taskId}" has to be a non-empty string`);
   }
   if (body !== null && body !== undefined && typeof body !== "string") {
-    return op.fail(`The body of task "${ctx.taskId}" has to be a string or null`);
+    return op.fail(`The body of task "${ctx.ti.taskId}" has to be a string or null`);
   }
 
   const options = task.options as [string, ...string[]];
@@ -91,7 +91,7 @@ async function executeHITL(task: HITLTask<never>, op: OperatorContext): Promise<
     assigned_users: assignedUsers,
   });
 
-  logs.info("Waiting for response", { task_id: ctx.taskId });
+  logs.info("Waiting for response", { task_id: ctx.ti.taskId });
   return op.awaitInput({ timeout: task.responseTimeout });
 }
 
@@ -123,7 +123,7 @@ async function resumeHITL(
   // `ApprovalOperator.execute_complete`: on "Reject", fail, or skip what follows.
   if (task.kind === "approval" && result.chosenOptions[0] === REJECT) {
     if (task.failOnReject) return op.fail(`Rejected by ${responder}`);
-    const skipped = getSkipTargets(dag, ctx.taskId, task.ignoreDownstreamTriggerRules);
+    const skipped = getSkipTargets(dag, ctx.ti.taskId, task.ignoreDownstreamTriggerRules);
     if (skipped.length > 0) {
       // `SkipMixin.skip` ends the task as soon as it skips, so Python pushes no response then.
       logs.info("Skipping downstream tasks", { task_ids: skipped });

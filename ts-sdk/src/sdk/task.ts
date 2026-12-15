@@ -55,21 +55,52 @@ export interface DagRun<TConf = Readonly<Record<string, JsonValue>>> {
   readonly runType: DagRunType;
   /** `conf` of the Dag run, or `{}` when the run has none. */
   readonly conf: TConf;
+  /** When the Dag run started, or `null` when it has not started. */
+  readonly startDate: Date | null;
+  /** How many times the Dag run has been cleared, 0 for a run that never was. */
+  readonly clearNumber: number;
+  /** Partition key of the Dag run, or `null` when the run is not partitioned. */
+  readonly partitionKey: string | null;
+  /** Partition date of the Dag run, or `null` when the run has none. */
+  readonly partitionDate: Date | null;
+  /** Name of the user who triggered the Dag run, or `null` when no user did. */
+  readonly triggeringUserName: string | null;
 }
 
-/** Runtime metadata for the current task invocation. */
-export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
-  /** Identifier of the Dag containing this task. */
-  readonly dagId: string;
+/** The task instance that is running, with the Dag run it belongs to. */
+export interface TaskInstance<TConf = Readonly<Record<string, JsonValue>>> {
   /** Task ID for this handler invocation, including any TaskGroup prefix. */
   readonly taskId: string;
-  /** Dag run identifier for the current task attempt. */
-  readonly runId: string;
-  /** Airflow try number for the current task attempt. */
-  readonly tryNumber: number;
   /** -1 for non-mapped tasks, 0..N-1 for mapped instances. */
   readonly mapIndex: number;
+  /** Airflow try number for the current task attempt. */
+  readonly tryNumber: number;
+  /**
+   * Retries the task instance allows, so its last try is `maxTries + 1`.
+   * Clearing the task raises it.
+   */
+  readonly maxTries: number;
+  /** When the task instance started. A resumed deferred task keeps its first start. */
+  readonly startDate: Date;
   /** The Dag run that this task instance belongs to. */
+  readonly dagRun: DagRun<TConf>;
+  /** Shortcut for `dagRun.dagId`. */
+  readonly dagId: string;
+  /** Shortcut for `dagRun.runId`. */
+  readonly runId: string;
+}
+
+/**
+ * Runtime metadata for the current task invocation.
+ *
+ * The context and everything in it is read-only. Each value is held once:
+ * `dagRun` is the same object as `ti.dagRun`, and `ti.dagId` and `ti.runId`
+ * read from it.
+ */
+export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
+  /** The task instance that is running. */
+  readonly ti: TaskInstance<TConf>;
+  /** Shortcut for `ti.dagRun`. */
   readonly dagRun: DagRun<TConf>;
   /**
    * AbortSignal that fires when Airflow terminates the task subprocess
@@ -152,7 +183,7 @@ export function getTaskScope(accessor: ScopeAccessor): TaskScope {
  *
  * ```ts
  * async function transform() {
- *   throw new Error(`task ${getContext().taskId} has nothing to transform`);
+ *   throw new Error(`task ${getContext().ti.taskId} has nothing to transform`);
  * }
  * ```
  *

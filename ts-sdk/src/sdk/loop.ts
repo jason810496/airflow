@@ -75,7 +75,7 @@ export async function getLoop(): Promise<LoopContext> {
   const { ctx, loop } = getTaskScope("getLoop");
   if (loop === undefined) {
     throw new Error(
-      `getLoop() was called from task "${ctx.taskId}" of Dag "${ctx.dagId}", which is not in a ` +
+      `getLoop() was called from task "${ctx.ti.taskId}" of Dag "${ctx.ti.dagId}", which is not in a ` +
         "loop; it is only available to the tasks of a loop body and to the loop's until handler",
     );
   }

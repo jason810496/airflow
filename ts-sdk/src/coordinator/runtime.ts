@@ -79,7 +79,9 @@ import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeo
 import {
   runInTaskScope,
   TaskTimeoutError,
+  type DagRun,
   type TaskContext,
+  type TaskInstance,
   type TaskFunction,
   type TaskScope,
 } from "../sdk/task.js";
@@ -536,7 +538,7 @@ async function bindArgs(
     // Before the handler ran, so nothing it might have written is at stake.
     const message = errorMessage(err);
     logs.error("Cannot bind this task's call arguments", {
-      task_id: scope.ctx.taskId,
+      task_id: scope.ctx.ti.taskId,
       error: message,
     });
     return buildFailureResponse(details, message);
@@ -559,7 +561,7 @@ async function runHandler(
   if (!("args" in bound)) return bound;
   // Startup-details fields already logged above (`Received task
   // startup details`); this line just marks the handler-call boundary.
-  logs.debug("Dispatching to handler", { task_id: ctx.taskId, bound_args: bound.names });
+  logs.debug("Dispatching to handler", { task_id: ctx.ti.taskId, bound_args: bound.names });
 
   try {
     // The scope is installed around the call, not awaited inside it: the store
@@ -691,24 +693,42 @@ function toDate(value: string | null | undefined, logs: LogChannel): Date | null
   return null;
 }
 
-function buildContext(details: StartupDetails, signal: AbortSignal, logs: LogChannel): TaskContext {
-  const dagRun = details.ti_context.dag_run;
-  return {
-    dagId: details.ti.dag_id,
+/** Internal: build the read-only context a handler reads through `getContext()`. */
+export function buildContext(
+  details: StartupDetails,
+  signal: AbortSignal,
+  logs: LogChannel,
+): TaskContext {
+  const { ti_context: tiContext } = details;
+  const run = tiContext.dag_run;
+  const dagRun: DagRun = Object.freeze({
+    dagId: run.dag_id,
+    runId: run.run_id,
+    logicalDate: toDate(run.logical_date, logs),
+    dataIntervalStart: toDate(run.data_interval_start, logs),
+    dataIntervalEnd: toDate(run.data_interval_end, logs),
+    runAfter: new Date(run.run_after),
+    runType: run.run_type,
+    conf: (run.conf ?? {}) as DagRun["conf"],
+    startDate: toDate(run.start_date, logs),
+    clearNumber: run.clear_number ?? 0,
+    partitionKey: run.partition_key ?? null,
+    partitionDate: toDate(run.partition_date, logs),
+    triggeringUserName: run.triggering_user_name ?? null,
+  });
+  const ti: TaskInstance = Object.freeze({
     taskId: details.ti.task_id,
-    runId: details.ti.run_id,
-    tryNumber: details.ti.try_number,
     mapIndex: details.ti.map_index ?? -1,
-    dagRun: {
-      dagId: dagRun.dag_id,
-      runId: dagRun.run_id,
-      logicalDate: toDate(dagRun.logical_date, logs),
-      dataIntervalStart: toDate(dagRun.data_interval_start, logs),
-      dataIntervalEnd: toDate(dagRun.data_interval_end, logs),
-      runAfter: new Date(dagRun.run_after),
-      runType: dagRun.run_type,
-      conf: (dagRun.conf ?? {}) as TaskContext["dagRun"]["conf"],
+    tryNumber: details.ti.try_number,
+    maxTries: tiContext.max_tries,
+    startDate: toDate(details.start_date, logs) ?? new Date(),
+    dagRun,
+    get dagId() {
+      return dagRun.dagId;
     },
-    signal,
-  };
+    get runId() {
+      return dagRun.runId;
+    },
+  });
+  return Object.freeze({ ti, dagRun, signal });
 }
