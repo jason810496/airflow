@@ -738,6 +738,7 @@ export function buildContext(
     partitionKey: run.partition_key ?? null,
     partitionDate: toDate(run.partition_date, logs),
     triggeringUserName: run.triggering_user_name ?? null,
+    note: run.note ?? null,
   });
   const ti: TaskInstance = Object.freeze({
     taskId: details.ti.task_id,

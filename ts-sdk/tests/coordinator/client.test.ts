@@ -49,6 +49,7 @@ const FAKE_DAG_RUN: DagRun = {
   partitionKey: null,
   partitionDate: null,
   triggeringUserName: null,
+  note: null,
 };
 
 const FAKE_CTX: TaskContext = {
@@ -543,6 +544,129 @@ describe("getConnectionOrThrow", () => {
   it("propagates non-not-found errors instead of ConnectionNotFoundError", async () => {
     const c = client([{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }]);
     await expect(c.getConnectionOrThrow("warehouse")).rejects.toThrow(/API_SERVER_ERROR/);
+  });
+});
+
+describe("getPreviousSuccessfulDagRun", () => {
+  it("sends GetPrevSuccessfulDagRun with the bound ti_id and maps the dates", async () => {
+    const { client: c, sent } = recordingClient({
+      type: "PrevSuccessfulDagRunResult",
+      data_interval_start: "2026-03-01T00:00:00Z",
+      data_interval_end: "2026-03-02T00:00:00Z",
+      start_date: "2026-03-02T00:00:05Z",
+      end_date: "2026-03-02T00:01:00Z",
+    });
+
+    await expect(c.getPreviousSuccessfulDagRun()).resolves.toEqual({
+      dataIntervalStart: new Date("2026-03-01T00:00:00Z"),
+      dataIntervalEnd: new Date("2026-03-02T00:00:00Z"),
+      startDate: new Date("2026-03-02T00:00:05Z"),
+      endDate: new Date("2026-03-02T00:01:00Z"),
+    });
+
+    expect(sent).toEqual([{ type: "GetPrevSuccessfulDagRun", ti_id: FAKE_TI_ID }]);
+  });
+
+  it("keeps a missing data interval as null on a run that has dates", async () => {
+    const c = client([
+      {
+        body: {
+          type: "PrevSuccessfulDagRunResult",
+          data_interval_start: null,
+          start_date: "2026-03-02T00:00:05Z",
+          end_date: "2026-03-02T00:01:00Z",
+        },
+      },
+    ]);
+
+    await expect(c.getPreviousSuccessfulDagRun()).resolves.toEqual({
+      dataIntervalStart: null,
+      dataIntervalEnd: null,
+      startDate: new Date("2026-03-02T00:00:05Z"),
+      endDate: new Date("2026-03-02T00:01:00Z"),
+    });
+  });
+
+  it.each([
+    ["every field left out", { type: "PrevSuccessfulDagRunResult" }],
+    [
+      "every field null",
+      {
+        type: "PrevSuccessfulDagRunResult",
+        data_interval_start: null,
+        data_interval_end: null,
+        start_date: null,
+        end_date: null,
+      },
+    ],
+  ])("returns null when there is no previous run: %s", async (_label, body) => {
+    const c = client([{ body }]);
+    expect(await c.getPreviousSuccessfulDagRun()).toBeNull();
+  });
+
+  it("throws on a date it cannot parse", async () => {
+    const c = client([{ body: { type: "PrevSuccessfulDagRunResult", end_date: "yesterday" } }]);
+    await expect(c.getPreviousSuccessfulDagRun()).rejects.toThrow(/unparsable end_date/);
+  });
+
+  it("throws on an error reply and on an unexpected reply type", async () => {
+    await expect(
+      client([
+        { body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } },
+      ]).getPreviousSuccessfulDagRun(),
+    ).rejects.toThrow(/API_SERVER_ERROR/);
+    await expect(
+      client([{ body: { type: "OKResponse", ok: true } }]).getPreviousSuccessfulDagRun(),
+    ).rejects.toThrow(/unexpected response type/);
+  });
+});
+
+describe("setDagRunNote", () => {
+  it("sends UpdateDagRunNote with the bound ti_id and the note", async () => {
+    const { client: c, sent } = recordingClient({ type: "OKResponse", ok: true });
+
+    await expect(c.setDagRunNote("loaded 12 rows")).resolves.toBeUndefined();
+
+    expect(sent).toEqual([{ type: "UpdateDagRunNote", ti_id: FAKE_TI_ID, note: "loaded 12 rows" }]);
+  });
+
+  it("sends an empty string, which removes the note", async () => {
+    const { client: c, sent } = recordingClient({ type: "OKResponse", ok: true });
+
+    await c.setDagRunNote("");
+
+    expect(sent[0]).toMatchObject({ type: "UpdateDagRunNote", note: "" });
+  });
+
+  it("accepts a note of exactly 1000 characters, counting a character outside the BMP once", async () => {
+    const { client: c, sent } = recordingClient({ type: "OKResponse", ok: true });
+    const note = "\u{1F600}".repeat(1000);
+
+    await c.setDagRunNote(note);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it("rejects a note over 1000 characters without sending a request", async () => {
+    const { client: c, sent } = recordingClient();
+    await expect(c.setDagRunNote("x".repeat(1001))).rejects.toThrow(RangeError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["number", 42],
+  ])("rejects a %s note without sending a request", async (_label, note) => {
+    const { client: c, sent } = recordingClient();
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    await expect(c.setDagRunNote(note)).rejects.toThrow(TypeError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("throws on an error reply", async () => {
+    const c = client([{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }]);
+    await expect(c.setDagRunNote("x")).rejects.toThrow(/UpdateDagRunNote failed: API_SERVER_ERROR/);
   });
 });
 

@@ -121,6 +121,24 @@ export interface TaskStateStoreSetOpts {
   retention?: number | typeof NEVER_EXPIRE;
 }
 
+/**
+ * A Dag run that finished successfully before the running task's Dag run, as
+ * {@link TaskClient.getPreviousSuccessfulDagRun} returns it.
+ *
+ * Each field is `null` when the run has no such value, for example a data interval on a run
+ * that was triggered without one.
+ */
+export interface PreviousSuccessfulDagRun {
+  /** Start of the run's data interval. */
+  readonly dataIntervalStart: Date | null;
+  /** End of the run's data interval. */
+  readonly dataIntervalEnd: Date | null;
+  /** When the run started. */
+  readonly startDate: Date | null;
+  /** When the run finished. */
+  readonly endDate: Date | null;
+}
+
 /** Airflow Connection details returned by a task client. */
 export interface ConnectionResult {
   id: string;

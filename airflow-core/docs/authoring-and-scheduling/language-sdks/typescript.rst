@@ -664,15 +664,17 @@ Three functions give it what it needs while it runs:
        ``logicalDate``, ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``partitionDate`` (each a
        ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the run has no logical date),
        ``runType`` (such as ``"scheduled"`` or ``"manual"``), ``conf`` (``{}`` when the run has none),
-       ``clearNumber`` (``0`` for a run that was never cleared), ``partitionKey`` and ``triggeringUserName``
-       (each ``null`` when the run has none).
+       ``clearNumber`` (``0`` for a run that was never cleared), ``partitionKey``, ``triggeringUserName`` and ``note``
+       (each ``null`` when the run has none). ``note`` is the Dag run's note as the task started, so it does not show a
+       note set afterwards.
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
        ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
    * - ``getParams<T>()``
      - The task's resolved params, the same object as ``getContext().ti.params``, typed as ``T``. See
        :ref:`typescript-sdk/params`.
    * - ``getClient()``
-     - A ``TaskClient`` for Airflow Variables, Connections, XComs and the task state store.
+     - A ``TaskClient`` for Airflow Variables, Connections, XComs, the previous successful Dag run, the Dag run note and
+       the task state store.
 
 Both work anywhere inside the handler's call, including helper functions and code after an ``await``, and
 throw outside it. Await everything the handler starts: work still running after the handler returns runs
@@ -724,6 +726,14 @@ The ``TaskClient``
      - Publishes an XCom value. ``key`` defaults to ``return_value``, and ``dagId``, ``runId`` and ``taskId``
        to the current task's. ``mapIndex`` defaults to the current task's own map index when the target is the
        current task, and to the unmapped value otherwise.
+   * - ``getPreviousSuccessfulDagRun()``
+     - The latest Dag run of this Dag that succeeded and has an earlier logical date, as an object with
+       ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``endDate`` (each a ``Date``, or ``null``). It
+       replaces Python's ``prev_*_success`` context values. ``null`` when there is none. A run in another state is
+       skipped.
+   * - ``setDagRunNote(note)``
+     - Sets the note of the task's Dag run, replacing the one it has. An empty string removes it. A note holds up to
+       1000 characters and is stored without an author.
    * - ``taskStateStore``
      - This task instance's key/value store, with ``get<T>(key)``, ``set(key, value, { retention? })``,
        ``delete(key)`` and ``clear()``. See :ref:`typescript-sdk/task-state-store`.

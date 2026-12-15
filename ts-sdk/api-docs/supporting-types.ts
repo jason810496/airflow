@@ -23,6 +23,7 @@ export type {
   ConnectionResult,
   GetXComOpts,
   JsonValue,
+  PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "../src/index.js";

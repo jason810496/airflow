@@ -65,6 +65,12 @@ export interface DagRun<TConf = Readonly<Record<string, JsonValue>>> {
   readonly partitionDate: Date | null;
   /** Name of the user who triggered the Dag run, or `null` when no user did. */
   readonly triggeringUserName: string | null;
+  /**
+   * Note of the Dag run as the task started, or `null` when it has none. It is not updated
+   * afterwards, so it does not show a note set since, including one the task sets through
+   * {@link TaskClient.setDagRunNote}.
+   */
+  readonly note: string | null;
 }
 
 /** The task instance that is running, with the Dag run it belongs to. */

@@ -36,6 +36,7 @@ import type {
   Node,
   Param,
   Params,
+  PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -544,6 +545,7 @@ describe("public API", () => {
       readonly partitionKey: string | null;
       readonly partitionDate: Date | null;
       readonly triggeringUserName: string | null;
+      readonly note: string | null;
     }>();
     expectTypeOf<DagRunType>().toEqualTypeOf<
       | "backfill"
@@ -596,6 +598,16 @@ describe("public API", () => {
     expectTypeOf<TaskStateStoreSetOpts>().toEqualTypeOf<{
       retention?: number | typeof NEVER_EXPIRE;
     }>();
+    expectTypeOf<PreviousSuccessfulDagRun>().toEqualTypeOf<{
+      readonly dataIntervalStart: Date | null;
+      readonly dataIntervalEnd: Date | null;
+      readonly startDate: Date | null;
+      readonly endDate: Date | null;
+    }>();
+    expectTypeOf<TaskClient["getPreviousSuccessfulDagRun"]>().toEqualTypeOf<
+      () => Promise<PreviousSuccessfulDagRun | null>
+    >();
+    expectTypeOf<TaskClient["setDagRunNote"]>().toEqualTypeOf<(note: string) => Promise<void>>();
     expectTypeOf<TaskClient["taskStateStore"]>().toEqualTypeOf<TaskStateStore>();
     expectTypeOf<TaskStateStore["get"]>().toEqualTypeOf<
       <T = unknown>(key: string) => Promise<T | null>

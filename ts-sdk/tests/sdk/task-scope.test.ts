@@ -46,6 +46,7 @@ function makeScope(taskId: string, params: Record<string, JsonValue> = {}): Task
     partitionKey: null,
     partitionDate: null,
     triggeringUserName: null,
+    note: null,
   };
   const ctx: TaskContext = {
     ti: {

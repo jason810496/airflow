@@ -26,6 +26,7 @@ import type {
   GetXComOpts,
   JsonCompatible,
   JsonValue,
+  PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "../sdk/client-types.js";
@@ -46,6 +47,9 @@ import type {
   TriggerDagRun,
   GetDagRunState,
   GetDag,
+  GetPrevSuccessfulDagRun,
+  PrevSuccessfulDagRunResult,
+  UpdateDagRunNote,
   ClearTaskStateStore,
   DeleteTaskStateStore,
   GetTaskStateStore,
@@ -100,6 +104,29 @@ function fromWireConnection(body: WireConnectionResult): ConnectionResult {
     port: body.port ?? null,
     extra: body.extra ?? null,
   };
+}
+
+/** The longest Dag run note the Execution API accepts, in characters. */
+const DAG_RUN_NOTE_MAX_LENGTH = 1000;
+
+function parseWireDate(value: string | null | undefined, field: string): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error(`the previous successful Dag run has an unparsable ${field}: ${value}`);
+  }
+  return date;
+}
+
+/** A first run has no previous one, and the supervisor then leaves every field out. */
+function fromWirePreviousDagRun(body: PrevSuccessfulDagRunResult): PreviousSuccessfulDagRun | null {
+  const run: PreviousSuccessfulDagRun = {
+    dataIntervalStart: parseWireDate(body.data_interval_start, "data_interval_start"),
+    dataIntervalEnd: parseWireDate(body.data_interval_end, "data_interval_end"),
+    startDate: parseWireDate(body.start_date, "start_date"),
+    endDate: parseWireDate(body.end_date, "end_date"),
+  };
+  return Object.values(run).every((value) => value === null) ? null : run;
 }
 
 /** The outcome of an XCom pull, keeping an absent row distinct from a stored null. */
@@ -558,6 +585,32 @@ export function createCoordinatorClient(
         "throw",
       );
       return paused!;
+    },
+
+    async getPreviousSuccessfulDagRun(): Promise<PreviousSuccessfulDagRun | null> {
+      const msg: GetPrevSuccessfulDagRun = { type: "GetPrevSuccessfulDagRun", ti_id: tiId };
+      return rpc(
+        "GetPrevSuccessfulDagRun",
+        "PrevSuccessfulDagRunResult",
+        msg,
+        (body) => fromWirePreviousDagRun(body as unknown as PrevSuccessfulDagRunResult),
+        "throw",
+      );
+    },
+
+    async setDagRunNote(note: string): Promise<void> {
+      // A null note is a no-op on the server and a non-string never gets a reply.
+      if (typeof note !== "string") {
+        throw new TypeError(
+          `Dag run note must be a string, got ${note === null ? "null" : typeof note}; ` +
+            "pass an empty string to remove the note",
+        );
+      }
+      if ([...note].length > DAG_RUN_NOTE_MAX_LENGTH) {
+        throw new RangeError(`Dag run note must be at most ${DAG_RUN_NOTE_MAX_LENGTH} characters`);
+      }
+      const msg: UpdateDagRunNote = { type: "UpdateDagRunNote", ti_id: tiId, note };
+      await rpc("UpdateDagRunNote", "OKResponse", msg, () => undefined, "throw");
     },
 
     // ---- Task state store ----

@@ -81,6 +81,7 @@ describe("buildContext", () => {
           partition_key: "eu",
           partition_date: "2026-03-01T00:00:00Z",
           triggering_user_name: "jason",
+          note: "backfilled by hand",
         },
       }),
       SIGNAL,
@@ -102,6 +103,7 @@ describe("buildContext", () => {
       partitionKey: "eu",
       partitionDate: new Date("2026-03-01T00:00:00Z"),
       triggeringUserName: "jason",
+      note: "backfilled by hand",
     });
     expect(ctx.signal).toBe(SIGNAL);
   });
@@ -119,6 +121,7 @@ describe("buildContext", () => {
     expect(dagRun.partitionKey).toBeNull();
     expect(dagRun.partitionDate).toBeNull();
     expect(dagRun.triggeringUserName).toBeNull();
+    expect(dagRun.note).toBeNull();
   });
 
   it("defaults the fields a run context may leave out", () => {
@@ -128,6 +131,7 @@ describe("buildContext", () => {
     expect(dagRun.clearNumber).toBe(0);
     expect(dagRun.partitionDate).toBeNull();
     expect(dagRun.triggeringUserName).toBeNull();
+    expect(dagRun.note).toBeNull();
   });
 
   it("holds the Dag run once", () => {

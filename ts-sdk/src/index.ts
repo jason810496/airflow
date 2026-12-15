@@ -55,6 +55,7 @@ export type {
   ConnectionResult,
   GetXComOpts,
   JsonValue,
+  PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "./sdk/client-types.js";

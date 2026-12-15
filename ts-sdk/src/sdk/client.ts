@@ -22,6 +22,7 @@ import type {
   GetXComOpts,
   JsonCompatible,
   JsonValue,
+  PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "./client-types.js";
@@ -107,6 +108,36 @@ export interface TaskClient {
    * @throws `RangeError` when `key`, `dagId`, `taskId` or `runId` is an empty string, or `mapIndex` is not an integer.
    */
   setXCom<T>(opts: SetXComOpts<T>): Promise<void>;
+
+  /**
+   * The latest Dag run of this Dag that succeeded and has an earlier logical date than the
+   * running task's Dag run, as Python's `prev_*_success` context values read it.
+   *
+   * Returns `null` when there is none, as for the first run, or when the running Dag run has no
+   * logical date. A Dag run in any other state is skipped.
+   *
+   * ```ts
+   * const previous = await getClient().getPreviousSuccessfulDagRun();
+   * const since = previous?.endDate ?? new Date(0);
+   * ```
+   */
+  getPreviousSuccessfulDagRun(): Promise<PreviousSuccessfulDagRun | null>;
+
+  /**
+   * Set the note of the running task's Dag run, replacing any note it has.
+   *
+   * An empty string removes the note. The note is stored without an author, even when a user
+   * wrote the one it replaces. `dagRun.note` in the context is a snapshot from the start of the
+   * task, so it does not show a note set here or by anyone else since.
+   *
+   * ```ts
+   * await getClient().setDagRunNote(`loaded ${rows} rows`);
+   * ```
+   *
+   * @throws `TypeError` when `note` is not a string.
+   * @throws `RangeError` when `note` is longer than 1000 characters.
+   */
+  setDagRunNote(note: string): Promise<void>;
 
   /**
    * Key/value state private to this task instance.
