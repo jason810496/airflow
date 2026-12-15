@@ -66,6 +66,7 @@ export type {
   MappedTaskRef,
   MapSource,
   PartialTask,
+  ZipConcatSource,
   ZipOptions,
   ZipSource,
 } from "./sdk/mapping.js";

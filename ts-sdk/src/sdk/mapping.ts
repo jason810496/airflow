@@ -61,19 +61,35 @@ export interface MapSource<T> {
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
 }
 
-/** What `zip` returns: only `map`, so a `zip()` never goes inside another. */
+/**
+ * What `zip` returns: `map`, and `concat` of sources whose element is the zipped tuple. It has no
+ * `zip`, so a `zip()` never goes inside another.
+ */
 export interface ZipSource<T> {
   /** @internal Never set. */
   readonly [ELEMENT_TYPE]?: T;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
+  concat(...others: readonly Expandable<T>[]): ZipConcatSource<T>;
 }
 
-/** What `concat` returns. */
+/** What `concat` returns. A `zip` of it is a `ZipSource`. */
 export interface ConcatSource<T> {
   /** @internal Never set. */
   readonly [ELEMENT_TYPE]?: T;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
   concat(...others: readonly Expandable<T>[]): ConcatSource<T>;
+  zip<const S extends readonly Expandable[]>(...others: S): ZipSource<[T, ...ElementsOf<S>]>;
+  zip<const S extends readonly Expandable[], F extends JsonValue>(
+    ...others: [...S, ZipOptions<F>]
+  ): ZipSource<[T | F, ...ElementsOrFill<S, F>]>;
+}
+
+/** What `concat` returns when a `zip` is among its sources: `map` and `concat`, and no `zip`. */
+export interface ZipConcatSource<T> {
+  /** @internal Never set. */
+  readonly [ELEMENT_TYPE]?: T;
+  map<U>(fn: MapCallable<T, U>): MapSource<U>;
+  concat(...others: readonly Expandable<T>[]): ZipConcatSource<T>;
 }
 
 /** `padding` makes a `zip` as long as its longest source, standing in for the missing items. */
@@ -91,7 +107,7 @@ export type ElementOf<R> = R extends readonly (infer E)[]
     ? [K, V]
     : never;
 
-/** What `zip` and `concat` take: something with elements of `T`. A `zip` or `map` result is not. */
+/** What `zip` and `concat` take: something with elements of `T`. A `map` or `zip` result is not. */
 export type Expandable<T = unknown> = TaskRef<readonly T[]> | MappedTaskRef<T> | ConcatSource<T>;
 
 /**
@@ -103,9 +119,7 @@ export type ElementsOf<S extends readonly unknown[]> = {
     ? ElementOf<R>
     : S[I] extends { readonly [ELEMENT_TYPE]?: infer E }
       ? E
-      : S[I] extends ConcatSource<infer E>
-        ? E
-        : never;
+      : never;
 };
 
 /** Each `zip` source's element type, or the padding type where that source runs out. */
@@ -123,7 +137,8 @@ export type ExpandSource<T> =
   | MappedTaskRef<T>
   | MapSource<T>
   | ZipSource<T>
-  | ConcatSource<T>;
+  | ConcatSource<T>
+  | ZipConcatSource<T>;
 
 /** The inputs of an `expand` call: one source per expanded argument. */
 export type ExpandInputs<TArgs> = { [K in keyof TArgs]: ExpandSource<TArgs[K]> };
@@ -239,18 +254,25 @@ export function makeMappedTaskRef<T>(
 export function addSourceMethods(target: object, node: SourceNode): void {
   sourceNodes.set(target, node);
   Object.assign(target, {
-    map: (fn: unknown) => makeSource("map", mapNode(node, fn)),
-    zip: (...others: unknown[]) => makeSource("zip", zipNode(node, others)),
-    concat: (...others: unknown[]) => makeSource("concat", concatNode(node, others)),
+    map: (fn: unknown) => makeSource(mapNode(node, fn)),
+    zip: (...others: unknown[]) => makeSource(zipNode(node, others)),
+    concat: (...others: unknown[]) => makeSource(concatNode(node, others)),
   });
 }
 
-function makeSource(kind: "map" | "zip" | "concat", node: SourceNode): object {
+/**
+ * A `map` result offers `map`, a `zip` or `concat` result also `concat`. A `zip` is offered only
+ * where none sits inside the source yet, so a `zip()` never ends up inside another.
+ */
+function makeSource(node: SourceNode): object {
   const source: Record<string, unknown> = {
-    map: (fn: unknown) => makeSource("map", mapNode(node, fn)),
+    map: (fn: unknown) => makeSource(mapNode(node, fn)),
   };
-  if (kind === "concat") {
-    source["concat"] = (...others: unknown[]) => makeSource("concat", concatNode(node, others));
+  if (node.kind === "zip" || node.kind === "concat") {
+    source["concat"] = (...others: unknown[]) => makeSource(concatNode(node, others));
+  }
+  if (node.kind === "concat" && !containsZip(node)) {
+    source["zip"] = (...others: unknown[]) => makeSource(zipNode(node, others));
   }
   sourceNodes.set(source, node);
   brand(source, SOURCE_BRAND);
@@ -285,6 +307,11 @@ function zipNode(node: SourceNode, others: unknown[]): SourceNode {
   }
   if (others.length === 0) throw new TypeError("zip() needs at least one other source to zip with");
   const args = [node, ...others.map((other) => expandableNode(other, "zip()"))];
+  if (args.some(containsZip)) {
+    throw new TypeError(
+      "zip() cannot take a source with a zip() inside it; zip every source in one call",
+    );
+  }
   return padding === undefined ? { kind: "zip", args } : { kind: "zip", args, padding };
 }
 
@@ -295,6 +322,19 @@ function concatNode(node: SourceNode, others: unknown[]): SourceNode {
     kind: "concat",
     args: [...head, ...others.map((other) => expandableNode(other, "concat()"))],
   };
+}
+
+function containsZip(node: SourceNode): boolean {
+  switch (node.kind) {
+    case "zip":
+      return true;
+    case "map":
+      return containsZip(node.arg);
+    case "concat":
+      return node.args.some(containsZip);
+    case "ref":
+      return false;
+  }
 }
 
 function expandableNode(value: unknown, method: string): SourceNode {

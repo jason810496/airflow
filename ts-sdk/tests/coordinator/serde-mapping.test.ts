@@ -89,6 +89,19 @@ function declareFixtureDag(): Dag {
     .partial({ bucket: "raw" })
     .expandKwargs(files.map((path) => ({ path: path.trim() })));
   dag.task("audit", async ({ size }: { size: number }) => size * 2).expand({ size: measured });
+  const extra = dag.task("list_extra", async (): Promise<[string, number][]> => [["c.csv", 3]])();
+  dag
+    .task(
+      "zip_of_concat",
+      async ({ p }: { p: [string | null, number | null] }) => `${p[0]}:${p[1]}`,
+    )
+    .expand({ p: files.concat(others).zip(sizes, { padding: null }) });
+  dag
+    .task(
+      "concat_of_zip",
+      async ({ p }: { p: [string | null, number | null] }) => `${p[0]}:${p[1]}`,
+    )
+    .expand({ p: files.zip(sizes, { padding: null }).concat(extra) });
   const nulls = dag.task("nulls", async (): Promise<(string | null)[]> => ["x", null, "y"])();
   dag.task("show_null", async ({ v }: { v: string | null }) => String(v)).expand({ v: nulls });
   dag.task("summarize", async ({ sizes: all }: { sizes: XComSequence<number> }) => all.length())({
@@ -249,6 +262,54 @@ describe("a mapped task", () => {
       ((tasks.get("upper")!["op_kwargs_expand_input"] as Json)["value"] as Json)["__var"] as Json
     )["path"] as { __var: Json };
     expect(mapped.__var).toMatchObject({ type: "map", arg: concat });
+  });
+
+  it("writes a zip of a concat and a concat of a zip as Python nests them", () => {
+    const { dag, files, others } = declare();
+    const sizes = dag.task("sizes", async (): Promise<number[]> => [10])();
+    const extra = dag.task("extra", async (): Promise<[string, number][]> => [])();
+    const zipOfConcat = dag.task("zip_of_concat", async (_: { p: [string, number] }) => 1);
+    zipOfConcat.expand({ p: files.concat(others).zip(sizes) });
+    const concatOfZip = dag.task(
+      "concat_of_zip",
+      async (_: { p: [string | null, number | null] }) => 1,
+    );
+    concatOfZip.expand({ p: files.zip(sizes, { padding: null }).concat(extra) });
+    const mapped = dag.task("mapped", async (_: { n: string }) => 1);
+    mapped.expand({
+      n: files
+        .zip(sizes)
+        .concat(extra)
+        .map(([name]) => name),
+    });
+
+    const tasks = tasksOf(serialize(dag));
+    const expandOf = (taskId: string, key: string) =>
+      (((tasks.get(taskId)!["op_kwargs_expand_input"] as Json)["value"] as Json)["__var"] as Json)[
+        key
+      ];
+
+    expect(expandOf("zip_of_concat", "p")).toEqual(
+      xcomref({
+        type: "zip",
+        args: [{ type: "concat", args: [ref("files"), ref("others")] }, ref("sizes")],
+      }),
+    );
+    expect(expandOf("concat_of_zip", "p")).toEqual(
+      xcomref({
+        type: "concat",
+        args: [{ type: "zip", args: [ref("files"), ref("sizes")], fillvalue: null }, ref("extra")],
+      }),
+    );
+    expect(tasks.get("extra")!["downstream_task_ids"]).toEqual(["concat_of_zip", "mapped"]);
+    expect(tasks.get("others")!["downstream_task_ids"]).toEqual(["zip_of_concat"]);
+    expect((expandOf("mapped", "n") as { __var: Json }).__var).toMatchObject({
+      type: "map",
+      arg: {
+        type: "concat",
+        args: [{ type: "zip", args: [ref("files"), ref("sizes")] }, ref("extra")],
+      },
+    });
   });
 
   it("writes expandKwargs over a literal list as a list of dicts, with one kwargs binding", () => {

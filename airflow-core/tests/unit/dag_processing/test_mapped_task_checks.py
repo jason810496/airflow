@@ -61,6 +61,8 @@ def test_every_deliverable_shape_passes():
         n = nums()
         show.partial(y=n).expand(x=n.zip(letters()).map(inc))
         show.override(task_id="concat").expand(x=n.concat(letters()), y=["a"])
+        show.override(task_id="zip_of_concat").expand(x=n.concat(letters()).zip(n))
+        show.override(task_id="concat_of_zip").expand(x=n.zip(letters()).concat(n.zip(letters())))
         show.override(task_id="kwargs").expand_kwargs([{"x": 1}, {"x": 2, "y": [3]}])
         show.override(task_id="kwargs_upstream").expand_kwargs(n.map(inc))
         show.override(task_id="literal_dict").expand(x={"b": 1, "a": 2})
@@ -93,6 +95,11 @@ def test_a_kwargs_binding_has_no_name_or_task_to_check():
         ),
         pytest.param(
             lambda n, s: show.expand(x=n.zip(s.zip(n))), "zip\\(\\) inside a zip\\(\\)", id="zip-in-zip"
+        ),
+        pytest.param(
+            lambda n, s: show.expand(x=n.zip(s).concat(s).zip(n)),
+            "zip\\(\\) inside a zip\\(\\)",
+            id="zip-in-concat-in-zip",
         ),
         pytest.param(
             lambda n, s: show.partial(y=n.map(inc)).expand(x=s),
@@ -396,7 +403,19 @@ def test_a_mapped_dag_the_ts_sdk_serialized_is_accepted():
     check_mapped_tasks(data, dag)
 
     mapped = {task_id for task_id, op in dag.task_dict.items() if op.is_mapped}
-    assert mapped == {"measure", "picky", "grid", "tag", "pair", "sized", "locate", "audit", "show_null"}
+    assert mapped == {
+        "measure",
+        "picky",
+        "grid",
+        "tag",
+        "pair",
+        "sized",
+        "locate",
+        "audit",
+        "zip_of_concat",
+        "concat_of_zip",
+        "show_null",
+    }
     assert dag.task_dict["measure"].partial_kwargs["queue"] == "typescript"
     assert dag.task_dict["measure"].downstream_task_ids == {"audit", "summarize"}
     assert dag.task_dict["summarize"].arg_bindings == [

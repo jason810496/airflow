@@ -37,6 +37,7 @@ import {
   type MappedTaskRef,
   type MapSource,
   type SourceNode,
+  type ZipConcatSource,
   type ZipSource,
 } from "../../src/sdk/mapping.js";
 import { SkipError } from "../../src/sdk/skip.js";
@@ -183,6 +184,37 @@ describe("map, zip and concat", () => {
     expect(shape(sizes.concat(sizes))).toEqual({ concat: ["measure", "measure"] });
   });
 
+  it("zips a concat() result, and concatenates a zip() result", () => {
+    const { dag, files, other } = declare();
+    const sizes = dag.task("list_sizes", async (): Promise<number[]> => [])();
+    const pairs = dag.task("list_pairs", async (): Promise<[string, number][]> => [])();
+    const more = dag.task("more_pairs", async (): Promise<[string, number][]> => [])();
+
+    expect(shape(files.concat(other).zip(sizes))).toEqual({
+      zip: [{ concat: ["list_files", "list_other"] }, "list_sizes"],
+    });
+    expect(shape(files.concat(other).zip(sizes, { padding: null }))).toEqual({
+      zip: [{ concat: ["list_files", "list_other"] }, "list_sizes"],
+      padding: null,
+    });
+    expect(shape(files.zip(sizes).concat(pairs))).toEqual({
+      concat: [{ zip: ["list_files", "list_sizes"] }, "list_pairs"],
+    });
+    expect(shape(files.zip(sizes, { padding: null }).concat(pairs).concat(more))).toEqual({
+      concat: [{ zip: ["list_files", "list_sizes"], padding: null }, "list_pairs", "more_pairs"],
+    });
+    expect(
+      shape(
+        files
+          .zip(sizes)
+          .concat(pairs)
+          .map(([name]) => name),
+      ),
+    ).toMatchObject({
+      map: { concat: [{ zip: ["list_files", "list_sizes"] }, "list_pairs"] },
+    });
+  });
+
   it("goes into expand and expandKwargs as the source of the argument", () => {
     const { dag, files, other, measure } = declare();
     const toArgs = (path: string) => ({ path });
@@ -307,6 +339,27 @@ describe("refusals", () => {
     const zipped = files.zip(other) as unknown as TaskRef<string[]>;
 
     expect(() => files.zip(zipped)).toThrow(/not a map\(\) or zip\(\) result/);
+  });
+
+  it("keeps a zip() out of a zip() when a concat() carries it", () => {
+    const { dag, files, other } = declare();
+    const pairs = dag.task("list_pairs", async (): Promise<[string, string][]> => [])();
+    const zipped = files.zip(other).concat(pairs);
+
+    expect((files.zip(other) as { zip?: unknown }).zip).toBeUndefined();
+    expect((zipped as { zip?: unknown }).zip).toBeUndefined();
+    expect(() => files.zip(zipped as never)).toThrow(/zip\(\) inside it/);
+    expect(() =>
+      (files.concat(other) as unknown as TaskRef<string[]>).zip(zipped as never),
+    ).toThrow(/zip\(\) inside it/);
+  });
+
+  it("takes no zip() result as a concat() source", () => {
+    const { files, other } = declare();
+
+    expect(() => files.concat(other.zip(files) as never)).toThrow(
+      /not a map\(\) or zip\(\) result/,
+    );
   });
 
   it("takes no async map callable, and no other kind of map callable", () => {
@@ -625,6 +678,10 @@ describe("compile-time checks", () => {
       return sizes.length();
     });
     const anything = dag.task("anything", async (args: Record<string, number>) => args);
+    const pair = dag.task("pair", async (_: { p: [string, string] }) => 1);
+    const pairs = dag.task("pairs", async (): Promise<[string, string][]> => [])();
+    const padded = dag.task("padded", async (_: { p: [string | null, number | null] }) => 1);
+    const sized = dag.task("sized", async (): Promise<[string, number][]> => [])();
 
     // Nothing runs: this only has to compile or fail to.
     const compileOnly = () => {
@@ -648,9 +705,13 @@ describe("compile-time checks", () => {
       files.zip(other.zip(files));
       // @ts-expect-error a zip() cannot be concatenated
       files.concat(other.zip(files));
-      // @ts-expect-error a concat() offers only map() and concat()
-      files.concat(other).zip(files);
-      // @ts-expect-error a zip() offers only map()
+      // @ts-expect-error a zip() has no zip(), so a zip() never goes inside another
+      files.zip(other).zip(files);
+      // @ts-expect-error a concat() of a zip() has no zip(), which would put it inside a zip()
+      files.zip(other).concat(pairs).zip(files);
+      // @ts-expect-error a concat() of a zip() cannot be zipped
+      files.zip(files.zip(other).concat(pairs));
+      // @ts-expect-error a zip() takes only sources whose element is the pair
       files.zip(other).concat(files);
       // @ts-expect-error a map() offers only map()
       files.map((path) => path).zip(other);
@@ -674,6 +735,18 @@ describe("compile-time checks", () => {
       reduce({ sizes });
       // Accepted: a source in an expand.
       measure.partial({ bucket: "raw" }).expand({ path: files.zip(other).map(([a]) => a) });
+      // Accepted: concat() and zip() in either order.
+      pair.expand({ p: files.concat(other).zip(other) });
+      pair.expand({ p: files.zip(other).concat(pairs) });
+      pair.expand({ p: files.zip(other).concat(pairs).concat(pairs) });
+      // Accepted: sources that fit the padded pair, which may hold null.
+      padded.expand({ p: files.zip(sizes, { padding: null }).concat(sized) });
+      pair.expand({
+        p: files
+          .zip(other)
+          .concat(pairs)
+          .map(([a, b]) => [b, a] as [string, string]),
+      });
       // Accepted: a mapped task, ordered against a task.
       sizes.before(total({ n: 1 }));
     };
@@ -682,6 +755,14 @@ describe("compile-time checks", () => {
     expectTypeOf(sizes).toEqualTypeOf<MappedTaskRef<number>>();
     // A concat() result is a source a zip() takes, whose element it contributes.
     expectTypeOf(files.zip(files.concat(other))).toEqualTypeOf<ZipSource<[string, string]>>();
+    expectTypeOf(files.concat(other).zip(other)).toEqualTypeOf<ZipSource<[string, string]>>();
+    expectTypeOf(files.concat(other).zip(sizes, { padding: null })).toEqualTypeOf<
+      ZipSource<[string | null, number | null]>
+    >();
+    expectTypeOf(files.zip(other).concat(pairs)).toEqualTypeOf<ZipConcatSource<[string, string]>>();
+    expectTypeOf(files.zip(other).concat(pairs).concat(pairs)).toEqualTypeOf<
+      ZipConcatSource<[string, string]>
+    >();
     expectTypeOf(files.zip(sizes, { padding: null })).toEqualTypeOf<
       ZipSource<[string | null, number | null]>
     >();

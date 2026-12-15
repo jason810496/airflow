@@ -540,6 +540,8 @@ A source can be reshaped before it is used:
   source. Throwing a ``SkipError`` from it skips that instance.
 * ``zip(other, ...)`` pairs elements by position, and stops at the shortest source unless you pass
   ``{ padding: value }`` as the last argument. ``concat(other, ...)`` joins sources of the same element type.
+  You can zip a ``concat`` result, or concatenate a ``zip`` result with sources whose elements are the same
+  pairs. A ``zip`` cannot go inside another ``zip``, so a ``concat`` that holds a ``zip`` cannot be zipped.
 
 A task that takes a mapped task's reference as an input argument typed ``XComSequence<T>`` runs once, after
 every instance, and reads the results in map-index order, as ``sizes`` does above. It fetches values only as the
