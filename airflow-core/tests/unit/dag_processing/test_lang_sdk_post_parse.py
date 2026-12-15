@@ -115,6 +115,8 @@ def test_the_built_in_steps_run_in_a_fixed_order():
         "BuildPartitionMappers",
         "BuildWatcherTriggers",
         "BuildTimetables",
+        "BuildCallbackDefs",
+        "BuildDeadlineAlerts",
     ]
     assert [type(step).__name__ for step in POST_VALIDATE_STEPS] == [
         "ApplyTeamRules",

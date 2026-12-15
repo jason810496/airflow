@@ -46,6 +46,9 @@ class CallbackFetchMethod(StrEnum):
     # For deadline callbacks since they import callbacks through the import path
     IMPORT_PATH = "import_path"
 
+    # For the SDK function of a Lang SDK Dag, which only the runtime of its language can find and run
+    DEADLINE_ALERT = "deadline_alert"
+
 
 # Key in ``CallbackDTO.data`` naming how ``data["kwargs"]`` is encoded. Without it the kwargs are
 # passed to the callback as they are, as for callbacks stored before the key was introduced.

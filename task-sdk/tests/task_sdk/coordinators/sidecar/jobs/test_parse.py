@@ -23,6 +23,7 @@ import datetime
 import signal
 import time
 import warnings
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import SplitResult
@@ -40,9 +41,14 @@ from airflow.sdk.coordinators._sidecar.comms import SidecarCallDone, SidecarCall
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs import parse as parse_job
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildAsyncCallbackRef,
+    BuildDeadlineReferenceRef,
     BuildPartitionMapperRef,
+    BuildSyncCallbackRef,
     BuildTimetableRef,
     BuildWatcherTrigger,
+    BuiltCallback,
+    BuiltDeadlineReference,
     BuiltPartitionMapper,
     BuiltTimetable,
     BuiltWatcherTrigger,
@@ -55,8 +61,17 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
     router,
 )
 from airflow.sdk.coordinators._sidecar.process import answer_call, build_decoder, read_reply
+from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
+from airflow.sdk.definitions.deadline import BaseDeadlineReference
 from airflow.sdk.exceptions import AirflowTaskTimeout
-from airflow.serialization.encoders import encode_partition_mapper, encode_timetable, encode_trigger
+from airflow.sdk.serde import serialize
+from airflow.sdk.timezone import from_timestamp
+from airflow.serialization.encoders import (
+    encode_deadline_reference,
+    encode_partition_mapper,
+    encode_timetable,
+    encode_trigger,
+)
 from airflow.timetables.base import DagRunInfo
 from airflow.timetables.trigger import CronTriggerTimetable as CoreCronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
@@ -235,6 +250,9 @@ def test_a_call_and_its_reply_cross_the_wire_as_their_types():
         BuildTimetableRef(import_path="pkg.Timetable", kwargs={"n": [1, {"a": None}]}, location="/timetable"),
         BuildPartitionMapperRef(import_path="pkg.Mapper", kwargs={}, location="/mapper"),
         BuildWatcherTrigger(classpath="pkg.Trigger", kwargs={"path": "/x"}, queue="q", location="/trigger"),
+        BuildSyncCallbackRef(path="pkg.notify", kwargs={"a": 1}, executor="e", queue="q", location="/sync"),
+        BuildAsyncCallbackRef(path="pkg.notify_later", kwargs={}, queue="q", location="/async"),
+        BuildDeadlineReferenceRef(path="pkg.Reference", kwargs={"batch": "eu"}, location="/reference"),
     ]
     call = ResolveParseRequests(requests=requests, timeout=3.0)
 
@@ -249,6 +267,9 @@ def test_a_call_and_its_reply_cross_the_wire_as_their_types():
         NormalizedAssetUri,
         RequestError,
         RequestError,
+        RequestError,
+        BuiltCallback,
+        BuiltCallback,
         RequestError,
     ]
 
@@ -267,11 +288,22 @@ def test_logging_a_call_or_a_reply_leaves_out_what_it_carries():
         requests=[
             _uri("s3://user:hunter2@bucket/key"),
             BuildWatcherTrigger(classpath="pkg.Trigger", kwargs={"token": "hunter2"}, location="/trigger"),
+            BuildSyncCallbackRef(path="pkg.notify", kwargs={"token": "hunter2"}, location="/sync"),
+            BuildAsyncCallbackRef(path="pkg.notify_later", kwargs={"token": "hunter2"}, location="/async"),
+            BuildDeadlineReferenceRef(
+                path="pkg.Reference", kwargs={"token": "hunter2"}, location="/reference"
+            ),
         ]
     )
-    replies = ParseReplies(replies=[NormalizedAssetUri(uri="s3://user:hunter2@bucket/key")])
+    replies = ParseReplies(
+        replies=[
+            NormalizedAssetUri(uri="s3://user:hunter2@bucket/key"),
+            BuiltCallback(callback={"__data__": {"kwargs": {"token": "hunter2"}}}),
+            BuiltDeadlineReference(reference={"token": "hunter2"}),
+        ]
+    )
 
-    for logged in (repr(call), repr(call.requests[0]), repr(call.requests[1]), repr(replies)):
+    for logged in (repr(call), *map(repr, call.requests), repr(replies), *map(repr, replies.replies)):
         assert "hunter2" not in logged
 
 
@@ -703,3 +735,217 @@ class TestBuildWatcherTrigger:
 
         assert isinstance(reply, RequestError)
         assert "is deprecated" in reply.error
+
+
+def notify(context=None, channel=None): ...
+
+
+async def notify_later(context=None): ...
+
+
+NOTIFY = f"{__name__}.notify"
+NOTIFY_LATER = f"{__name__}.notify_later"
+GREETING = "hello"
+
+
+def _sync(path: str = NOTIFY, **fields: Any) -> BuildSyncCallbackRef:
+    return BuildSyncCallbackRef(path=path, kwargs=fields.pop("kwargs", {}), location="/callback", **fields)
+
+
+def _async(path: str = NOTIFY_LATER, **fields: Any) -> BuildAsyncCallbackRef:
+    return BuildAsyncCallbackRef(path=path, kwargs=fields.pop("kwargs", {}), location="/callback", **fields)
+
+
+class TestBuildSyncCallbackRef:
+    def test_a_callback_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_sync(kwargs={"channel": "#ops"}, executor="celery", queue="fast"))
+
+        expected = serialize(SyncCallback(NOTIFY, {"channel": "#ops"}, "celery", queue="fast"))
+        assert reply == BuiltCallback(callback=expected)
+        assert expected["__data__"] == {
+            "path": NOTIFY,
+            "kwargs": {"channel": "#ops"},
+            "executor": "celery",
+            "queue": "fast",
+        }
+
+    def test_an_unset_queue_is_left_out_as_in_python(self):
+        [reply] = _resolve(_sync())
+
+        assert reply.callback["__data__"] == {"path": NOTIFY, "kwargs": {}, "executor": None}
+
+    def test_the_arguments_are_decoded_and_stored_as_python_values(self):
+        kwargs = {
+            "when": {"__type": "datetime", "__var": 1_700_000_000.0},
+            "wait": {"__type": "timedelta", "__var": 90.5},
+            "options": {"__type": "dict", "__var": {"depth": 2, "tags": ["a", "b"]}},
+        }
+
+        [reply] = _resolve(_sync(kwargs=kwargs))
+
+        expected = SyncCallback(
+            NOTIFY,
+            {
+                "when": from_timestamp(1_700_000_000.0),
+                "wait": datetime.timedelta(seconds=90.5),
+                "options": {"depth": 2, "tags": ["a", "b"]},
+            },
+        )
+        assert reply == BuiltCallback(callback=serialize(expected))
+
+    def test_a_path_that_cannot_be_imported_is_stored_as_python_stores_it(self):
+        [reply] = _resolve(_sync("my_plugin.alerts.notify"))
+
+        assert reply == BuiltCallback(callback=serialize(SyncCallback("my_plugin.alerts.notify")))
+
+    @pytest.mark.parametrize(
+        ("request_", "error"),
+        [
+            pytest.param(
+                _sync(kwargs={"context": 1}),
+                "ValueError: context is a reserved kwarg for this class",
+                id="context",
+            ),
+            pytest.param(
+                _sync(kwargs={"x": {"a": 1}}), "ValueError: x: a map must be wrapped as", id="a bare map"
+            ),
+            pytest.param(
+                _sync("not a dot path"), "ImportError: `not a dot path` doesn't look like", id="bad path"
+            ),
+            pytest.param(
+                _sync(f"{__name__}.GREETING"),
+                "AttributeError: Provided callback hello is not callable",
+                id="not callable",
+            ),
+        ],
+    )
+    def test_a_callback_that_cannot_be_built_is_an_error_of_its_request(self, request_, error):
+        [reply] = _resolve(request_)
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith(error)
+
+    def test_a_failing_callback_does_not_fail_the_others(self):
+        replies = _resolve(_sync("not a dot path"), _uri("gs://b/one/"), _sync())
+
+        assert [type(reply) for reply in replies] == [RequestError, NormalizedAssetUri, BuiltCallback]
+
+
+class TestBuildAsyncCallbackRef:
+    def test_a_callback_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_async(kwargs={"channel": "#ops"}, queue="triggerer"))
+
+        assert reply == BuiltCallback(
+            callback=serialize(AsyncCallback(NOTIFY_LATER, {"channel": "#ops"}, queue="triggerer"))
+        )
+        assert reply.callback["__data__"] == {
+            "path": NOTIFY_LATER,
+            "kwargs": {"channel": "#ops"},
+            "queue": "triggerer",
+        }
+
+    def test_a_callback_that_is_not_awaitable_is_an_error_of_its_request(self):
+        [reply] = _resolve(_async(NOTIFY))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("AttributeError: Provided callback")
+        assert "is not awaitable" in reply.error
+
+    def test_an_argument_that_python_has_no_value_for_is_an_error_of_its_request(self):
+        [reply] = _resolve(_async(kwargs={"x": {"a": 1}}))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("ValueError: x: a map must be wrapped as")
+
+
+@dataclass
+class UpstreamLanded(BaseDeadlineReference):
+    """A custom deadline reference that a plugin registers, with an argument to construct it."""
+
+    batch: str = ""
+    evaluation_timing = "DAGRUN_QUEUED"
+
+    def serialize_reference(self) -> dict[str, Any]:
+        return {"reference_type": self.reference_name, "batch": self.batch}
+
+
+class NotAReference:
+    """A class a plugin registers by mistake, which keeps the arguments it was constructed with."""
+
+    constructed: list[dict[str, Any]] = []
+
+    def __init__(self, **kwargs: Any):
+        self.constructed.append(kwargs)
+
+
+LANDED = _classpath(UpstreamLanded)
+NOT_A_REFERENCE = _classpath(NotAReference)
+
+
+def _reference(path: str = LANDED, **kwargs: Any) -> BuildDeadlineReferenceRef:
+    return BuildDeadlineReferenceRef(path=path, kwargs=kwargs, location="/reference")
+
+
+@pytest.fixture
+def plugin_references():
+    registered = {LANDED: UpstreamLanded, NOT_A_REFERENCE: NotAReference}
+    with patch(
+        "airflow.plugins_manager.get_deadline_references_plugins", autospec=True, return_value=registered
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("plugin_references")
+class TestBuildDeadlineReferenceRef:
+    def test_a_reference_of_a_plugin_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_reference(batch="eu"))
+
+        expected = encode_deadline_reference(UpstreamLanded("eu"))
+        assert reply == BuiltDeadlineReference(reference=expected)
+        assert expected == {
+            "reference_type": "UpstreamLanded",
+            "batch": "eu",
+            "evaluation_timing": "DAGRUN_QUEUED",
+            "__class_path": LANDED,
+        }
+
+    def test_the_arguments_are_decoded_before_the_class_gets_them(self):
+        [reply] = _resolve(_reference(batch={"__type": "dict", "__var": {"a": 1}}))
+
+        assert reply.reference["batch"] == {"a": 1}
+
+    def test_a_path_no_plugin_registers_is_refused_before_it_is_imported(self):
+        [reply] = _resolve(_reference("os.system"))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("DeadlineReferenceNotRegistered: ")
+        assert "os.system" in reply.error
+
+    def test_a_built_in_reference_is_not_a_custom_one(self):
+        [reply] = _resolve(_reference("airflow.sdk.definitions.deadline.DagRunQueuedAtDeadline"))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("DeadlineReferenceNotRegistered: ")
+
+    def test_a_registered_class_that_is_not_a_deadline_reference_is_refused_before_it_is_constructed(self):
+        NotAReference.constructed.clear()
+
+        [reply] = _resolve(_reference(NOT_A_REFERENCE))
+
+        assert reply == RequestError(error=f"TypeError: {NOT_A_REFERENCE} is not a deadline reference")
+        assert NotAReference.constructed == []
+
+    def test_a_class_that_cannot_be_constructed_is_an_error_of_its_request(self):
+        [reply] = _resolve(_reference(nope=1))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("TypeError: ")
+
+    def test_a_failing_reference_does_not_fail_the_others(self):
+        replies = _resolve(_reference("os.system"), _uri("gs://b/one/"), _reference(batch="eu"))
+
+        assert [type(reply) for reply in replies] == [
+            RequestError,
+            NormalizedAssetUri,
+            BuiltDeadlineReference,
+        ]

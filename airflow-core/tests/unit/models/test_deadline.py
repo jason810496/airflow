@@ -27,12 +27,12 @@ import pytest
 import time_machine
 from sqlalchemy import select
 
-from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY, CallbackFetchMethod
 from airflow.models import DagRun
 from airflow.models.deadline import Deadline, ReferenceModels
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import timezone
-from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
+from airflow.sdk.definitions.callback import AsyncCallback, DeadlineAlertCallback, SyncCallback
 from airflow.sdk.definitions.deadline import (
     DAGRUN_CREATED_TIMING,
     DAGRUN_EXECUTION_STARTED_TIMING,
@@ -48,7 +48,7 @@ from airflow.sdk.definitions.deadline import (
 )
 from airflow.sdk.exceptions import RemovedInAirflow4Warning
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
-from airflow.utils.state import DagRunState
+from airflow.utils.state import CallbackState, DagRunState
 
 from tests_common.test_utils import db
 from tests_common.test_utils.config import conf_vars
@@ -331,6 +331,57 @@ class TestDeadline:
         assert callback.data["dag_id"] == dag_id
         assert callback.data[DEADLINE_CONTEXT_KEY]["run_id"] == run_id
         assert callback.data[DEADLINE_CONTEXT_KEY]["deadline_id"] == str(deadline_id)
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("callback", "routing"),
+        [
+            pytest.param(
+                DeadlineAlertCallback("example.com/reports.Escalate", queue="ts", executor="remote"),
+                {"queue": "ts", "executor": "remote"},
+                id="queue-and-executor",
+            ),
+            pytest.param(DeadlineAlertCallback("example.com/reports.Escalate"), {}, id="no-routing"),
+        ],
+    )
+    def test_handle_miss_of_an_sdk_function_keeps_its_name_and_routing(
+        self, dagrun, session, callback, routing
+    ):
+        deadline_orm = Deadline(
+            deadline_time=DEFAULT_DATE,
+            callback=callback,
+            dagrun_id=dagrun.id,
+            dag_id=dagrun.dag_id,
+            deadline_alert_id=None,
+        )
+        session.add(deadline_orm)
+        session.flush()
+        deadline_id = deadline_orm.id
+        dagrun_id = dagrun.id
+        run_id = dagrun.run_id
+
+        with conf_vars({("core", "multi_team"): "False"}):
+            deadline_orm.handle_miss(session)
+        session.commit()
+        session.expunge_all()
+
+        callback_row = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
+        assert callback_row.fetch_method == CallbackFetchMethod.DEADLINE_ALERT
+        assert callback_row.state == CallbackState.PENDING
+        assert callback_row.data == {
+            "prefix": mock.ANY,
+            "path": "example.com/reports.Escalate",
+            **routing,
+            "dag_id": dagrun.dag_id,
+            "dag_run_id": str(dagrun_id),
+            DEADLINE_CONTEXT_KEY: {
+                "run_id": run_id,
+                "deadline_id": str(deadline_id),
+                "deadline_time": DEFAULT_DATE.isoformat(),
+                "multi_team": False,
+            },
+        }
+        assert callback_row.get_executor_name() == routing.get("executor")
 
 
 @pytest.mark.db_test

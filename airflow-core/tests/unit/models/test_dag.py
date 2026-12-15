@@ -94,7 +94,7 @@ from airflow.sdk.definitions._internal.contextmanager import TaskGroupContext
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions._internal.templater import NativeEnvironment, SandboxedEnvironment
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetAll, AssetAny
-from airflow.sdk.definitions.callback import AsyncCallback
+from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.param import Param
 from airflow.sdk.exceptions import TaskAwaitingInput
@@ -3074,6 +3074,44 @@ my_postgres_conn:
         deadline_times.sort()
         expected_times.sort()
         assert deadline_times == expected_times
+
+    def test_a_stored_sdk_function_alert_creates_a_deadline_alert_callback(self, testing_dag_bundle, session):
+        """A Lang SDK Dag stores an SDK function in its alert, and the Dag run's deadline runs it by name."""
+        dag = DAG(
+            dag_id="test_sdk_function_alert",
+            schedule=timedelta(days=1),
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=datetime.timedelta(minutes=5),
+                callback=SyncCallback("placeholder.callback"),
+            ),
+        )
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        (alert,) = session.scalars(select(DeadlineAlertModel)).all()
+        alert.callback_def = {
+            "__classname__": "airflow.sdk.definitions.callback.DeadlineAlertCallback",
+            "__version__": 0,
+            "__data__": {"path": "example.com/reports.Escalate", "queue": "ts", "executor": "remote"},
+        }
+        session.commit()
+
+        dr = scheduler_dag.create_dagrun(
+            run_id="test_sdk_function_alert",
+            run_type=DagRunType.SCHEDULED,
+            state=State.QUEUED,
+            logical_date=TEST_DATE,
+            run_after=TEST_DATE,
+            triggered_by=DagRunTriggeredByType.TEST,
+        )
+        session.flush()
+        dr = session.merge(dr)
+
+        (deadline,) = dr.deadlines
+        assert deadline.callback.fetch_method == "deadline_alert"
+        assert deadline.callback.data["path"] == "example.com/reports.Escalate"
+        assert deadline.callback.data["queue"] == "ts"
+        assert deadline.callback.data["executor"] == "remote"
+        assert "kwargs" not in deadline.callback.data
 
 
 class TestDagModel:

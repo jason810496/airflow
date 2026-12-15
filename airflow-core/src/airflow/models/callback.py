@@ -249,6 +249,13 @@ class Callback(Base, BaseWorkload):
                     assert isinstance(callback_def, ImportPathExecutorCallbackDefProtocol)
                 return ExecutorCallback(callback_def, fetch_method=CallbackFetchMethod.IMPORT_PATH, **kwargs)
 
+            case "DeadlineAlertCallback":
+                if TYPE_CHECKING:
+                    assert isinstance(callback_def, ImportPathExecutorCallbackDefProtocol)
+                return ExecutorCallback(
+                    callback_def, fetch_method=CallbackFetchMethod.DEADLINE_ALERT, **kwargs
+                )
+
             case _:
                 raise ValueError(f"Cannot handle Callback of type {type(callback_def)}")
 
@@ -332,7 +339,8 @@ class ExecutorCallback(Callback):
         Initialize an ExecutorCallback from a callback definition and fetch method.
 
         :param callback_def: Callback definition with path, kwargs, and executor
-        :param fetch_method: Method to fetch the callback at runtime
+        :param fetch_method: Method to fetch the callback at runtime. A ``deadline_alert`` callback is the
+            SDK function of a Lang SDK Dag, so its data has a ``path`` and no ``kwargs``.
         :param kwargs: Passed to parent Callback.__init__ (see base class for details)
         """
         from airflow.serialization.encoders import encode_stored_callback_kwargs
@@ -340,14 +348,15 @@ class ExecutorCallback(Callback):
         super().__init__(**kwargs)
         self.fetch_method = fetch_method
         self.data |= callback_def.serialize()
-        # The kwargs are decoded by the callback runner on the worker, which needs the marker
-        # to tell them apart from the already-decoded kwargs of callbacks stored before it.
-        self.data["kwargs"] = encode_stored_callback_kwargs(self.data.get("kwargs") or {})
-        self.data[CALLBACK_KWARGS_ENCODING_KEY] = SERDE_KWARGS_ENCODING
+        if fetch_method != CallbackFetchMethod.DEADLINE_ALERT:
+            # The kwargs are decoded by the callback runner on the worker, which needs the marker
+            # to tell them apart from the already-decoded kwargs of callbacks stored before it.
+            self.data["kwargs"] = encode_stored_callback_kwargs(self.data.get("kwargs") or {})
+            self.data[CALLBACK_KWARGS_ENCODING_KEY] = SERDE_KWARGS_ENCODING
 
     def __repr__(self):
         return (
-            f"{self.data['path']}({_format_kwargs_for_display(self.data['kwargs'])}) "
+            f"{self.data['path']}({_format_kwargs_for_display(self.data.get('kwargs'))}) "
             f"on {self.data.get('executor', 'default')} executor"
         )
 

@@ -21,6 +21,8 @@ from typing import Any
 import attrs
 
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuiltCallback,
+    BuiltDeadlineReference,
     BuiltPartitionMapper,
     BuiltTimetable,
     BuiltWatcherTrigger,
@@ -28,7 +30,14 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
     RequestError,
 )
 
-SidecarReply = NormalizedAssetUri | BuiltTimetable | BuiltPartitionMapper | BuiltWatcherTrigger
+SidecarReply = (
+    NormalizedAssetUri
+    | BuiltTimetable
+    | BuiltPartitionMapper
+    | BuiltWatcherTrigger
+    | BuiltCallback
+    | BuiltDeadlineReference
+)
 """What the Python sidecar answers a request with, when the request succeeds."""
 
 

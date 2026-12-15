@@ -40,13 +40,25 @@ from airflow.dag_processing.post_parse.builders import (
     iter_plugin_mappers,
     iter_plugin_timetables,
 )
+from airflow.dag_processing.post_parse.callbacks import (
+    DeclaredAlert,
+    PythonCallback,
+    PythonReference,
+    iter_declared_callbacks,
+    read_deadline_alerts,
+)
 from airflow.dag_processing.post_parse.context import SidecarRequestFailed
 from airflow.dag_processing.setup_teardown_checks import check_setup_teardown
 from airflow.models.pool import Pool
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildAsyncCallbackRef,
+    BuildDeadlineReferenceRef,
     BuildPartitionMapperRef,
+    BuildSyncCallbackRef,
     BuildTimetableRef,
     BuildWatcherTrigger,
+    BuiltCallback,
+    BuiltDeadlineReference,
     BuiltPartitionMapper,
     BuiltTimetable,
     BuiltWatcherTrigger,
@@ -54,9 +66,10 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
     NormalizedAssetUri,
     SidecarRequest,
 )
+from airflow.sdk.serde import serialize  # noqa: SDK001
 from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.decoders import decode_partition_mapper, decode_timetable
-from airflow.serialization.encoders import encode_timetable
+from airflow.serialization.encoders import encode_deadline_reference, encode_timetable
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import (
     DagSerialization,
@@ -257,6 +270,116 @@ class BuildTimetables(RawDagStep):
         dag["timetable"] = encode_timetable(timetable)
 
 
+class BuildCallbackDefs(RawDagStep):
+    """
+    Replace the ``callback_defs`` of the Dag and of its tasks with the stored form of their Python references.
+
+    An SDK writes a reference as the path of a function or a class with the arguments to call it with. The
+    Python sidecar constructs the ``SyncCallback`` a Python Dag would hold, so no Dag author's code runs in the
+    Dag processor, and the step stores what it answers, in the order the SDK wrote. A type with no reference
+    is left out.
+    """
+
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        return [
+            _build_request(callback)
+            for declared in iter_declared_callbacks(data["dag"])
+            for callbacks in declared.callbacks.values()
+            for callback in callbacks
+        ]
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag_id = data["dag"]["dag_id"]
+        for declared in list(iter_declared_callbacks(data["dag"])):
+            stored = {
+                callback_type: [_read_built_callback(ctx, dag_id, callback) for callback in callbacks]
+                for callback_type, callbacks in declared.callbacks.items()
+                if callbacks
+            }
+            if stored:
+                declared.owner["callback_defs"] = stored
+            else:
+                del declared.owner["callback_defs"]
+
+
+class BuildDeadlineAlerts(RawDagStep):
+    """
+    Replace the ``deadline`` of the Dag with the alerts as a Python Dag stores them.
+
+    Built-in references and SDK functions are built here. The Python sidecar builds a Python callback and a
+    custom deadline reference, which must be a class that a plugin registers.
+    """
+
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        requests: list[SidecarRequest] = []
+        for alert in read_deadline_alerts(data["dag"]):
+            if isinstance(alert.reference, PythonReference):
+                requests.append(
+                    BuildDeadlineReferenceRef(
+                        path=alert.reference.path,
+                        kwargs=alert.reference.kwargs,
+                        location=alert.reference.location,
+                    )
+                )
+            if isinstance(alert.callback, PythonCallback):
+                requests.append(_build_request(alert.callback))
+        return requests
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag = data["dag"]
+        if alerts := read_deadline_alerts(dag):
+            dag["deadline"] = [self._encode(alert, ctx, dag["dag_id"]) for alert in alerts]
+
+    @staticmethod
+    def _encode(alert: DeclaredAlert, ctx: PostParseContext, dag_id: str) -> dict[str, Any]:
+        reference = alert.reference
+        if isinstance(reference, PythonReference):
+            try:
+                reply = ctx.sidecar_result(dag_id, reference.location)
+                if not isinstance(reply, BuiltDeadlineReference):
+                    raise TypeError(f"Expected a built reference, got {type(reply).__name__}")
+            except (TypeError, SidecarRequestFailed) as e:
+                raise type(e)(f"Invalid deadline reference at {reference.location}: {e}") from None
+            encoded_reference = reply.reference
+        else:
+            encoded_reference = encode_deadline_reference(reference)
+        callback = alert.callback
+        return {
+            "name": alert.name,
+            "reference": encoded_reference,
+            "interval": serialize(alert.interval),
+            "callback": (
+                _read_built_callback(ctx, dag_id, callback)
+                if isinstance(callback, PythonCallback)
+                else serialize(callback)
+            ),
+        }
+
+
+def _build_request(callback: PythonCallback) -> SidecarRequest:
+    if callback.is_async:
+        return BuildAsyncCallbackRef(
+            path=callback.path, kwargs=callback.kwargs, queue=callback.queue, location=callback.location
+        )
+    return BuildSyncCallbackRef(
+        path=callback.path,
+        kwargs=callback.kwargs,
+        executor=callback.executor,
+        queue=callback.queue,
+        location=callback.location,
+    )
+
+
+def _read_built_callback(ctx: PostParseContext, dag_id: str, callback: PythonCallback) -> dict[str, Any]:
+    try:
+        reply = ctx.sidecar_result(dag_id, callback.location)
+        if not isinstance(reply, BuiltCallback):
+            raise TypeError(f"Expected a built callback, got {type(reply).__name__}")
+    except (TypeError, SidecarRequestFailed) as e:
+        raise type(e)(f"Invalid callback at {callback.location}: {e}") from None
+    return reply.callback
+
+
 def _read_timezone(dag: dict[str, Any]) -> Any:
     """Return the timezone the Dag sets, which is UTC for an SDK that has none to set."""
     if (timezone := dag.get("timezone")) is None:
@@ -345,6 +468,8 @@ PRE_VALIDATE_STEPS: list[RawDagStep] = [
     BuildPartitionMappers(),
     BuildWatcherTriggers(),
     BuildTimetables(),
+    BuildCallbackDefs(),
+    BuildDeadlineAlerts(),
 ]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [
     ApplyTeamRules(),

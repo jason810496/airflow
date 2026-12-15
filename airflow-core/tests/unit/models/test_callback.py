@@ -43,7 +43,7 @@ from airflow.models.callback import (
     TriggererCallback,
 )
 from airflow.sdk import serde
-from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
+from airflow.sdk.definitions.callback import AsyncCallback, DeadlineAlertCallback, SyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 from airflow.sdk.execution_time.callback_supervisor import execute_callback
 from airflow.serialization.decoders import decode_deadline_alert, smart_decode_trigger_kwargs
@@ -184,6 +184,30 @@ class TestCallback:
 
         assert callback.data["executor"] == "remote"
         assert {k: v for k, v in callback.data.items() if k == "queue"} == expected
+
+    @pytest.mark.parametrize(
+        ("queue", "executor", "expected"),
+        [
+            pytest.param("ts", "remote", {"queue": "ts", "executor": "remote"}, id="both"),
+            pytest.param("ts", None, {"queue": "ts"}, id="queue-only"),
+            pytest.param(None, None, {}, id="neither"),
+        ],
+    )
+    def test_create_from_sdk_def_keeps_an_sdk_function_by_name_only(self, queue, executor, expected):
+        callback = Callback.create_from_sdk_def(
+            DeadlineAlertCallback("example.com/reports.Escalate", queue=queue, executor=executor),
+            dag_id="dag",
+        )
+
+        assert isinstance(callback, ExecutorCallback)
+        assert callback.fetch_method == CallbackFetchMethod.DEADLINE_ALERT
+        assert callback.data == {"dag_id": "dag", "path": "example.com/reports.Escalate", **expected}
+
+    def test_an_sdk_function_callback_is_reported_without_kwargs(self):
+        callback = Callback.create_from_sdk_def(DeadlineAlertCallback("reports.escalate", executor="remote"))
+
+        assert repr(callback) == "reports.escalate() on remote executor"
+        assert callback.get_metric_info(CallbackState.SUCCESS, "ok")["tags"]["path"] == "reports.escalate"
 
     def test_create_from_sdk_def_unknown_type(self):
         """Test that unknown callback type raises ValueError"""
@@ -582,6 +606,23 @@ class TestExecutorCallback:
         assert (
             CALLBACK_KWARGS_ENCODING_KEY not in callback.get_metric_info(CallbackState.SUCCESS, "ok")["tags"]
         )
+
+    def test_deadline_alert_row_round_trips_into_a_workload_without_kwargs(self, session):
+        callback = ExecutorCallback(
+            DeadlineAlertCallback("reports.escalate", queue="ts"),
+            fetch_method=CallbackFetchMethod.DEADLINE_ALERT,
+        )
+        session.add(callback)
+        session.commit()
+        session.expunge_all()
+        retrieved = session.get(Callback, callback.id)
+
+        workload_callback = CallbackDTO.model_validate_json(
+            CallbackDTO.model_validate(retrieved, from_attributes=True).model_dump_json()
+        )
+
+        assert workload_callback.fetch_method == CallbackFetchMethod.DEADLINE_ALERT
+        assert workload_callback.data == {"path": "reports.escalate", "queue": "ts"}
 
     def test_session_get_requires_uuid_not_str(self, session):
         """Filtering the UUID id column with a plain str breaks on SQLite, so

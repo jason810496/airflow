@@ -68,7 +68,11 @@ if TYPE_CHECKING:
     from airflow.partition_mappers.base import PartitionMapper
     from airflow.partition_mappers.wait_policy import WaitPolicy
     from airflow.partition_mappers.window import Window
-    from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback  # noqa: SDK001
+    from airflow.sdk.definitions.callback import (  # noqa: SDK001
+        AsyncCallback,
+        DeadlineAlertCallback,
+        SyncCallback,
+    )
     from airflow.timetables.base import Timetable as CoreTimetable
 
 R = TypeVar("R")
@@ -318,7 +322,7 @@ def format_encoded_value_for_display(value: Any) -> Any:
     return f"{classname}({format_encoded_value_for_display(data)})"
 
 
-def _decode_deadline_callback(raw_callback: Any) -> AsyncCallback | SyncCallback:
+def _decode_deadline_callback(raw_callback: Any) -> AsyncCallback | SyncCallback | DeadlineAlertCallback:
     """
     Build the callback from its encoded form without importing what the payload names.
 
@@ -328,15 +332,18 @@ def _decode_deadline_callback(raw_callback: Any) -> AsyncCallback | SyncCallback
     kwargs for an ``AsyncCallback``, and by the callback runner on the worker for a
     ``SyncCallback``. :func:`airflow.serialization.encoders.encode_deadline_alert` relies on
     this to re-encode a decoded alert without serializing the kwargs a second time.
+
+    A ``DeadlineAlertCallback`` is the SDK function of a Lang SDK Dag. It has no kwargs, and its path is a
+    name in the SDK's language, so it is not checked as a dot path.
     """
     from airflow.sdk.definitions.callback import (
-        DEADLINE_CALLBACK_TYPES,
+        LANG_SDK_DEADLINE_CALLBACK_TYPES,
         _SerializedCallbackPath,
     )
 
     permitted = {
         f"{module}.{cls.__qualname__}": cls
-        for cls in DEADLINE_CALLBACK_TYPES
+        for cls in LANG_SDK_DEADLINE_CALLBACK_TYPES
         for module in (cls.__module__, _LEGACY_CALLBACK_MODULE)
     }
     classname, data = _normalised_payload(raw_callback, "callback")
@@ -360,7 +367,9 @@ def _decode_deadline_callback(raw_callback: Any) -> AsyncCallback | SyncCallback
     if not isinstance(path, str):
         raise ValueError("Deadline callback payload has no string path.")
 
-    fields: dict[str, Any] = {"kwargs": _get_encoded_callback_kwargs(data.get("kwargs"))}
+    fields: dict[str, Any] = {}
+    if "kwargs" in permitted_fields:
+        fields["kwargs"] = _get_encoded_callback_kwargs(data.get("kwargs"))
     for optional in sorted(permitted_fields - {"path", "kwargs"}):
         if optional in data:
             value = data[optional]

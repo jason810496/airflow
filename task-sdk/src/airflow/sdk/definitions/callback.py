@@ -216,7 +216,42 @@ class SyncCallback(Callback):
         return serialized
 
 
+class DeadlineAlertCallback(Callback):
+    """
+    An SDK function that a deadline alert of a Lang SDK Dag runs, found by its qualified name.
+
+    The name is whatever the SDK uses, such as ``example.com/reports.Escalate`` in Go, so it is not checked
+    as a dot path and is never imported. Python's ``DeadlineAlert`` does not take this callback.
+
+    ``queue`` and ``executor`` are the pair the SDK resolved for the callback, and are written only when set.
+    """
+
+    queue: str | None
+    executor: str | None
+
+    def __init__(self, callback_callable: str, *, queue: str | None = None, executor: str | None = None):
+        super().__init__(callback_callable=callback_callable)
+        self.queue = queue
+        self.executor = executor
+
+    @classmethod
+    def get_callback_path(cls, _callback: str | Callable) -> str:
+        if not isinstance(_callback, str) or not _callback.strip():
+            raise ValueError("An SDK function callback needs the qualified name of the function.")
+        return _callback
+
+    @classmethod
+    def serialized_fields(cls) -> tuple[str, ...]:
+        return ("path", "queue", "executor")
+
+    def serialize(self) -> dict[str, Any]:
+        return {f: v for f in self.serialized_fields() if (v := getattr(self, f)) is not None}
+
+
 # The callback types a ``DeadlineAlert`` may hold.  ``DeadlineAlert.__init__`` refuses anything else
 # at Dag-parse time and the scheduler's decoder allow-lists exactly these by qualified class name, so
 # the two must not drift: both build from this.
 DEADLINE_CALLBACK_TYPES = (AsyncCallback, SyncCallback)
+
+# The callback types the decoder accepts in a stored deadline alert: a Lang SDK Dag may also hold an SDK function.
+LANG_SDK_DEADLINE_CALLBACK_TYPES = (*DEADLINE_CALLBACK_TYPES, DeadlineAlertCallback)

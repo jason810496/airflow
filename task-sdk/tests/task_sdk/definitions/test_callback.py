@@ -25,7 +25,14 @@ import pytest
 
 from airflow.sdk._shared.module_loading import qualname
 from airflow.sdk._shared.serialization import DATA
-from airflow.sdk.definitions.callback import AsyncCallback, Callback, SyncCallback
+from airflow.sdk.definitions.callback import (
+    DEADLINE_CALLBACK_TYPES,
+    LANG_SDK_DEADLINE_CALLBACK_TYPES,
+    AsyncCallback,
+    Callback,
+    DeadlineAlertCallback,
+    SyncCallback,
+)
 from airflow.sdk.serde import deserialize, serialize
 
 
@@ -335,6 +342,68 @@ class TestSyncCallback:
 
         assert with_queue != SyncCallback(TEST_CALLBACK_PATH)
         assert hash(with_queue) != hash(SyncCallback(TEST_CALLBACK_PATH))
+
+
+class TestDeadlineAlertCallback:
+    SDK_NAME = "example.com/reports.Escalate"
+
+    @pytest.mark.parametrize("name", [SDK_NAME, "reports.escalate", "Escalate", "reports::escalate"])
+    def test_init_takes_a_name_that_is_not_a_dot_path(self, name):
+        callback = DeadlineAlertCallback(name)
+
+        assert callback.path == name
+        assert callback.kwargs == {}
+
+    def test_init_does_not_import_the_module_named_by_the_path(self, callback_module):
+        module, marker = callback_module("sdk_function_module")
+
+        DeadlineAlertCallback(f"{module}.sync_callback")
+
+        assert not marker.exists()
+
+    @pytest.mark.parametrize("name", ["", "   ", None, 3])
+    def test_init_error_without_a_name(self, name):
+        with pytest.raises(ValueError, match="needs the qualified name"):
+            DeadlineAlertCallback(name)  # type: ignore[arg-type]
+
+    def test_queue_and_executor_are_keyword_only(self):
+        with pytest.raises(TypeError):
+            DeadlineAlertCallback(self.SDK_NAME, "typescript")  # type: ignore[misc]
+
+    @pytest.mark.parametrize(
+        ("queue", "executor", "expected"),
+        [
+            pytest.param(None, None, {}, id="neither"),
+            pytest.param("typescript", None, {"queue": "typescript"}, id="a queue"),
+            pytest.param(None, "celery", {"executor": "celery"}, id="an executor"),
+            pytest.param("typescript", "celery", {"queue": "typescript", "executor": "celery"}, id="both"),
+        ],
+    )
+    def test_serialize_writes_only_what_is_set(self, queue, executor, expected):
+        callback = DeadlineAlertCallback(self.SDK_NAME, queue=queue, executor=executor)
+
+        assert callback.serialize() == {"path": self.SDK_NAME, **expected}
+        assert serialize(callback)[DATA] == {"path": self.SDK_NAME, **expected}
+
+    def test_serialize_deserialize_round_trip(self):
+        callback = DeadlineAlertCallback(self.SDK_NAME, queue="typescript", executor="celery")
+        data = callback.serialize()
+
+        deserialized = DeadlineAlertCallback.deserialize(dict(data), 0)
+
+        assert deserialized == callback
+        assert (deserialized.queue, deserialized.executor) == ("typescript", "celery")
+
+    def test_queue_and_executor_distinguish_callbacks(self):
+        callback = DeadlineAlertCallback(self.SDK_NAME, queue="typescript")
+
+        assert callback != DeadlineAlertCallback(self.SDK_NAME)
+        assert callback != DeadlineAlertCallback(self.SDK_NAME, queue="typescript", executor="celery")
+        assert hash(callback) != hash(DeadlineAlertCallback(self.SDK_NAME))
+
+    def test_a_python_dag_does_not_take_it_and_a_lang_sdk_dag_does(self):
+        assert DeadlineAlertCallback not in DEADLINE_CALLBACK_TYPES
+        assert (*DEADLINE_CALLBACK_TYPES, DeadlineAlertCallback) == LANG_SDK_DEADLINE_CALLBACK_TYPES
 
 
 class TestCallbackPathHandling:

@@ -32,7 +32,7 @@ from __future__ import annotations
 import re
 import warnings
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, Field
 
@@ -79,8 +79,44 @@ class BuildWatcherTrigger(BaseModel):
     type: Literal["BuildWatcherTrigger"] = "BuildWatcherTrigger"
 
 
+class BuildSyncCallbackRef(BaseModel):
+    """Construct the ``SyncCallback`` that runs ``path`` with ``kwargs``, on ``executor`` and ``queue`` when set."""
+
+    path: str
+    kwargs: dict[str, Any] = Field(repr=False)
+    executor: str | None = None
+    queue: str | None = None
+    location: str
+    type: Literal["BuildSyncCallbackRef"] = "BuildSyncCallbackRef"
+
+
+class BuildAsyncCallbackRef(BaseModel):
+    """Construct the ``AsyncCallback`` that runs ``path`` with ``kwargs`` in the triggerer, on ``queue`` when set."""
+
+    path: str
+    kwargs: dict[str, Any] = Field(repr=False)
+    queue: str | None = None
+    location: str
+    type: Literal["BuildAsyncCallbackRef"] = "BuildAsyncCallbackRef"
+
+
+class BuildDeadlineReferenceRef(BaseModel):
+    """Construct the deadline reference class ``path`` that a plugin registers, with ``kwargs``."""
+
+    path: str
+    kwargs: dict[str, Any] = Field(repr=False)
+    location: str
+    type: Literal["BuildDeadlineReferenceRef"] = "BuildDeadlineReferenceRef"
+
+
 SidecarRequest = Annotated[
-    NormalizeAssetUri | BuildTimetableRef | BuildPartitionMapperRef | BuildWatcherTrigger,
+    NormalizeAssetUri
+    | BuildTimetableRef
+    | BuildPartitionMapperRef
+    | BuildWatcherTrigger
+    | BuildSyncCallbackRef
+    | BuildAsyncCallbackRef
+    | BuildDeadlineReferenceRef,
     Field(discriminator="type"),
 ]
 
@@ -113,6 +149,20 @@ class BuiltWatcherTrigger(BaseModel):
     type: Literal["BuiltWatcherTrigger"] = "BuiltWatcherTrigger"
 
 
+class BuiltCallback(BaseModel):
+    """The answer to ``BuildSyncCallbackRef`` and ``BuildAsyncCallbackRef``: the stored form of the callback."""
+
+    callback: dict[str, Any] = Field(repr=False)
+    type: Literal["BuiltCallback"] = "BuiltCallback"
+
+
+class BuiltDeadlineReference(BaseModel):
+    """The answer to ``BuildDeadlineReferenceRef``: the stored form of the reference."""
+
+    reference: dict[str, Any] = Field(repr=False)
+    type: Literal["BuiltDeadlineReference"] = "BuiltDeadlineReference"
+
+
 class RequestError(BaseModel):
     """The answer to a request that failed, which fails only the Dag that asked for it."""
 
@@ -120,7 +170,15 @@ class RequestError(BaseModel):
     type: Literal["RequestError"] = "RequestError"
 
 
-_Answer = NormalizedAssetUri | BuiltTimetable | BuiltPartitionMapper | BuiltWatcherTrigger | RequestError
+_Answer = (
+    NormalizedAssetUri
+    | BuiltTimetable
+    | BuiltPartitionMapper
+    | BuiltWatcherTrigger
+    | BuiltCallback
+    | BuiltDeadlineReference
+    | RequestError
+)
 ParseReply = Annotated[_Answer, Field(discriminator="type")]
 
 
@@ -241,6 +299,54 @@ def _build_partition_mapper(request: BuildPartitionMapperRef) -> BuiltPartitionM
     return BuiltPartitionMapper(envelope=encode_partition_mapper(mapper))
 
 
+def _build_sync_callback(request: BuildSyncCallbackRef) -> BuiltCallback:
+    """
+    Construct a ``SyncCallback`` and return the form a Python Dag stores for it.
+
+    The path is imported when it can be, as for a Python Dag, so a name that is not callable is refused.
+    """
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+    from airflow.sdk.definitions.callback import SyncCallback
+    from airflow.sdk.serde import serialize
+
+    callback = SyncCallback(
+        request.path, decode_python_kwargs(request.kwargs), request.executor, queue=request.queue
+    )
+    return BuiltCallback(callback=cast("dict[str, Any]", serialize(callback)))
+
+
+def _build_async_callback(request: BuildAsyncCallbackRef) -> BuiltCallback:
+    """Construct an ``AsyncCallback`` and return the form a Python Dag stores for it."""
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+    from airflow.sdk.definitions.callback import AsyncCallback
+    from airflow.sdk.serde import serialize
+
+    callback = AsyncCallback(request.path, decode_python_kwargs(request.kwargs), queue=request.queue)
+    return BuiltCallback(callback=cast("dict[str, Any]", serialize(callback)))
+
+
+def _build_deadline_reference(request: BuildDeadlineReferenceRef) -> BuiltDeadlineReference:
+    """
+    Construct a deadline reference class and return the form a Python Dag stores for it.
+
+    The class must be one that a plugin registers, and any other path is refused before it is imported. It
+    must be a deadline reference, which is checked before it is constructed.
+    """
+    # The parse sidecar runs in the Dag processor, which has airflow-core installed, so it may import core.
+    from airflow.models.deadline import ReferenceModels  # noqa: SDK002
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+    from airflow.sdk.definitions.deadline import BaseDeadlineReference
+    from airflow.serialization.encoders import encode_deadline_reference  # noqa: SDK002
+    from airflow.serialization.helpers import find_registered_custom_deadline_reference  # noqa: SDK002
+
+    reference_class = find_registered_custom_deadline_reference(request.path)
+    bases = (BaseDeadlineReference, ReferenceModels.BaseDeadlineReference)
+    if not (isinstance(reference_class, type) and issubclass(reference_class, bases)):
+        raise TypeError(f"{request.path} is not a deadline reference")
+    reference = reference_class(**decode_python_kwargs(request.kwargs))
+    return BuiltDeadlineReference(reference=encode_deadline_reference(reference))
+
+
 def _find_deprecated_argument(caught: list[warnings.WarningMessage], kwargs: dict[str, Any]) -> str | None:
     """Return the text of a warning that says an argument the author passed is deprecated."""
     for item in caught:
@@ -259,6 +365,9 @@ _REQUEST_HANDLERS: dict[type[Any], Callable[[Any], _Answer]] = {
     BuildTimetableRef: _build_timetable,
     BuildPartitionMapperRef: _build_partition_mapper,
     BuildWatcherTrigger: _build_watcher_trigger,
+    BuildSyncCallbackRef: _build_sync_callback,
+    BuildAsyncCallbackRef: _build_async_callback,
+    BuildDeadlineReferenceRef: _build_deadline_reference,
 }
 """The function that answers each request type. A request of any other type gets an error."""
 
