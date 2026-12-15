@@ -99,7 +99,7 @@ crashes during polling, the next retry reads the stored identifier and calls ``g
 to check the current state of the job:
 
 * If the job is still running, the mixin calls ``poll_until_complete`` to reconnect and continue
-  waiting.
+  waiting, then returns the ``get_job_result`` value, as it does after a fresh submit.
 * If the job already completed successfully, the mixin calls ``get_job_result`` and returns
   immediately without resubmitting.
 * If the job is in a terminal failure state and ``resume_on_retry`` is set, the mixin calls

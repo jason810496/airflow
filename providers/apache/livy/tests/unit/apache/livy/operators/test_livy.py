@@ -684,6 +684,26 @@ class TestLivyOperatorResumable:
             operator.hook.post_batch.assert_not_called()
         assert polled == ([] if expect_poll_id is None else [expect_poll_id])
 
+    @patch("airflow.providers.apache.livy.operators.livy.time.sleep", autospec=True)
+    def test_reconnect_pushes_app_id_and_returns_batch_id(self, mock_sleep):
+        operator = self._make_operator()
+        operator.hook = self._make_hook()
+        operator.hook.get_batch_state.side_effect = [
+            BatchState.RUNNING,
+            BatchState.RUNNING,
+            BatchState.SUCCESS,
+            BatchState.SUCCESS,
+        ]
+        task_store = FakeTaskStateStore({"livy_batch_id": 1})
+        ti = MagicMock(spec=["xcom_push", "stats_tags"], stats_tags={})
+
+        result = operator.execute(context={"task_state_store": task_store, "ti": ti})
+
+        assert result == 1
+        operator.hook.post_batch.assert_not_called()
+        ti.xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
+        operator.hook.get_batch.assert_called_once_with(1)
+
     def test_submits_fresh_when_task_state_store_unavailable(self):
         operator = self._make_operator()
         operator.hook = self._make_hook(batch_id=7)

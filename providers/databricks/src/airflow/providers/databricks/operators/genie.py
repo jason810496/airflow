@@ -312,8 +312,7 @@ class DatabricksGenieOperator(ResumableJobMixin, BaseOperator):
         """
         Wait for the message and return its bounded result.
 
-        ``execute_resumable`` returns this value directly when it reconnects to an
-        active message, so polling returns the result instead of ``None``.
+        The result is kept so ``get_job_result`` returns it without another request.
         """
         ref: GenieMessageRef = external_id
         deadline = time.monotonic() + self.timeout

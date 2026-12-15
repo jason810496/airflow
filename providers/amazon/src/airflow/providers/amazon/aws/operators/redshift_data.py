@@ -305,9 +305,7 @@ class RedshiftDataOperator(ResumableJobMixin, AwsBaseOperator[RedshiftDataHook])
         self.statement_id = statement_id
         if self.wait_for_completion:
             self.hook.wait_for_results(statement_id, poll_interval=self.poll_interval)
-        # Fetch here (not just in get_job_result): on reconnect the mixin calls only
-        # poll_until_complete, never get_job_result, so execute() reads self._sql_results
-        # afterward rather than relying on either method's return value.
+        # Fetch here so get_job_result reuses the results and execute() reads self._sql_results.
         self._sql_results = self.get_sql_results(
             statement_id=statement_id, return_sql_result=self.return_sql_result
         )

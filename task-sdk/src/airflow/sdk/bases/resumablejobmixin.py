@@ -147,7 +147,8 @@ class ResumableJobMixin(ABC):
 
         Behaviour on retry:
 
-        - On retry with active job: skips submission, reconnects to the running job.
+        - On retry with active job: skips submission, reconnects to the running job, polls it and
+          returns its result.
         - On retry with succeeded job: skips submission and polling, returns result immediately.
         - On retry with failed job: if ``resume_on_retry`` is set, asks ``resume_failed_job`` to resume
           it, and resubmits fresh if it returns ``None`` or raises. Otherwise resubmits fresh.
@@ -166,12 +167,12 @@ class ResumableJobMixin(ABC):
         decision = self.get_resume_decision(context)
         if decision.action == "reconnect":
             try:
-                result = self.poll_until_complete(decision.external_id, context)
+                self.poll_until_complete(decision.external_id, context)
             except Exception:
                 self._record_poll_failure(context, DurableDecision.RECONNECTED, decision.external_id)
                 raise
             self._record_poll_outcome(context, DurableDecision.RECONNECTED, decision.external_id)
-            return result
+            return self.get_job_result(decision.external_id, context)
         if decision.action == "already_succeeded":
             return self.get_job_result(decision.external_id, context)
         if decision.action == "resume":

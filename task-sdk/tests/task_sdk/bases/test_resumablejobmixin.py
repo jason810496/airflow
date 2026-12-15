@@ -398,6 +398,46 @@ class TestRetryWithDifferentJobStatuses:
         assert op.polled_ids == [], "should not poll again"
         assert result == "result-of-job-001"
 
+    def test_reconnect_returns_the_job_result(self):
+        op = ConcreteResumableOperator(task_id="test_task")
+        op._status_map["job-001"] = "RUNNING"
+        calls: list[tuple[str, JsonValue]] = []
+
+        def poll(external_id, context):
+            calls.append(("poll", external_id))
+            return "ignored"
+
+        def get_result(external_id, context):
+            calls.append(("result", external_id))
+            return "result"
+
+        op.poll_until_complete = poll
+        op.get_job_result = get_result
+
+        result = op.execute_resumable(make_context(FakeTaskState({"test_job_id": "job-001"})))
+
+        assert result == "result"
+        assert calls == [("poll", "job-001"), ("result", "job-001")]
+
+    def test_reconnect_does_not_call_get_job_result_when_poll_raises(self):
+        op = ConcreteResumableOperator(task_id="test_task")
+        op._status_map["job-001"] = "RUNNING"
+        calls: list[str] = []
+
+        def poll(external_id, context):
+            raise RuntimeError("poll stopped")
+
+        def get_result(external_id, context):
+            calls.append("result")
+
+        op.poll_until_complete = poll
+        op.get_job_result = get_result
+
+        with pytest.raises(RuntimeError, match="poll stopped"):
+            op.execute_resumable(make_context(FakeTaskState({"test_job_id": "job-001"})))
+
+        assert calls == []
+
     @pytest.mark.parametrize("status", ["FAILED", "KILLED", "ERROR", "UNKNOWN"])
     def test_resubmits_when_prior_job_in_terminal_failure(self, status):
         op = ConcreteResumableOperator(task_id="test_task")
