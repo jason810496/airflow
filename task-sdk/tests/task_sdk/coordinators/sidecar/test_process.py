@@ -67,6 +67,8 @@ from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     GetVariable,
+    GetXComCount,
+    MaskSecret,
     TICount,
     VariableResult,
     XComCountResponse,
@@ -733,6 +735,35 @@ class TestPythonSidecar:
         outcome = on_result.call_args.args[0]
         assert isinstance(outcome, SidecarCallFailed)
         assert "answered LoadXCom with an invalid reply" in outcome.error
+
+    @pytest.mark.parametrize(
+        "request_", [GetVariable(key="token"), GetXComCount(key="k", dag_id="d", run_id="r", task_id="t")]
+    )
+    def test_a_sidecar_without_a_client_answers_a_request_for_the_api_server_with_an_error(
+        self, sidecar, request_
+    ):
+        sidecar.client = None
+
+        sidecar._handle_request(request_, _LOG, req_id=3)
+
+        [frame] = cast("MagicMock", sidecar.stdin).sendall.call_args_list
+        response = msgspec.msgpack.decode(frame.args[0][4:])
+        assert response[0] == 3
+        assert response[2]["error"] == "API_SERVER_ERROR"
+        assert response[2]["detail"] == {
+            "message": f"{type(request_).__name__} needs the API server, which this sidecar lacks"
+        }
+
+    @patch("airflow.sdk.execution_time.supervisor.handle_mask_secret", autospec=True)
+    def test_a_sidecar_without_a_client_still_masks_a_secret(self, mock_mask_secret, sidecar):
+        sidecar.client = None
+        request = MaskSecret(value="hunter2", name="token")
+
+        sidecar._handle_request(request, _LOG, req_id=3)
+
+        mock_mask_secret.assert_called_once_with(request)
+        [frame] = cast("MagicMock", sidecar.stdin).sendall.call_args_list
+        assert msgspec.msgpack.decode(frame.args[0][4:]) == [3, None, None]
 
     def test_a_call_that_cannot_be_sent_is_left_to_the_caller(self, sidecar, on_result):
         """The process can die between its stdin closing and that close being handled."""

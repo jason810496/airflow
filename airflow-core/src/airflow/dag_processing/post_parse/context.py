@@ -20,6 +20,21 @@ from typing import Any
 
 import attrs
 
+from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuiltPartitionMapper,
+    BuiltTimetable,
+    BuiltWatcherTrigger,
+    NormalizedAssetUri,
+    RequestError,
+)
+
+SidecarReply = NormalizedAssetUri | BuiltTimetable | BuiltPartitionMapper | BuiltWatcherTrigger
+"""What the Python sidecar answers a request with, when the request succeeds."""
+
+
+class SidecarRequestFailed(Exception):
+    """The Python sidecar could not answer a request of a step, which is an import error for its Dag."""
+
 
 @attrs.define(kw_only=True)
 class PostParseContext:
@@ -29,3 +44,20 @@ class PostParseContext:
     dag_file_rel_path: str
     results: dict[tuple[str, str], Any] = attrs.field(factory=dict)
     """Step results that are not JSON, keyed by ``(dag_id, name)``."""
+    sidecar_results: dict[tuple[str, str], SidecarReply | RequestError] = attrs.field(factory=dict)
+    """The answer of the Python sidecar to each request, keyed by ``(dag_id, location)``."""
+
+    def sidecar_result(self, dag_id: str, location: str) -> SidecarReply:
+        """
+        Return the answer of the Python sidecar to the request of *dag_id* at *location*.
+
+        :raises SidecarRequestFailed: when the sidecar could not answer the request.
+        :raises KeyError: when no step of the Dag asked for it, or the sidecar has not answered yet.
+        """
+        try:
+            result = self.sidecar_results[(dag_id, location)]
+        except KeyError:
+            raise KeyError(f"No Python sidecar request of Dag {dag_id!r} at {location!r}") from None
+        if isinstance(result, RequestError):
+            raise SidecarRequestFailed(result.error)
+        return result

@@ -80,15 +80,16 @@ def _check_timeout(call: SidecarCall[Any]) -> None:
 @attrs.define(kw_only=True)
 class SidecarClient:
     """
-    Owns the Python sidecar of one task.
+    Owns the Python sidecar of one task, or of one Dag file parse.
 
-    The sidecar starts with the first call, and runs ``target``, which serves the calls of ``app``.
+    The sidecar starts with the first call, and runs ``target``, which serves the calls of ``app``. Without an
+    ``api_client``, the sidecar answers each of its requests that needs the API server with an error.
     ``finish`` of a call gets its reply, or a ``SidecarCallFailed`` if the call fails. If the call has a
     fallback for that failure, ``finish`` gets the fallback instead, and the failure is logged as a warning.
     """
 
     id: UUID
-    api_client: Client
+    api_client: Client | None
     logger: FilteringBoundLogger
     selector: selectors.BaseSelector
     app: SidecarApp

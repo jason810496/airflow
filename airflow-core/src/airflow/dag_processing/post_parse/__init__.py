@@ -23,7 +23,8 @@ language needs joins a list here instead of editing the processor.
 
 from __future__ import annotations
 
-from airflow.dag_processing.post_parse.context import PostParseContext
+from airflow.dag_processing.post_parse.context import PostParseContext, SidecarReply, SidecarRequestFailed
+from airflow.dag_processing.post_parse.sidecar import ParseRequests, collect_requests, read_replies
 from airflow.dag_processing.post_parse.steps import (
     POST_VALIDATE_STEPS,
     PRE_VALIDATE_STEPS,
@@ -34,7 +35,12 @@ from airflow.dag_processing.post_parse.steps import (
 __all__ = [
     "POST_VALIDATE_STEPS",
     "PRE_VALIDATE_STEPS",
+    "ParseRequests",
     "PostParseContext",
     "RawDagStep",
     "SerializedDagStep",
+    "SidecarReply",
+    "SidecarRequestFailed",
+    "collect_requests",
+    "read_replies",
 ]
