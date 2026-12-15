@@ -649,6 +649,15 @@ class TIRunContext(BaseModel):
     ``None`` for a regular task, whose own runner reads them from the Dag file.
     """
 
+    callback_defs: dict[str, list[dict[str, Any]]] | None = None
+    """
+    The Python references of a Lang SDK task's callbacks, from its serialized Dag.
+
+    Keyed by callback type, such as ``on_failure_callback``, each holding the encoded ``SyncCallback`` entries
+    in the order they run. ``None`` for a task with no reference and for a regular task, whose own runner
+    reads its callbacks from the Dag file.
+    """
+
     params: dict[str, TaskParam] | None = None
     """
     The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.

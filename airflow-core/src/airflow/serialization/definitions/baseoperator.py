@@ -114,6 +114,8 @@ class SerializedBaseOperator(DAGNode):
     has_on_retry_callback: bool = False
     has_on_success_callback: bool = False
     has_on_skipped_callback: bool = False
+    # The Python references of the task's callbacks, keyed by callback type. Only a Lang SDK writes it.
+    callback_defs: dict[str, list[dict[str, Any]]] | None = None
 
     operator_extra_links: Collection[XComOperatorLink] = []
     on_failure_fail_dagrun: bool = False
@@ -182,6 +184,7 @@ class SerializedBaseOperator(DAGNode):
                 "_needs_expansion",
                 "_task_display_name",
                 "allow_nested_operators",
+                "callback_defs",
                 "depends_on_past",
                 "do_xcom_push",
                 "returns_dag_result",

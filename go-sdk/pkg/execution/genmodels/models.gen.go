@@ -250,6 +250,8 @@ type BundleInfo struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
+type CallbackDefs map[string][]map[string]interface{}
+
 type ChosenOptions []string
 
 type ClearAssetStateStoreByName struct {
@@ -2008,10 +2010,9 @@ type SucceedTask struct {
 
 type Uris map[string]string
 
-const TaskParamSourceDag TaskParamSource = "dag"
-
 type TaskParamSource string
 
+const TaskParamSourceDag TaskParamSource = "dag"
 const TaskParamSourceTask TaskParamSource = "task"
 
 // One param of a stub task, as its serialized Dag stores it.
@@ -2032,6 +2033,8 @@ type TaskParam struct {
 	Value JsonValue `msgpack:"value,omitempty"`
 }
 
+type Values map[string]JsonValue
+
 // The provider operator a task of a Lang SDK Dag runs.
 type TIProviderOperator struct {
 	// Classpath corresponds to the JSON schema field "classpath".
@@ -2043,8 +2046,6 @@ type TIProviderOperator struct {
 	// Kwargs corresponds to the JSON schema field "kwargs".
 	Kwargs []TaskArgBinding `msgpack:"kwargs"`
 }
-
-type Values map[string]JsonValue
 
 // The assets a task of a Lang SDK Dag declares, and the assets its Dag is
 // scheduled on.
@@ -2072,6 +2073,9 @@ type VariableResponse struct {
 type TIRunContext struct {
 	// ArgBindings corresponds to the JSON schema field "arg_bindings".
 	ArgBindings *ArgBindings `msgpack:"arg_bindings,omitempty"`
+
+	// CallbackDefs corresponds to the JSON schema field "callback_defs".
+	CallbackDefs *CallbackDefs `msgpack:"callback_defs,omitempty"`
 
 	// Connections corresponds to the JSON schema field "connections".
 	Connections []ConnectionResponse `msgpack:"connections,omitempty"`
@@ -2204,9 +2208,9 @@ const TaskInstanceStateRemoved TaskInstanceState = "removed"
 
 type TaskInstanceState string
 
-type TaskOutlets []AssetProfile
-
 type VersionData map[string]interface{}
+
+type TaskOutlets []AssetProfile
 
 // Response containing count of Task Instances matching certain filters.
 type TICount struct {

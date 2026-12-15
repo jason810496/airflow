@@ -1686,6 +1686,71 @@ class TestTIRunState:
 
         assert get_provider_operator(SimpleNamespace(operator_kwargs=[], dag=None)) is None
 
+    CALLBACK_DEFS = {
+        "on_failure_callback": [
+            {
+                "__classname__": "airflow.sdk.definitions.callback.SyncCallback",
+                "__version__": 0,
+                "__data__": {
+                    "path": "airflow.providers.smtp.notifications.smtp.SmtpNotifier",
+                    "kwargs": {"to": "oncall@example.com"},
+                    "executor": None,
+                },
+            },
+            {
+                "__classname__": "airflow.sdk.definitions.callback.SyncCallback",
+                "__version__": 0,
+                "__data__": {"path": "my_plugin.alerts.notify", "kwargs": {}, "executor": None, "queue": "q"},
+            },
+        ],
+        "on_retry_callback": [],
+    }
+
+    @pytest.mark.parametrize("mapped", [False, True])
+    def test_ti_run_sends_the_callback_defs_of_a_stub_task(self, client, make_callback_defs_ti, mapped):
+        ti = make_callback_defs_ti(self.CALLBACK_DEFS, mapped=mapped)
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["callback_defs"] == self.CALLBACK_DEFS
+
+    @pytest.mark.parametrize("callback_defs", [None, {}], ids=["absent", "empty"])
+    def test_ti_run_sends_no_callback_defs_for_a_task_with_none(
+        self, client, make_callback_defs_ti, callback_defs
+    ):
+        ti = make_callback_defs_ti(callback_defs)
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "callback_defs" not in response.json()
+
+    @pytest.mark.parametrize("stub", [True, False])
+    def test_ti_run_sends_no_callback_defs_for_a_python_task(self, client, dag_maker, stub):
+        with dag_maker("test_no_callback_defs_dag", serialized=True):
+
+            @(task.stub if stub else task)
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "callback_defs" not in response.json()
+
+    def test_get_callback_defs_returns_none_for_no_entries(self):
+        from airflow.api_fastapi.execution_api.services.task_instances import get_callback_defs
+
+        assert get_callback_defs(SimpleNamespace(callback_defs=None)) is None
+        assert get_callback_defs(SimpleNamespace(callback_defs={})) is None
+        assert get_callback_defs(SimpleNamespace(callback_defs=self.CALLBACK_DEFS)) == self.CALLBACK_DEFS
+
     def test_ti_run_sends_the_assets_of_a_stub_task(self, client, dag_maker):
         clicks = Asset(name="clicks", uri="s3://shop/clicks")
         orders = Asset(name="orders", uri="s3://shop/orders")
@@ -1988,6 +2053,7 @@ class TestTIRunState:
             arg_bindings=None,
             execution_timeout=None,
             returns_dag_result=False,
+            callback_defs=None,
             operator_kwargs=None,
             inlets=[],
             outlets=[],

@@ -6245,6 +6245,25 @@
           ],
           "default": null
         },
+        "callback_defs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Callback Defs"
+        },
         "params": {
           "anyOf": [
             {

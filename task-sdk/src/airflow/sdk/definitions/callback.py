@@ -186,19 +186,34 @@ class SyncCallback(Callback):
     can be used to import the callable. It must be a top-level callable in a module present on the executor.
 
     It will be called with Airflow context and specified kwargs when a deadline is missed.
+
+    Pass ``queue`` to send the callback to a specific queue of the executor.
     """
 
     executor: str | None
+    queue: str | None
 
     def __init__(
-        self, callback_callable: Callable | str, kwargs: dict | None = None, executor: str | None = None
+        self,
+        callback_callable: Callable | str,
+        kwargs: dict | None = None,
+        executor: str | None = None,
+        *,
+        queue: str | None = None,
     ):
         super().__init__(callback_callable=callback_callable, kwargs=kwargs)
         self.executor = executor
+        self.queue = queue
 
     @classmethod
     def serialized_fields(cls) -> tuple[str, ...]:
-        return super().serialized_fields() + ("executor",)
+        return super().serialized_fields() + ("executor", "queue")
+
+    def serialize(self) -> dict[str, Any]:
+        serialized = super().serialize()
+        if serialized["queue"] is None:
+            del serialized["queue"]
+        return serialized
 
 
 # The callback types a ``DeadlineAlert`` may hold.  ``DeadlineAlert.__init__`` refuses anything else

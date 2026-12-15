@@ -1223,6 +1223,10 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                 # All are restored unconditionally below: is_stub must fail closed rather than go
                 # through generic decoding, and the others are plain JSON, not {__type, __var}.
                 continue
+            elif k == "callback_defs":
+                # Plain JSON, not {__type, __var}: its entries are serde-encoded callbacks that nothing here
+                # builds. A mapped task takes it into partial_kwargs below, like the has_on_* flags.
+                pass
             elif (
                 k in cls._decorated_fields
                 or k not in op.get_serialized_fields()

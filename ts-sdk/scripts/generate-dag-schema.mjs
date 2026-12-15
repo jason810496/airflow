@@ -134,6 +134,7 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
   inlets: "an array of assets, which the SDK does not model yet",
   outlets: "an array of assets, which the SDK does not model yet",
   start_trigger_args: "an object; deferrable-operator machinery",
+  callback_defs: "an object of Python callback references, which the SDK writes from the callbacks",
 };
 
 /**
@@ -200,6 +201,10 @@ export const UNEXPRESSIBLE_DAG_FIELDS = {
   edge_info: "an object holding the edges, which the Dag builds from its wiring",
   dag_dependencies: "an object the serializer derives from the Dag's tasks",
   rerun_with_latest_version: "a nullable boolean the generator cannot narrow to one type",
+  callback_defs: "an object of Python callback references, which the SDK writes from the callbacks",
+  callback_queue: "a nullable string the SDK writes from the Dag's callback and queue settings",
+  callback_executor:
+    "a nullable string the SDK writes from the Dag's callback and executor settings",
 };
 
 /** Whether the serializer, not the author, owns `key` in `definition`. */

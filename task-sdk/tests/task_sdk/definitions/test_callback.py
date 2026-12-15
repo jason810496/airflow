@@ -287,6 +287,55 @@ class TestSyncCallback:
         deserialized = cast("Callback", deserialize(serialized.copy()))
         assert callback == deserialized
 
+    @pytest.mark.parametrize(
+        "queue",
+        [pytest.param("custom-queue", id="with_queue"), pytest.param(None, id="without_queue")],
+    )
+    def test_init_queue(self, queue):
+        callback = SyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS, queue=queue)
+
+        assert callback.queue == queue
+        assert callback.executor is None
+
+    def test_queue_is_keyword_only(self):
+        with pytest.raises(TypeError):
+            SyncCallback(TEST_CALLBACK_PATH, TEST_CALLBACK_KWARGS, "local", "custom-queue")  # type: ignore[misc]
+
+    def test_serialize_leaves_out_an_unset_queue(self):
+        callback = SyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS, executor="local")
+
+        assert callback.serialize() == {
+            "path": TEST_CALLBACK_PATH,
+            "kwargs": TEST_CALLBACK_KWARGS,
+            "executor": "local",
+        }
+
+    def test_serialize_writes_a_set_queue(self):
+        callback = SyncCallback(
+            TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS, executor="local", queue="custom-queue"
+        )
+
+        assert callback.serialize() == {
+            "path": TEST_CALLBACK_PATH,
+            "kwargs": TEST_CALLBACK_KWARGS,
+            "executor": "local",
+            "queue": "custom-queue",
+        }
+
+    def test_serialize_deserialize_round_trip_keeps_queue(self):
+        callback = SyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS, queue="custom-queue")
+
+        deserialized = cast("SyncCallback", deserialize(serialize(callback)))
+
+        assert deserialized == callback
+        assert deserialized.queue == "custom-queue"
+
+    def test_queue_distinguishes_callbacks(self):
+        with_queue = SyncCallback(TEST_CALLBACK_PATH, queue="custom-queue")
+
+        assert with_queue != SyncCallback(TEST_CALLBACK_PATH)
+        assert hash(with_queue) != hash(SyncCallback(TEST_CALLBACK_PATH))
+
 
 class TestCallbackPathHandling:
     """Cover how a callback path is treated when it is supplied, versus read back from storage."""

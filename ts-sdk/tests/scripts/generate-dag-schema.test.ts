@@ -147,6 +147,13 @@ describe("task field selection", () => {
     );
   });
 
+  it("keeps the callback definitions off TaskSpec, since the SDK writes them", () => {
+    expect(readSchema().definitions.operator.properties).toHaveProperty("callback_defs");
+    expect(UNEXPRESSIBLE_TASK_FIELDS).toHaveProperty("callback_defs");
+    expect(selectTaskFields(readSchema()).map((field) => field.key)).not.toContain("callback_defs");
+    expect(Object.keys(TASK_SCHEMA_FIELDS)).not.toContain("callbackDefs");
+  });
+
   it("admits the display name Python's task_display_name argument sets", () => {
     const field = selectTaskFields(readSchema()).find((f) => f.key === "_task_display_name");
     expect(field).toMatchObject({ name: "taskDisplayName", tsType: "string" });
@@ -277,6 +284,16 @@ describe("Dag field selection", () => {
       new RegExp(`${name} entry "${dropped}" matches no eligible schema property`),
     );
   });
+
+  it.each(["callback_defs", "callback_queue", "callback_executor"])(
+    "keeps %s off DagSpec, since the SDK writes it",
+    (key) => {
+      expect(readSchema().definitions.dag.properties).toHaveProperty(key);
+      expect(UNEXPRESSIBLE_DAG_FIELDS).toHaveProperty(key);
+      expect(selectDagFields(readSchema()).map((field) => field.key)).not.toContain(key);
+      expect(Object.keys(DAG_SCHEMA_FIELDS)).not.toContain(toCamelCase(key));
+    },
+  );
 
   it("keeps the allowlist within what the dag definition actually declares", () => {
     const declared = Object.keys(readSchema().definitions.dag.properties);

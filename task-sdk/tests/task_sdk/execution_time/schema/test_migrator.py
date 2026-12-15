@@ -908,6 +908,25 @@ class TestRealBundleArgBindingsDowngrade:
             assert "task_assets" not in context
 
     @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_callback_defs_follow_supervisor_version(self, real_migrator, startup_details, version):
+        callback_defs = {
+            "on_failure_callback": [
+                {
+                    "__classname__": "airflow.sdk.definitions.callback.SyncCallback",
+                    "__version__": 0,
+                    "__data__": {"path": "my_plugin.alerts.notify", "kwargs": {}, "executor": None},
+                }
+            ]
+        }
+        startup_details.ti_context.callback_defs = callback_defs
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["callback_defs"] == callback_defs
+        else:
+            assert "callback_defs" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
     def test_params_follow_supervisor_version(self, real_migrator, startup_details, version):
         startup_details.ti_context.params = {
             "region": TaskParam(value="us", json_schema={"enum": ["us", "eu"]}, source=TaskParamSource.DAG)

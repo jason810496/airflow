@@ -334,8 +334,12 @@ func TestShapeForAuthoringShapesTheCoreSchema(t *testing.T) {
 	dag := definitions["dag"].(map[string]any)["properties"].(map[string]any)
 	assert.Contains(t, dag, "schedule", "Schedule is injected over the serialized timetable")
 	assert.Contains(t, dag, "queue", "Queue is injected, because the schema has no Dag queue")
+	for _, name := range []string{"callback_defs", "callback_queue", "callback_executor"} {
+		assert.NotContains(t, dag, name, "the Go SDK has no Dag callbacks yet")
+	}
 	task := definitions["operator"].(map[string]any)["properties"].(map[string]any)
 	assert.NotContains(t, task, "has_retry_policy", "the SDK sets the flag, so an author cannot")
+	assert.NotContains(t, task, "callback_defs", "the Go SDK has no task callbacks yet")
 	assert.Equal(
 		t,
 		"TriggerRule",

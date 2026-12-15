@@ -126,6 +126,10 @@ class SerializedDAG:
 
     # Default values of fields below should match schema default.
     access_control: dict[str, dict[str, Collection[str]]] | None = None
+    # A Lang SDK writes these three. A Python Dag never does.
+    callback_defs: dict[str, list[dict[str, Any]]] | None = None
+    callback_executor: str | None = None
+    callback_queue: str | None = None
     catchup: bool = False
     dagrun_timeout: datetime.timedelta | None = None
     deadline: list[str] | None = None
@@ -198,6 +202,9 @@ class SerializedDAG:
         return frozenset(
             {
                 "access_control",
+                "callback_defs",
+                "callback_executor",
+                "callback_queue",
                 "catchup",
                 "dag_display_name",
                 "dag_id",

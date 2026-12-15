@@ -308,6 +308,11 @@ export type Kwargs = TaskArgBinding[];
 export type Inlets = AssetProfile[];
 export type Outlets = AssetProfile[];
 export type ScheduleAssets = AssetProfile[];
+export type CallbackDefs = {
+  [k: string]: {
+    [k: string]: unknown;
+  }[];
+} | null;
 export type Params1 = {
   [k: string]: TaskParam;
 } | null;
@@ -1244,6 +1249,7 @@ export interface TIRunContext {
   returns_dag_result?: ReturnsDagResult;
   provider_operator?: TIProviderOperator | null;
   task_assets?: TaskAssets | null;
+  callback_defs?: CallbackDefs;
   params?: Params1;
   multi_team?: MultiTeam;
 }

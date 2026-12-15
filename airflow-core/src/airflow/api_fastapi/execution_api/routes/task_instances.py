@@ -95,6 +95,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
     client_supports_provider_operator,
     client_supports_task_assets,
     get_arg_bindings,
+    get_callback_defs,
     get_execution_timeout,
     get_needs_mapped_length,
     get_newer_client_requirement,
@@ -446,6 +447,9 @@ def ti_run(
 
             if serialized_task.returns_dag_result:
                 context.returns_dag_result = True
+
+            if callback_defs := get_callback_defs(serialized_task):
+                context.callback_defs = callback_defs
 
             if client_supports_provider_operator() and (
                 provider_operator := get_provider_operator(serialized_task)

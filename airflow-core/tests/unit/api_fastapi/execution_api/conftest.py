@@ -157,3 +157,39 @@ def make_provider_operator_ti(dag_maker):
         return next(ti for ti in dr.get_task_instances() if ti.task_id == "write")
 
     return make
+
+
+@pytest.fixture
+def make_callback_defs_ti(dag_maker):
+    """
+    Build a queued stub task whose serialized form carries the given ``callback_defs``, as a language SDK writes them.
+
+    A mapped task keeps them in ``partial_kwargs``, like the ``has_on_*`` flags. The Python serializer has no
+    writer for them.
+    """
+
+    def make(callback_defs, *, mapped=False):
+        with dag_maker("callback_defs_dag", serialized=True):
+
+            @task.stub(queue="x")
+            def load(country: str = "uk"): ...
+
+            if mapped:
+                load.expand(country=["uk", "fr"])
+            else:
+                load()
+
+        dr = dag_maker.create_dagrun()
+        session = dag_maker.session
+        row = session.scalar(
+            select(SerializedDagModel).where(SerializedDagModel.dag_id == "callback_defs_dag")
+        )
+        (load_task,) = (t["__var"] for t in row.data["dag"]["tasks"])
+        (load_task["partial_kwargs"] if mapped else load_task)["callback_defs"] = callback_defs
+        flag_modified(row, "_data")
+        ti = next(ti for ti in dr.get_task_instances() if ti.map_index in (-1, 0))
+        ti.set_state(State.QUEUED)
+        session.flush()
+        return ti
+
+    return make

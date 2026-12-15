@@ -1592,6 +1592,9 @@ class TestStringifiedDAGs:
             "tasks",
             "has_on_success_callback",
             "has_on_failure_callback",
+            "callback_defs",
+            "callback_queue",
+            "callback_executor",
             "dag_dependencies",
             "params",
         }

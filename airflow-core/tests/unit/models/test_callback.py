@@ -173,6 +173,18 @@ class TestCallback:
         assert isinstance(returned_cb, type(expected_cb_instance))
         assert returned_cb.data == expected_cb_instance.data
 
+    @pytest.mark.parametrize(
+        ("queue", "expected"),
+        [pytest.param("slow", {"queue": "slow"}, id="queue"), pytest.param(None, {}, id="no-queue")],
+    )
+    def test_create_from_sdk_def_copies_the_queue_of_a_sync_callback(self, queue, expected):
+        callback = Callback.create_from_sdk_def(
+            SyncCallback(sync_callback, kwargs=TEST_CALLBACK_KWARGS, executor="remote", queue=queue)
+        )
+
+        assert callback.data["executor"] == "remote"
+        assert {k: v for k, v in callback.data.items() if k == "queue"} == expected
+
     def test_create_from_sdk_def_unknown_type(self):
         """Test that unknown callback type raises ValueError"""
 

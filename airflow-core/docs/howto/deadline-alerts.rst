@@ -320,6 +320,7 @@ A **custom synchronous callback** might look like this:
 .. tip::
     ``SyncCallback`` accepts an optional ``executor`` parameter to target a specific executor.
     If not specified, the default executor is used.
+    It also accepts a keyword-only ``queue`` parameter for executors that have queues, such as the Celery executor.
 
     .. code-block:: python
 
@@ -327,6 +328,7 @@ A **custom synchronous callback** might look like this:
             my_callback,
             kwargs={"msg": "deadline missed"},
             executor="celery_executor",
+            queue="deadlines",
         )
 
 A **custom asynchronous callback** might look like this:

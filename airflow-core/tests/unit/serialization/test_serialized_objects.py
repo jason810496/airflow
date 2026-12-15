@@ -106,7 +106,11 @@ from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedVariableInterval,
 )
-from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
+from airflow.serialization.encoders import (
+    encode_deadline_alert,
+    ensure_serialized_asset,
+    ensure_serialized_deadline_alert,
+)
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
 from airflow.serialization.json_schema import load_dag_schema_dict
@@ -1893,14 +1897,14 @@ def test_deadline_callback_accepts_pre_3_2_module_path(callback_cls):
 
 @pytest.mark.parametrize(
     ("callback_cls", "foreign_field"),
-    [(AsyncCallback, "executor"), (SyncCallback, "queue")],
-    ids=["async-rejects-executor", "sync-rejects-queue"],
+    [(AsyncCallback, "executor"), (SyncCallback, "triggerer_queue")],
+    ids=["async-rejects-executor", "sync-rejects-unknown-field"],
 )
-def test_deadline_callback_rejects_field_belonging_to_the_other_subclass(callback_cls, foreign_field):
-    """``queue`` and ``executor`` belong to one subclass each, not to both.
+def test_deadline_callback_rejects_field_it_cannot_be_rebuilt_from(callback_cls, foreign_field):
+    """``executor`` belongs to ``SyncCallback`` only, and a field no callback declares belongs to none.
 
-    Accepting either for both classes would hand the constructor an argument it does not
-    take, turning a malformed payload into a TypeError from deep inside the rebuild.
+    Accepting either would hand the constructor an argument it does not take, turning a
+    malformed payload into a TypeError from deep inside the rebuild.
     """
     from airflow.sdk import serde
 
@@ -1914,6 +1918,44 @@ def test_deadline_callback_rejects_field_belonging_to_the_other_subclass(callbac
 
     with pytest.raises(ValueError, match=f"Unexpected deadline callback fields: {foreign_field}"):
         BaseSerialization.deserialize(serialized)
+
+
+def test_sync_deadline_callback_queue_survives_decode_and_encode():
+    from airflow.sdk.serde import DATA
+
+    alert = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_QUEUED_AT,
+        interval=timedelta(hours=1),
+        callback=SyncCallback(
+            TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS, executor="remote", queue="slow"
+        ),
+    )
+    serialized = BaseSerialization.serialize(alert)
+
+    decoded = BaseSerialization.deserialize(serialized)
+
+    assert decoded.callback.queue == "slow"
+    assert decoded.callback.executor == "remote"
+    assert encode_deadline_alert(decoded)["callback"] == encode_deadline_alert(alert)["callback"]
+    assert encode_deadline_alert(decoded)["callback"][DATA]["queue"] == "slow"
+
+
+def test_sync_deadline_callback_without_a_queue_is_stored_without_the_field():
+    """A component that predates ``SyncCallback.queue`` rejects an unknown field, so an unset one is left out."""
+    from airflow.sdk.serde import DATA
+
+    alert = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_QUEUED_AT,
+        interval=timedelta(hours=1),
+        callback=SyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS, executor="remote"),
+    )
+
+    stored = encode_deadline_alert(alert)["callback"][DATA]
+    decoded = BaseSerialization.deserialize(BaseSerialization.serialize(alert))
+
+    assert "queue" not in stored
+    assert "queue" not in encode_deadline_alert(decoded)["callback"][DATA]
+    assert decoded.callback.queue is None
 
 
 def _iterate_classic_operator():

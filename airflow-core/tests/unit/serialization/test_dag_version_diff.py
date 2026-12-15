@@ -1085,6 +1085,15 @@ def test_build_diff_redacted_records_mirror_authorized_paths(max_changes, expect
             "authorization",
             "authorization",
         ),
+        (
+            "callback_defs",
+            {"on_failure_callback": []},
+            {"on_failure_callback": [{}]},
+            "callback",
+            "execution",
+        ),
+        ("callback_queue", "old", "new", "callback", "execution"),
+        ("callback_executor", "old", "new", "callback", "execution"),
         ("custom_callback_setting", "old", "new", "unknown", "unknown"),
         # A differently cased schema name is a different key, not the schema field it resembles.
         ("TAGS", ["old"], ["new"], "unknown", "unknown"),
@@ -3317,6 +3326,34 @@ def test_build_diff_classifies_serialized_task_fields(
     else:
         assert "before_value" not in changes[0]
         assert "after_value" not in changes[0]
+
+
+@pytest.mark.parametrize("include_values", [False, True])
+@pytest.mark.parametrize("is_mapped", [False, True])
+def test_build_diff_classifies_task_callback_defs_as_callback(is_mapped, include_values):
+    """A Lang SDK writes ``callback_defs`` on a task, or in ``partial_kwargs`` of a mapped one."""
+    payloads = []
+    for path in ("my_plugin.alerts.old", "my_plugin.alerts.new"):
+        with DAG("classification") as dag:
+            if is_mapped:
+                BashOperator.partial(task_id="task").expand(bash_command=["echo hello"])
+            else:
+                BashOperator(task_id="task", bash_command="echo hello")
+        payload = DagSerialization.to_dict(dag)
+        task = payload["dag"]["tasks"][0]["__var"]
+        (task["partial_kwargs"] if is_mapped else task)["callback_defs"] = {
+            "on_failure_callback": [{"__data__": {"path": path, "kwargs": {}, "executor": None}}]
+        }
+        payloads.append(payload)
+
+    result = build_serialized_dag_diff(
+        base_data=payloads[0], target_data=payloads[1], include_values=include_values
+    )
+
+    changes = [change for change in result["changes"] if change["path"].startswith("/dag/tasks/")]
+    assert len(changes) == 1
+    assert (changes[0]["category"], changes[0]["impact"]) == ("callback", "execution")
+    assert "custom_fields" not in changes[0]["path"]
 
 
 def _build_operator_flag_payload(shape: str) -> dict[str, Any]:

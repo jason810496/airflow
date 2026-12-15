@@ -288,6 +288,10 @@ class SerializedMappedOperator(DAGNode):
         return self._get_partial_kwargs_or_operator_default("has_on_skipped_callback")
 
     @property
+    def callback_defs(self) -> dict[str, list[dict[str, Any]]] | None:
+        return self._get_partial_kwargs_or_operator_default("callback_defs")
+
+    @property
     def has_retry_policy(self) -> bool:
         return self._get_partial_kwargs_or_operator_default("has_retry_policy")
 

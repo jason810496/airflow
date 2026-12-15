@@ -171,6 +171,53 @@
         "required": [ "name" ]
       }
     },
+    "sync_callback": {
+      "$comment": "A SyncCallback as a deadline alert stores it. A lang-SDK Dag keeps the Python references of its callbacks as these, since core runs them without the SDK runtime. queue is written only when set",
+      "type": "object",
+      "properties": {
+        "__classname__": { "const": "airflow.sdk.definitions.callback.SyncCallback" },
+        "__version__": { "type": "integer" },
+        "__data__": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string" },
+            "kwargs": { "$ref": "#/definitions/dict" },
+            "executor": { "type": ["string", "null"] },
+            "queue": { "type": ["string", "null"] }
+          },
+          "required": [ "path" ],
+          "additionalProperties": false
+        }
+      },
+      "required": [ "__classname__", "__version__", "__data__" ],
+      "additionalProperties": false
+    },
+    "sync_callbacks": {
+      "$comment": "The references of one callback type, in the order they run",
+      "type": "array",
+      "items": { "$ref": "#/definitions/sync_callback" }
+    },
+    "dag_callback_defs": {
+      "$comment": "Written only for a lang-SDK Dag, never by a Python Dag",
+      "type": "object",
+      "properties": {
+        "on_success_callback": { "$ref": "#/definitions/sync_callbacks" },
+        "on_failure_callback": { "$ref": "#/definitions/sync_callbacks" }
+      },
+      "additionalProperties": false
+    },
+    "task_callback_defs": {
+      "$comment": "Written only for a lang-SDK task, never by a Python task",
+      "type": "object",
+      "properties": {
+        "on_execute_callback": { "$ref": "#/definitions/sync_callbacks" },
+        "on_success_callback": { "$ref": "#/definitions/sync_callbacks" },
+        "on_failure_callback": { "$ref": "#/definitions/sync_callbacks" },
+        "on_retry_callback": { "$ref": "#/definitions/sync_callbacks" },
+        "on_skipped_callback": { "$ref": "#/definitions/sync_callbacks" }
+      },
+      "additionalProperties": false
+    },
     "color": {
       "type": "string",
       "pattern": "^#[a-fA-F0-9]{3,6}$"
@@ -253,6 +300,9 @@
         "is_paused_upon_creation":  { "type": "boolean" },
         "has_on_success_callback":  { "type": "boolean", "default": false },
         "has_on_failure_callback":  { "type": "boolean", "default": false },
+        "callback_defs": { "$ref": "#/definitions/dag_callback_defs" },
+        "callback_queue": { "type": ["string", "null"], "$comment": "The queue of the Dag callbacks that run an SDK function. A lang-SDK Dag only" },
+        "callback_executor": { "type": ["string", "null"], "$comment": "The executor of the Dag callbacks that run an SDK function. A lang-SDK Dag only" },
         "render_template_as_native_obj":  { "type": "boolean", "default": false },
         "tags": { "type": "array" },
         "task_group": {"anyOf": [
@@ -387,6 +437,7 @@
         "has_on_skipped_callback": {"type": "boolean", "default": false},
         "has_on_success_callback": {"type": "boolean", "default": false},
         "has_on_retry_callback": {"type": "boolean", "default": false},
+        "callback_defs": { "$ref": "#/definitions/task_callback_defs" },
         "has_retry_policy": {"type": "boolean"},
         "multiple_outputs": {"type": "boolean", "default": false},
         "start_from_trigger": {"type": "boolean", "default": false},

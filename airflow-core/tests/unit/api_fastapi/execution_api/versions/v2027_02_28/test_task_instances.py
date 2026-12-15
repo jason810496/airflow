@@ -512,6 +512,50 @@ class TestTaskAssetsBackwardCompat:
 
 
 @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_callback_defs_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    context = response.json()["components"]["schemas"]["TIRunContext"]["properties"]
+    assert ("callback_defs" in context) == (version == "2027-02-28")
+
+
+class TestCallbackDefsBackwardCompat:
+    CALLBACK_DEFS = {
+        "on_failure_callback": [
+            {
+                "__classname__": "airflow.sdk.definitions.callback.SyncCallback",
+                "__version__": 0,
+                "__data__": {"path": "my_plugin.alerts.notify", "kwargs": {}, "executor": None},
+            }
+        ]
+    }
+
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @pytest.mark.parametrize("version", ["2026-10-30", "2026-12-01"])
+    def test_old_version_strips_callback_defs(self, client, make_callback_defs_ti, version):
+        ti = make_callback_defs_ti(self.CALLBACK_DEFS)
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert "callback_defs" not in response.json()
+
+    def test_head_version_includes_callback_defs(self, client, make_callback_defs_ti):
+        ti = make_callback_defs_ti(self.CALLBACK_DEFS)
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert response.json()["callback_defs"] == self.CALLBACK_DEFS
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
 def test_params_schema_by_version(client, version):
     response = client.get(f"/execution/openapi.json?version={version}")
     assert response.status_code == 200

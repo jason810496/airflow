@@ -351,7 +351,6 @@ def _decode_deadline_callback(raw_callback: Any) -> AsyncCallback | SyncCallback
 
     # The fields each class declares are the fields it can be rebuilt from, so an unknown
     # one means the payload does not describe this callback and nothing below should run.
-    # ``queue`` and ``executor`` belong to one subclass each, never to both.
     permitted_fields = set(callback_cls.serialized_fields())
     unexpected = set(data) - permitted_fields
     if unexpected:

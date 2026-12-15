@@ -226,6 +226,15 @@ def get_execution_timeout(task: SerializedOperator) -> float | None:
     return task.execution_timeout.total_seconds()
 
 
+def get_callback_defs(task: SerializedOperator) -> dict[str, list[dict[str, Any]]] | None:
+    """
+    Return the Python references of the callbacks of *task*, as its serialized Dag stores them.
+
+    ``None`` when it has none. The entries are not decoded: the supervisor builds each callback itself.
+    """
+    return task.callback_defs or None
+
+
 def get_params(task: SerializedOperator) -> dict[str, TaskParam] | None:
     """
     Return the params of *task* as its serialized Dag stores them, or ``None`` if it has none.
