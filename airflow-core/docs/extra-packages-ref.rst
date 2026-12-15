@@ -313,6 +313,8 @@ These are extras that add dependencies needed for integration with external serv
 +---------------------+-----------------------------------------------------+-----------------------------------------------------+
 | telegram            | ``pip install 'apache-airflow[telegram]'``          | Telegram hooks and operators                        |
 +---------------------+-----------------------------------------------------+-----------------------------------------------------+
+| ts.amazon           | ``pip install 'apache-airflow[ts.amazon]'``         | Amazon S3 operators implemented in TypeScript       |
++---------------------+-----------------------------------------------------+-----------------------------------------------------+
 | vertica             | ``pip install 'apache-airflow[vertica]'``           | Vertica hook support as an Airflow backend          |
 +---------------------+-----------------------------------------------------+-----------------------------------------------------+
 | vespa               | ``pip install 'apache-airflow[vespa]'``             | Vespa hooks and operators                           |

@@ -332,6 +332,9 @@ labelPRBasedOnFilePath:
   provider:trino:
     - providers/trino/**
 
+  provider:ts-amazon:
+    - providers/ts/amazon/**
+
   provider:vertica:
     - providers/vertica/**
 

@@ -105,7 +105,8 @@ being ignored: `role_arn`, `assume_role_method`, `assume_role_kwargs`, `profile_
 ## Python Dags and other SDKs
 
 The package carries `operator-spec.json`, which lists each operator under its Python class path with
-its arguments. A Python Dag and the other SDKs get their wrappers from it. For a task that a Python
+its arguments. A Python Dag and the other SDKs get their wrappers from it. The Python package
+`apache-airflow-providers-ts-amazon` holds the wrappers for a Python Dag. For a task that a Python
 Dag declares, the coordinator starts `airflow-ts-provider-runner`, which finds the operator by its
 class path. Install this package and the SDK into the directory that the coordinator's
 `node_modules_path` names.

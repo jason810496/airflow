@@ -43,7 +43,11 @@ differs, and a unit test fails on the same drift. Build them like `storage`.
 
 `providers/amazon` is the TypeScript Amazon provider, a workspace member that depends on `opendal`.
 It builds like `storage`. Its `operator-spec.json` is written by `airflow-ts-provider-spec`: run
-`pnpm run generate:spec` after changing an operator, and `pnpm run check:spec` to see drift.
+`pnpm run generate:spec` after changing an operator, and `pnpm run check:spec` to see drift. The
+spec also generates the Python wrapper `providers/ts/amazon` at the repository root. After
+`generate:spec`, run
+`python3 scripts/ci/lang_sdk_providers/generate_python_wrappers.py --spec ts-sdk/providers/amazon/operator-spec.json`
+from the repository root. Its `--check` mode and a unit test in `scripts/tests/ci/lang_sdk_providers` fail on drift.
 
 The committed lockfile and `pnpm-workspace.yaml` define the dependency security
 policy. Newly released dependency versions must age for 14 days before they

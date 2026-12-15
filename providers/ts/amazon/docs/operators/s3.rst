@@ -1,0 +1,95 @@
+ .. Licensed to the Apache Software Foundation (ASF) under one
+    or more contributor license agreements.  See the NOTICE file
+    distributed with this work for additional information
+    regarding copyright ownership.  The ASF licenses this file
+    to you under the Apache License, Version 2.0 (the
+    "License"); you may not use this file except in compliance
+    with the License.  You may obtain a copy of the License at
+
+ ..   http://www.apache.org/licenses/LICENSE-2.0
+
+ .. Unless required by applicable law or agreed to in writing,
+    software distributed under the License is distributed on an
+    "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+    KIND, either express or implied.  See the License for the
+    specific language governing permissions and limitations
+    under the License.
+
+.. _howto/operator:ts.amazon.s3:
+
+Amazon S3 operators implemented in TypeScript
+=============================================
+
+The classes in ``airflow.providers.ts.amazon.operators.s3`` and ``airflow.providers.ts.amazon.sensors.s3``
+only describe the operators. The code that runs them is the npm package ``@apache-airflow/providers-amazon``,
+which reads the Airflow connection ``aws_default`` (or the one named by ``aws_conn_id``) and talks to S3
+through Apache OpenDAL. A task of these classes never runs in Python.
+
+Set up the workers
+------------------
+
+#. Install ``@apache-airflow/ts-sdk`` and ``@apache-airflow/providers-amazon`` (which brings ``opendal``) into
+   one ``node_modules`` directory on every worker that serves the queue below.
+#. Give the Node coordinator that directory as ``node_modules_path``.
+#. Set the ``queue`` of each task to one that ``[sdk] queue_to_coordinator`` maps to the Node coordinator.
+
+.. code-block:: ini
+
+    [sdk]
+    coordinators = {"ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator", "kwargs": {"node_modules_path": "/opt/airflow/ts/node_modules"}}}
+    queue_to_coordinator = {"typescript": "ts"}
+
+A task left on a queue that no coordinator takes fails with a message that names the class and asks for
+such a queue.
+
+Use the operators in a Dag
+--------------------------
+
+.. code-block:: python
+
+    from airflow.providers.ts.amazon.operators.s3 import S3CreateObjectOperator, S3ListOperator
+    from airflow.providers.ts.amazon.sensors.s3 import S3KeySensor
+
+    with DAG("s3_report", schedule=None):
+        write = S3CreateObjectOperator(
+            task_id="write",
+            s3_bucket="reports",
+            s3_key="daily/{{ ds }}.json",
+            data="{}",
+            queue="typescript",
+        )
+        ready = S3KeySensor(
+            task_id="ready",
+            bucket_key="daily/{{ ds }}.json",
+            bucket_name="reports",
+            queue="typescript",
+        )
+        listed = S3ListOperator(task_id="list", bucket="reports", prefix="daily/", queue="typescript")
+        write >> ready >> listed
+
+The arguments marked as template fields render in Python before the task runs. Such an argument also takes
+the result of another task, as the whole value. An argument left at its default is not sent, and the
+TypeScript operator applies its own default.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Class
+     - Result
+   * - ``S3ListOperator``
+     - The keys under ``prefix`` as a list. A ``delimiter`` returns the keys of one level.
+   * - ``S3CreateObjectOperator``
+     - Nothing. With ``replace=False`` an existing key fails the task.
+   * - ``S3ReadObjectOperator``
+     - The text of the key.
+   * - ``S3KeySensor``
+     - Nothing. It waits in ``reschedule`` mode, and reads ``*``, ``?`` and ``[seq]`` as wildcards when
+       ``wildcard_match`` is true.
+
+Connections
+-----------
+
+The package adds no connection type. The TypeScript hook reads a connection of type ``aws`` with a login and
+password, the extras ``aws_access_key_id``, ``aws_secret_access_key``, ``aws_session_token``,
+``region_name`` and ``endpoint_url``. A field that would change the credentials or the signing, such as
+``role_arn`` or ``profile_name``, fails the task instead of being ignored.

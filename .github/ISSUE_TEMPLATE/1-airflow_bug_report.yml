@@ -215,6 +215,7 @@ body:
         - telegram
         - teradata
         - trino
+        - ts-amazon
         - vertica
         - vespa
         - weaviate

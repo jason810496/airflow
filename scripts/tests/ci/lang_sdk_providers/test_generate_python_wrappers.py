@@ -592,3 +592,11 @@ def test_expresses_every_operator_of_a_committed_spec(spec_path):
     for cls in classes:
         assert set(cls.operator_params) <= set(inspect.signature(cls.__init__).parameters), cls.__name__
         assert not set(cls.operator_params) & task_options, cls.__name__
+
+
+TS_PROVIDER_SPECS = sorted((generator.REPO_ROOT / "ts-sdk" / "providers").glob("*/operator-spec.json"))
+
+
+@pytest.mark.parametrize("spec_path", TS_PROVIDER_SPECS, ids=lambda path: path.parent.name)
+def test_the_committed_wrappers_of_a_typescript_provider_match_its_spec(spec_path):
+    assert generator.main(["--spec", str(spec_path), "--check"]) == 0
