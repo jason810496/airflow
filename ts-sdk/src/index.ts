@@ -26,6 +26,7 @@ export { TaskHandler } from "./sdk/task-handler.js";
 export { withArgNames } from "./sdk/arg-names.js";
 export { getClient, getContext, getParams, TaskTimeoutError } from "./sdk/task.js";
 export { getLoop } from "./sdk/loop.js";
+export { executeResumable } from "./sdk/resumable.js";
 export { ObjectStoragePath } from "./sdk/object-storage-path.js";
 export {
   NoStorageBackendError,
@@ -101,4 +102,5 @@ export type { DagRun, DagRunType, TaskContext, TaskFunction, TaskInstance } from
 export type { Param, Params } from "./sdk/params.js";
 export type { AccessControl, ExecutorConfig, OwnerLinks } from "./sdk/dag-fields.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
+export type { ResumableJob, ResumableOptions } from "./sdk/resumable.js";
 export type { XComSequence } from "./sdk/xcom-sequence.js";

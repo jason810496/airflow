@@ -48,6 +48,8 @@ import type {
   PreviousSuccessfulDagRun,
   ProviderOperator,
   ProviderOperatorMeta,
+  ResumableJob,
+  ResumableOptions,
   SetXComOpts,
   StorageBackend,
   StorageEnv,
@@ -78,6 +80,7 @@ import {
   ConnectionNotFoundError,
   Dag,
   defineProviderOperator,
+  executeResumable,
   getClient,
   getContext,
   getLoop,
@@ -425,6 +428,45 @@ describe("public API", () => {
     });
     expect(loop).toMatchObject({ dagId: "public_api_loop", groupId: "refine" });
     expectTypeOf<LoopRef["before"]>().toEqualTypeOf<(...downstream: readonly Node[]) => LoopRef>();
+  });
+
+  it("exports the resumable job helper of ADR-0014", async () => {
+    const submitJob = vi.fn(async () => "job-1");
+    const job: ResumableJob<string, void> = {
+      submitJob,
+      getJobStatus: async () => "RUNNING",
+      isJobActive: () => true,
+      isJobSucceeded: () => false,
+      pollUntilComplete: async () => undefined,
+      getJobResult: async () => undefined,
+    };
+    // The job ID lives in the task state store, so a task scope has to be in place.
+    await expect(executeResumable(job)).rejects.toThrow(
+      /^getClient\(\) is only available inside a task handler/,
+    );
+    expect(submitJob).not.toHaveBeenCalled();
+    expectTypeOf<typeof executeResumable>().toEqualTypeOf<
+      <TId extends NonNullable<JsonValue>, TResult>(
+        job: ResumableJob<TId, TResult>,
+        options?: ResumableOptions,
+      ) => Promise<TResult>
+    >();
+    expectTypeOf<ResumableOptions>().toEqualTypeOf<{
+      externalIdKey?: string;
+      durable?: boolean;
+      resumeOnRetry?: boolean;
+    }>();
+    expectTypeOf<Extract<keyof ResumableJob<string, void>, string>>().toEqualTypeOf<
+      | "submitJob"
+      | "getJobStatus"
+      | "isJobActive"
+      | "isJobSucceeded"
+      | "pollUntilComplete"
+      | "getJobResult"
+    >();
+    // A job ID is a JSON value that is never null, so a missing one cannot be mistaken for it.
+    // @ts-expect-error a job ID is never null.
+    expectTypeOf<ResumableJob<null, void>>().toBeObject();
   });
 
   it("exports public error classes", () => {
