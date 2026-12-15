@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 import {
   computeRelativeFileloc,
   serializeDag,
+  serializeDagForSupervisor,
   serializeValue,
   unwrapTypeEncoding,
 } from "../../src/coordinator/serde.js";
@@ -1305,6 +1306,26 @@ describe("serializeDag", () => {
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });
+  });
+});
+
+describe("serializeDagForSupervisor", () => {
+  it("writes the Dag as the Dag processor receives it, located by the relative path", () => {
+    const dag = new Dag("d");
+    const files = dag.task("files", async (): Promise<string[]> => ["a"])();
+    dag
+      .task("measure", async (_args: { path: string }) => 1)
+      .expand({ path: files.map((path) => path.trim()) });
+
+    const sent = serializeDagForSupervisor(dag, "dags/bundle.mjs") as Json;
+
+    expect(sent).toEqual(serializeDag(dag, "dags/bundle.mjs", "dags/bundle.mjs"));
+    expect(sent["fileloc"]).toBe("dags/bundle.mjs");
+    expect([...taskMap(sent).keys()]).toEqual(["files", "measure"]);
+    expect(Object.keys((sent["task_group"] as { children: Json }).children)).toEqual([
+      "files",
+      "measure",
+    ]);
   });
 });
 

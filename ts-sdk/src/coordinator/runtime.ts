@@ -61,9 +61,16 @@ import {
   type Bundle,
   type BundleTask,
 } from "../sdk/bundle.js";
-import { finalizeDag, getAllIterationsArgNames, getDagTaskRecords, type Dag } from "../sdk/dag.js";
+import {
+  finalizeDag,
+  getAllIterationsArgNames,
+  getDagTaskMappings,
+  getDagTaskRecords,
+  type Dag,
+} from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
-import { computeRelativeFileloc, serializeDag } from "./serde.js";
+import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from "./serde.js";
+import type { MappedTask } from "./mapped-args.js";
 import {
   buildFailureResponse,
   failTask,
@@ -458,6 +465,7 @@ async function handleTask(
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
+  const mapped = mappedInstanceOf(task.dag, details);
   const host: LifecycleHost = {
     details,
     scope,
@@ -466,6 +474,7 @@ async function handleTask(
     timeout,
     doXcomPush,
     ...(allIterationsArgs && { allIterationsArgs }),
+    ...(mapped && { mapped }),
   };
   if (task.kind === BundleTaskKind.HANDLER) {
     return runLifecycle(host, new TaskOperator(task.fn), { argNames: getArgNames(task.fn) });
@@ -508,6 +517,21 @@ async function handleTask(
  */
 function readsAllIterations(dag: Dag | undefined, taskId: string): ReadonlySet<string> | undefined {
   return dag === undefined ? undefined : getAllIterationsArgNames(dag, taskId);
+}
+
+/**
+ * What a mapped instance of a Dag definition's task needs to have its arguments resolved: the
+ * supervisor stores them as `param` and `kwargs` bindings, which its Python sidecar resolves from
+ * this Dag. None for any other task, including a Python Dag's, whose bindings arrive resolved.
+ */
+function mappedInstanceOf(dag: Dag | undefined, details: StartupDetails): MappedTask | undefined {
+  if (dag === undefined || (details.ti.map_index ?? -1) < 0) return undefined;
+  if ((details.ti_context.arg_bindings ?? []).length === 0) return undefined;
+  let serialized: ReturnType<typeof serializeDagForSupervisor> | undefined;
+  return {
+    serializedDag: () => (serialized ??= serializeDagForSupervisor(dag, details.dag_rel_path)),
+    record: getDagTaskMappings(dag).get(details.ti.task_id),
+  };
 }
 
 /**

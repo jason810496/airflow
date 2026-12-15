@@ -23,8 +23,8 @@
 //     bind -> preExecute? -> execute (under execution_timeout) -> postExecute? -> push return_value
 //
 // An error in `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry,
-// and pushes no XCom. A result of `undefined` or `null` is not pushed, as Python does not push
-// `None`.
+// and pushes no XCom. A `SkipError` skips the task instead. A result of `undefined` or `null` is
+// not pushed, as Python does not push `None`.
 //
 // When the task's signal aborts, because Airflow stops the task or its timeout passes, `onKill` runs
 // once beside whichever step is running, and the runner returns only after it settles.
@@ -33,6 +33,7 @@ import { resolveArgs, type BoundArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { ExecutionTimeout } from "./execution-timeout.js";
 import type { LogChannel } from "./log-channel.js";
+import { ArgBindingFailure, type MappedTask } from "./mapped-args.js";
 import type {
   RuntimeRetryTask,
   RuntimeSucceedTask,
@@ -44,6 +45,7 @@ import { BaseOperator } from "../sdk/base-operator.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 import type { OperatorParams } from "../sdk/operator.js";
+import { SkipError } from "../sdk/skip.js";
 import {
   runInTaskScope,
   TaskTimeoutError,
@@ -74,6 +76,8 @@ export interface LifecycleHost {
   readonly doXcomPush: boolean;
   /** The arguments the task reads every iteration of a loop task through. */
   readonly allIterationsArgs?: ReadonlySet<string>;
+  /** Set for a mapped instance of a Dag definition's task, whose arguments the sidecar resolves. */
+  readonly mapped?: MappedTask;
 }
 
 export interface LifecycleOptions {
@@ -106,6 +110,11 @@ export function buildSucceedTask({
 }
 
 type LifecycleOutcome = RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState;
+
+/** The response that ends a task as skipped, which pushes no XCom. */
+function buildSkippedTask(): RuntimeTaskState {
+  return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
+}
 
 function runStep<T>(host: LifecycleHost, name: LifecycleStep, work: () => T): T {
   host.logs.info("Operator step", { task_id: host.details.ti.task_id, step: name });
@@ -185,14 +194,24 @@ async function runSteps(
         logs,
         argNames: options.argNames ?? NO_ARG_NAMES,
         ...(host.allIterationsArgs && { allIterationsArgs: host.allIterationsArgs }),
+        ...(host.mapped && { mapped: host.mapped }),
       }),
     );
     args = (options.params ? pickOperatorArgs(options.params, bound.args) : bound.args) as never;
   } catch (err) {
     // Before the operator ran, so nothing it might have written is at stake.
     const message = errorMessage(err);
-    logs.error("Cannot bind this task's call arguments", { task_id: taskId, error: message });
-    return buildFailureResponse(details, message);
+    const outcome = err instanceof ArgBindingFailure ? err.outcome : "fail";
+    if (outcome === "skip") {
+      logs.info("Skipping this task instance", { task_id: taskId, reason: message });
+      return buildSkippedTask();
+    }
+    logs.error("Cannot bind this task's call arguments", {
+      task_id: taskId,
+      error: message,
+      stack: errorStack(err instanceof ArgBindingFailure ? (err.cause ?? err) : err),
+    });
+    return buildFailureResponse(details, message, { retry: outcome !== "fail_without_retry" });
   }
 
   try {
@@ -208,6 +227,10 @@ async function runSteps(
     }
     return buildSucceedTask();
   } catch (err) {
+    if (err instanceof SkipError) {
+      logs.info("Skipping this task instance", { task_id: taskId, reason: err.message });
+      return buildSkippedTask();
+    }
     // An operator that destructured a bound argument under a name nothing folds to gets no error of
     // its own, so a failing task says what its call actually delivered.
     return failTask(details, logs, err, { bound_args: bound.names });

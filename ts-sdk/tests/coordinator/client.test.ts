@@ -887,3 +887,62 @@ describe("taskStateStore.clear", () => {
     expect(sent[0]).toEqual({ type: "ClearTaskStateStore", ti_id: FAKE_TI_ID });
   });
 });
+
+describe("resolveArgBindings", () => {
+  const DAG = { dag_id: "d", tasks: [{ __type: "operator", __var: { task_id: "t" } }] };
+
+  function askingClient(frame: { body: unknown; error?: unknown }) {
+    const requests: { body: unknown; opts: unknown }[] = [];
+    const comm = {
+      request: async (body: unknown, opts?: unknown) => {
+        requests.push({ body, opts });
+        return frame;
+      },
+    } as unknown as CommChannel;
+    return { client: createCoordinatorClient(comm, MAPPED_CTX, FAKE_TI_ID), requests };
+  }
+
+  it("sends the serialized Dag and waits longer than the sidecar may take", async () => {
+    const { client, requests } = askingClient({
+      body: { type: "ArgBindingsResult", bindings: [] },
+    });
+
+    await client.resolveArgBindings(DAG);
+
+    expect(requests).toEqual([
+      { body: { type: "ResolveArgBindings", dag: DAG }, opts: { timeoutMs: 150_000 } },
+    ]);
+  });
+
+  it("answers the bindings the sidecar resolved", async () => {
+    const bindings = [{ name: "row", kind: "literal", value: "a", apply_map: true }];
+    const { client } = askingClient({ body: { type: "ArgBindingsResult", bindings } });
+
+    expect(await client.resolveArgBindings(DAG)).toEqual({ type: "ArgBindingsResult", bindings });
+  });
+
+  it("answers how the sidecar says to end the task when it could not resolve them", async () => {
+    const failed = { type: "ArgBindingsFailed", outcome: "skip", error: "c.csv is not wanted" };
+    const { client } = askingClient({ body: failed });
+
+    expect(await client.resolveArgBindings(DAG)).toEqual(failed);
+  });
+
+  it("throws on any other reply", async () => {
+    const { client } = askingClient({ body: { type: "XComResult", key: "k", value: 1 } });
+
+    await expect(client.resolveArgBindings(DAG)).rejects.toThrowError(
+      'ResolveArgBindings: unexpected response type "XComResult"',
+    );
+  });
+
+  it("throws on an error frame", async () => {
+    const { client } = askingClient({
+      body: { type: "ErrorResponse", error: "API_SERVER_ERROR", detail: { status_code: 404 } },
+    });
+
+    await expect(client.resolveArgBindings(DAG)).rejects.toThrowError(
+      "ResolveArgBindings failed: API_SERVER_ERROR",
+    );
+  });
+});

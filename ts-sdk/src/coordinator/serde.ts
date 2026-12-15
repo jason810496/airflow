@@ -234,6 +234,18 @@ export function serializeDag(
 }
 
 /**
+ * The Dag as the supervisor's Python sidecar reads it to resolve a mapped task's arguments: the
+ * `dag` object the Dag processor receives. The sidecar reads only the tasks and task groups, so the
+ * file location is the bundle-relative path the task was started with.
+ */
+export function serializeDagForSupervisor(
+  dag: Dag,
+  relativeFileloc: string,
+): Record<string, SerializedValue> {
+  return serializeDag(dag, relativeFileloc, relativeFileloc);
+}
+
+/**
  * Write the Dag fields the generated table lacks, as Python writes them: owner links as a plain
  * dict, access control decorated with a set of permissions per resource, the run types sorted
  * without repeats, and each of them only when the Dag sets it. An empty owner links or run types

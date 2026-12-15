@@ -33,6 +33,7 @@ import {
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
 import { BaseOperator } from "../../src/sdk/base-operator.js";
+import { SkipError } from "../../src/sdk/skip.js";
 import { getClient, getContext, type TaskContext } from "../../src/sdk/task.js";
 
 interface HostOptions {
@@ -41,6 +42,8 @@ interface HostOptions {
   readonly executionTimeout?: number;
   readonly argBindings?: unknown[];
   readonly setXCom?: () => Promise<void>;
+  /** What the supervisor's sidecar answers a mapped instance, which makes the host one. */
+  readonly sidecarReply?: unknown;
 }
 
 function makeHost(options: HostOptions = {}) {
@@ -54,7 +57,8 @@ function makeHost(options: HostOptions = {}) {
     async () => true,
   );
   const ctx = { ti: { taskId: "t" }, signal: timeout.signal } as TaskContext;
-  const client = { setXCom } as unknown as CoordinatorClient;
+  const resolveArgBindings = vi.fn(async () => options.sidecarReply);
+  const client = { setXCom, resolveArgBindings } as unknown as CoordinatorClient;
   const details = {
     ti: { id: "ti-1", task_id: "t" },
     ti_context: {
@@ -69,8 +73,11 @@ function makeHost(options: HostOptions = {}) {
     logs: { info, error } as unknown as LogChannel,
     timeout,
     doXcomPush: options.doXcomPush ?? true,
+    ...(options.sidecarReply !== undefined && {
+      mapped: { serializedDag: () => ({ tasks: [] }), record: undefined },
+    }),
   };
-  return { host, setXCom, info, error, ctx, client, stop };
+  return { host, setXCom, info, error, ctx, client, stop, resolveArgBindings };
 }
 
 /** An operator that records the hooks it ran, in order, in `calls`. */
@@ -713,6 +720,117 @@ describe("buildFailureResponse", () => {
     expect(buildFailureResponse(details(false), "no")).toMatchObject({
       type: "TaskState",
       state: "failed",
+    });
+  });
+});
+
+describe("a task that ends before it has run to the end", () => {
+  const SKIPPED = { type: "TaskState", state: "skipped" };
+
+  it.each(["preExecute", "execute", "postExecute"] as const)(
+    "skips the task on a SkipError from %s, with no retry and no XCom",
+    async (hook) => {
+      const { host, setXCom, info } = makeHost({ shouldRetry: true });
+      const operator = new Recording([], "done", hook);
+      const failing = vi.spyOn(operator, hook).mockImplementation(() => {
+        throw new SkipError("not today");
+      });
+
+      const outcome = await runLifecycle(host, operator);
+
+      expect(failing).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(SKIPPED);
+      expect(outcome).toHaveProperty("end_date");
+      expect(setXCom).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledWith("Skipping this task instance", {
+        task_id: "t",
+        reason: "not today",
+      });
+    },
+  );
+
+  describe("when the sidecar cannot resolve a mapped instance", () => {
+    const failed = (outcome: string) => ({
+      type: "ArgBindingsFailed",
+      outcome,
+      error: "no row at this index",
+    });
+
+    it("skips it, without running the operator", async () => {
+      const { host, setXCom } = makeHost({
+        argBindings: [{ name: "row", kind: "param" }],
+        sidecarReply: failed("skip"),
+        shouldRetry: true,
+      });
+      const calls: string[] = [];
+
+      const outcome = await runLifecycle(host, new Recording(calls));
+
+      expect(outcome).toMatchObject(SKIPPED);
+      expect(calls).toEqual([]);
+      expect(setXCom).not.toHaveBeenCalled();
+    });
+
+    it("fails it for retry when it has tries left", async () => {
+      const { host, error } = makeHost({
+        argBindings: [{ name: "row", kind: "param" }],
+        sidecarReply: failed("fail"),
+        shouldRetry: true,
+      });
+      const calls: string[] = [];
+
+      const outcome = await runLifecycle(host, new Recording(calls));
+
+      expect(outcome).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Failed to resolve the task's arguments: no row at this index",
+      });
+      expect(calls).toEqual([]);
+      expect(error).toHaveBeenCalledWith(
+        "Cannot bind this task's call arguments",
+        expect.objectContaining({ task_id: "t" }),
+      );
+    });
+
+    it("fails it for good when it has no tries left", async () => {
+      const { host } = makeHost({
+        argBindings: [{ name: "row", kind: "param" }],
+        sidecarReply: failed("fail"),
+      });
+
+      expect(await runLifecycle(host, new Recording([]))).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+      });
+    });
+
+    it("fails it for good even with tries left when a retry would resolve the same way", async () => {
+      const { host } = makeHost({
+        argBindings: [{ name: "row", kind: "param" }],
+        sidecarReply: failed("fail_without_retry"),
+        shouldRetry: true,
+      });
+
+      expect(await runLifecycle(host, new Recording([]))).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+      });
+    });
+
+    it("hands the operator what the sidecar resolved", async () => {
+      const { host, resolveArgBindings } = makeHost({
+        argBindings: [{ name: "n", kind: "param" }],
+        sidecarReply: {
+          type: "ArgBindingsResult",
+          bindings: [{ name: "n", kind: "literal", value: 7 }],
+        },
+      });
+      Recording.received = [];
+
+      await runLifecycle(host, new Recording([]));
+
+      expect(resolveArgBindings).toHaveBeenCalledOnce();
+      expect({ ...(Recording.received[0] as object) }).toEqual({ n: 7 });
     });
   });
 });

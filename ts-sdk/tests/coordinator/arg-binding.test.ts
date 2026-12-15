@@ -26,7 +26,8 @@ import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
 import type { ArgBindings } from "../../src/generated/supervisor.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import type { GetXComOpts } from "../../src/sdk/client-types.js";
-import { Dag } from "../../src/sdk/dag.js";
+import { ArgBindingFailure } from "../../src/coordinator/mapped-args.js";
+import { Dag, finalizeDag, getDagTaskMappings, type MappingRecord } from "../../src/sdk/dag.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 
 function literal(name: string, value: unknown, extra: Record<string, unknown> = {}) {
@@ -468,7 +469,7 @@ describe("resolveArgs", () => {
     ["param", { name: "row", kind: "param" }, /"row" has binding kind "param"/],
     ["kwargs", { kind: "kwargs" }, /A task argument has binding kind "kwargs"/],
   ])(
-    "refuses the %s binding of a mapped task until it is bound",
+    "refuses the %s binding of a task with no sidecar to resolve it",
     async (_kind, binding, message) => {
       await expect(bind([binding] as unknown as ArgBindings)).rejects.toThrowError(message);
     },
@@ -623,5 +624,188 @@ describe("resolveArgs", () => {
     expect(() => {
       delete (args as { region_code?: string }).region_code;
     }).toThrowError(/bound arguments are read-only/);
+  });
+});
+
+describe("a binding the runtime cannot honour", () => {
+  async function failureOf(bindings: ArgBindings): Promise<ArgBindingFailure> {
+    try {
+      await bind(bindings);
+    } catch (err) {
+      expect(err).toBeInstanceOf(ArgBindingFailure);
+      return err as ArgBindingFailure;
+    }
+    throw new Error("expected the bind to fail");
+  }
+
+  it("fails without a retry for a kind it does not know, since a retry gets the same one", async () => {
+    const failure = await failureOf([
+      { name: "totals", kind: "dataset" },
+    ] as unknown as ArgBindings);
+    expect(failure.outcome).toBe("fail_without_retry");
+  });
+
+  it.each([
+    ["a literal", literal("row", 1, { transform: "x" })],
+    ["an xcom", xcom("row", "up", { transform: "x" })],
+    ["a sequence", { name: "row", kind: "sequence" as const, task_id: "up", transform: "x" }],
+  ])("fails without a retry for a field it does not know on %s", async (_label, binding) => {
+    const failure = await failureOf([binding] as ArgBindings);
+
+    expect(failure.outcome).toBe("fail_without_retry");
+    expect(failure.message).toMatch(/has the field "transform"/);
+  });
+
+  it.each([
+    ["apply_map", { apply_map: true }],
+    ["kwarg", { kwarg: "row" }],
+    ["spread", { spread: true }],
+  ])(
+    "refuses a literal that asks for %s when the task has no map() functions",
+    async (_field, extra) => {
+      const failure = await failureOf([literal("row", 1, extra)] as ArgBindings);
+
+      expect(failure.outcome).toBe("fail_without_retry");
+      expect(failure.message).toMatch(
+        /asks the runtime to .*, but this task has no map\(\) functions/,
+      );
+    },
+  );
+
+  it("accepts the defaults of those fields on a literal", async () => {
+    const { args } = await bind([
+      literal("row", 1, { apply_map: false, kwarg: null, spread: false }),
+    ] as ArgBindings);
+    expect((args as { row: number }).row).toBe(1);
+  });
+});
+
+describe("a mapped instance of a Dag definition's task", () => {
+  const STORED: ArgBindings = [
+    { name: "bucket", kind: "param" },
+    { name: "path", kind: "param" },
+  ];
+
+  function recordOfPaths(): MappingRecord {
+    const dag = new Dag("d");
+    const files = dag.task("files", async (): Promise<string[]> => [" a.csv"])();
+    dag
+      .task("t", async (_args: { path: string; bucket: string }) => 1)
+      .partial({ bucket: "raw" })
+      .expand({ path: files.map((path) => path.trim()) });
+    finalizeDag(dag);
+    return getDagTaskMappings(dag).get("t")!;
+  }
+
+  function mappedClient(reply: unknown) {
+    const resolveArgBindings = vi.fn(async () => reply);
+    return { client: { resolveArgBindings } as unknown as CoordinatorClient, resolveArgBindings };
+  }
+
+  function bindMapped(reply: unknown, opts: { signal?: AbortSignal; stored?: ArgBindings } = {}) {
+    const { client, resolveArgBindings } = mappedClient(reply);
+    const serializedDag = vi.fn(() => ({ tasks: [] }));
+    const bound = resolveArgs(opts.stored ?? STORED, {
+      client,
+      signal: opts.signal ?? new AbortController().signal,
+      logs: makeLogs().logs,
+      argNames: NO_RENAMES,
+      mapped: { serializedDag, record: recordOfPaths() },
+    });
+    return { bound, resolveArgBindings, serializedDag };
+  }
+
+  it("binds what the sidecar resolved, not the stored param entries", async () => {
+    const { bound, resolveArgBindings, serializedDag } = bindMapped({
+      type: "ArgBindingsResult",
+      bindings: [literal("bucket", "raw"), literal("path", " a.csv", { apply_map: true })],
+    });
+
+    const { args, names } = await bound;
+
+    expect(names).toEqual(["bucket", "path"]);
+    expect({ ...(args as object) }).toEqual({ bucket: "raw", path: "a.csv" });
+    expect(serializedDag).toHaveBeenCalledTimes(1);
+    expect(resolveArgBindings).toHaveBeenCalledWith({ tasks: [] });
+  });
+
+  it("starts a reduce's sequence beside the resolved values", async () => {
+    const { bound } = bindMapped({
+      type: "ArgBindingsResult",
+      bindings: [{ name: "sizes", kind: "sequence", task_id: "measure" }, literal("path", "a.csv")],
+    });
+
+    const { args } = await bound;
+
+    expect((args as { sizes: unknown }).sizes).toBeInstanceOf(LazyXComSequence);
+    expect((args as { path: string }).path).toBe("a.csv");
+  });
+
+  it("still checks the integer range of a resolved literal", async () => {
+    const { bound } = bindMapped({
+      type: "ArgBindingsResult",
+      bindings: [
+        literal("count", Number.MAX_SAFE_INTEGER + 2, { value_schema: { format: "int64" } }),
+      ],
+    });
+
+    await expect(bound).rejects.toThrowError(/is a 64-bit integer/);
+  });
+
+  it("throws the outcome the sidecar chose", async () => {
+    const { bound } = bindMapped({
+      type: "ArgBindingsFailed",
+      outcome: "skip",
+      error: "not wanted",
+    });
+
+    await expect(bound).rejects.toMatchObject({ outcome: "skip" });
+  });
+
+  it("asks nothing for a task with no stored bindings", async () => {
+    const { client, resolveArgBindings } = mappedClient(null);
+
+    const { names } = await resolveArgs(undefined, {
+      client,
+      signal: new AbortController().signal,
+      logs: makeLogs().logs,
+      argNames: NO_RENAMES,
+      mapped: { serializedDag: () => ({}), record: undefined },
+    });
+
+    expect(names).toEqual([]);
+    expect(resolveArgBindings).not.toHaveBeenCalled();
+  });
+
+  it("gives up on an already-aborted task without asking the sidecar", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("Task aborted by SIGTERM"));
+    const { bound, resolveArgBindings, serializedDag } = bindMapped(null, {
+      signal: controller.signal,
+    });
+
+    await expect(bound).rejects.toThrowError(
+      /Aborted while resolving this task's arguments.*Task aborted by SIGTERM/,
+    );
+    expect(resolveArgBindings).not.toHaveBeenCalled();
+    expect(serializedDag).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting for the sidecar when the task is aborted", async () => {
+    const controller = new AbortController();
+    const client = {
+      resolveArgBindings: () => new Promise<never>(() => undefined),
+    } as unknown as CoordinatorClient;
+
+    const pending = resolveArgs(STORED, {
+      client,
+      signal: controller.signal,
+      logs: makeLogs().logs,
+      argNames: NO_RENAMES,
+      mapped: { serializedDag: () => ({}), record: undefined },
+    });
+    controller.abort(new Error("Task aborted by SIGTERM"));
+
+    await expect(pending).rejects.toThrowError(/Aborted while resolving this task's arguments/);
   });
 });

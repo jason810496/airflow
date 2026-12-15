@@ -31,6 +31,7 @@ import {
   type TaskRef,
 } from "../../src/sdk/dag.js";
 import {
+  getMapFunctions,
   getSourceNode,
   isMappedTaskRef,
   type MappedTaskRef,
@@ -196,6 +197,26 @@ describe("map, zip and concat", () => {
     expect(shape(getDagTaskMappings(dag).get("pair")!.expand!["p"])).toEqual({
       zip: ["list_files", "list_other"],
     });
+  });
+});
+
+describe("getMapFunctions", () => {
+  it("gives the functions of the outermost map(), in call order", () => {
+    const { files, other } = declare();
+    const trim = (path: string) => path.trim();
+    const upper = (path: string) => path.toUpperCase();
+
+    expect(getMapFunctions(files.map(trim).map(upper))).toEqual([trim, upper]);
+    expect(getMapFunctions(files.concat(other).map(trim))).toEqual([trim]);
+  });
+
+  it.each([
+    ["a reference", () => declare().files],
+    ["a concat() result", () => declare().files.concat(declare().other)],
+    ["a literal list", () => ["a", "b"]],
+    ["nothing", () => undefined],
+  ])("gives none for %s", (_label, make) => {
+    expect(getMapFunctions(make())).toEqual([]);
   });
 });
 

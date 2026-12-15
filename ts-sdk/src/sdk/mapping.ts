@@ -200,6 +200,18 @@ export function getSourceNode(value: unknown): SourceNode | undefined {
   return sourceNodes.get(value);
 }
 
+/** Internal: a function `map` was given, as the runtime applies it to one element. */
+export type MapFunction = (element: never) => unknown;
+
+/**
+ * Internal: the functions of the outermost `map` of an expand source, in call order. None for a
+ * source that has no `map`, and for anything that is not a source.
+ */
+export function getMapFunctions(source: unknown): readonly MapFunction[] {
+  const node = getSourceNode(source);
+  return node?.kind === "map" ? node.fns : [];
+}
+
 /** Internal: every task reference a source reads, in the order it reads them. */
 export function getSourceRefs(node: SourceNode): RefNode[] {
   switch (node.kind) {
