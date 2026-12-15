@@ -148,6 +148,14 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
 };
 
 /**
+ * SDK types a `tsType` override may name, with the module the generated file
+ * imports each from. A name no field uses is not imported.
+ */
+export const TS_TYPE_IMPORTS = {
+  Timetable: "../sdk/timetable.js",
+};
+
+/**
  * The Dag-level allowlist, in the order the fields are emitted.
  *
  * Hand-curated rather than derived, matching Go's `DagSpec`: the "dag"
@@ -159,14 +167,16 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
  *
  * `tsType` overrides the type for a key the schema types too loosely to map.
  * `mapsTo` marks a virtual field: one the authoring surface offers and the
- * serializer lowers onto a schema key of a different shape.
+ * serializer lowers onto a schema key of a different shape. A `tsType` that
+ * names an SDK type is imported from {@link TS_TYPE_IMPORTS}.
  */
 export const DAG_FIELDS = [
   {
     name: "schedule",
     mapsTo: "timetable",
-    tsType: "string",
-    doc: 'When the Dag runs: `"@once"`, `"@continuous"`, a cron expression, or unset for no schedule. The serializer lowers it onto the schema\'s `timetable` object.',
+    tsType: "string | Timetable",
+    schemaType: "string",
+    doc: 'When the Dag runs: `"@once"`, `"@continuous"`, a cron expression or preset, a `Timetable`, or unset for no schedule. The serializer sends a string as it is and Airflow builds the timetable from it.',
   },
   { key: "description" },
   { key: "start_date" },
@@ -342,7 +352,7 @@ export function selectDagFields(schema) {
         key: entry.mapsTo,
         name: entry.name,
         tsType: entry.tsType,
-        schemaType: entry.tsType,
+        schemaType: entry.schemaType ?? entry.tsType,
         doc: entry.doc,
         virtual: true,
       };
@@ -465,9 +475,24 @@ function renderTable(name, doc, typeName, fields) {
   )}\n} as const satisfies Readonly<Record<keyof ${typeName}, SchemaField>>;\n`;
 }
 
+/** The `import type` lines for the {@link TS_TYPE_IMPORTS} names that a field's type uses. */
+function renderImports(fields) {
+  const used = new Set(
+    fields.flatMap((field) =>
+      Object.keys(TS_TYPE_IMPORTS).filter((name) => new RegExp(`\\b${name}\\b`).test(field.tsType)),
+    ),
+  );
+  return Object.entries(TS_TYPE_IMPORTS)
+    .filter(([name]) => used.has(name))
+    .map(([name, path]) => `import type { ${name} } from ${JSON.stringify(path)};\n`)
+    .join("");
+}
+
 export function renderModule(dagFields, taskFields) {
+  const imports = renderImports([...dagFields, ...taskFields]);
   return [
     LICENSE_HEADER,
+    ...(imports ? [imports] : []),
     renderInterface(
       "GeneratedDagFields",
       `/**

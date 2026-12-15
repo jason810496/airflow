@@ -5,7 +5,7 @@
     "fileloc": "/bundles/app/bundle.mjs",
     "relative_fileloc": "bundle.mjs",
     "timezone": "UTC",
-    "timetable": { "__type": "airflow.timetables.simple.NullTimetable", "__var": {} },
+    "timetable": null,
     "tasks": [
       {
         "__type": "operator",

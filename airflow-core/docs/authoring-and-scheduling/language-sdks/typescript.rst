@@ -250,7 +250,8 @@ spelled in camelCase, and a misspelled one is a compile error:
     const load = dag.task("load", loadRows, { retries: 2, retryDelay: 30 });
 
 ``schedule`` accepts ``@once``, ``@continuous``, a cron expression, or a cron preset such as ``@daily``. Leave
-it out for a Dag that only runs when triggered. A cron schedule runs in UTC.
+it out for a Dag that only runs when triggered. A cron schedule runs in UTC. Airflow builds the timetable as it
+does for a Python Dag, so ``[scheduler] create_cron_data_intervals`` applies to it.
 
 Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and

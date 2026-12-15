@@ -112,6 +112,7 @@ export type {
 } from "./sdk/client-types.js";
 export type { DagRun, DagRunType, TaskContext, TaskFunction, TaskInstance } from "./sdk/task.js";
 export type { Param, Params } from "./sdk/params.js";
+export type { Timetable } from "./sdk/timetable.js";
 export type { AccessControl, ExecutorConfig, OwnerLinks } from "./sdk/dag-fields.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
 export type { ResumableJob, ResumableOptions } from "./sdk/resumable.js";

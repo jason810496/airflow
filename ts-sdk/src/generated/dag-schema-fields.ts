@@ -23,6 +23,8 @@
 //
 // Re-run with: pnpm run generate:dag-schema
 
+import type { Timetable } from "../sdk/timetable.js";
+
 /**
  * Dag-level authoring fields, from the curated allowlist in
  * scripts/generate-dag-schema.mjs resolved against the "dag" definition.
@@ -32,8 +34,8 @@
  * break an existing call site.
  */
 export interface GeneratedDagFields {
-  /** When the Dag runs: `"@once"`, `"@continuous"`, a cron expression, or unset for no schedule. The serializer lowers it onto the schema's `timetable` object. */
-  readonly schedule?: string;
+  /** When the Dag runs: `"@once"`, `"@continuous"`, a cron expression or preset, a `Timetable`, or unset for no schedule. The serializer sends a string as it is and Airflow builds the timetable from it. */
+  readonly schedule?: string | Timetable;
   /** Maps to the schema key `description`. */
   readonly description?: string;
   /** Maps to the schema key `start_date`. */

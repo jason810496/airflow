@@ -23,6 +23,7 @@ import pytest
 
 from airflow.dag_processing.loop_checks import normalize_loops
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
+from airflow.dag_processing.post_parse import PRE_VALIDATE_STEPS, PostParseContext
 from airflow.sdk import DAG, XComArg, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.enums import Encoding
@@ -32,6 +33,13 @@ from tests_common.pytest_plugin import AIRFLOW_ROOT_PATH
 
 TS_MAPPED_DAG_PATH = AIRFLOW_ROOT_PATH / "ts-sdk" / "tests" / "fixtures" / "mapped-dag.json"
 TS_MAPPED_LOOP_DAG_PATH = AIRFLOW_ROOT_PATH / "ts-sdk" / "tests" / "fixtures" / "mapped-loop-dag.json"
+
+
+def _run_pre_validate_steps(data: dict) -> None:
+    """Prepare the payload of an SDK as the Dag processor does before it validates it."""
+    ctx = PostParseContext(bundle_name="bundle", dag_file_rel_path="bundle.mjs")
+    for step in PRE_VALIDATE_STEPS:
+        step.apply(data, ctx)
 
 
 def inc(x):
@@ -399,6 +407,7 @@ def test_a_mapped_task_can_expand_over_a_task_of_its_own_loop():
 def test_a_mapped_dag_the_ts_sdk_serialized_is_accepted():
     """The TypeScript SDK's tests write this payload, so it changes only with the SDK's serializer."""
     data = json.loads(TS_MAPPED_DAG_PATH.read_text(encoding="utf-8"))
+    _run_pre_validate_steps(data)
 
     DagSerialization.validate_serialized_dag(data)
     dag = DagSerialization.from_dict(data)
@@ -432,6 +441,7 @@ def test_a_mapped_dag_the_ts_sdk_serialized_is_accepted():
 def test_mapped_tasks_in_loop_bodies_the_ts_sdk_serialized_are_accepted():
     """The TypeScript SDK's tests write this payload, so it changes only with the SDK's serializer."""
     data = json.loads(TS_MAPPED_LOOP_DAG_PATH.read_text(encoding="utf-8"))
+    _run_pre_validate_steps(data)
 
     dag = DagSerialization.validate_serialized_dag(data)
     normalize_loops(data, dag)

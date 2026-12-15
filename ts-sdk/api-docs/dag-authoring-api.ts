@@ -81,6 +81,7 @@ export type {
   TaskRef,
   TaskSpec,
   TaskStateStore,
+  Timetable,
   UntilCallable,
   XComSequence,
 } from "../src/index.js";

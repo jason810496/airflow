@@ -345,7 +345,13 @@ describe("Dag field selection", () => {
 
   it("lowers the virtual schedule field onto the timetable key", () => {
     const schedule = selectDagFields(readSchema()).find((field) => field.name === "schedule");
-    expect(schedule).toMatchObject({ key: "timetable", tsType: "string", virtual: true });
+    expect(schedule).toMatchObject({
+      key: "timetable",
+      tsType: "string | Timetable",
+      schemaType: "string",
+      virtual: true,
+    });
+    expect(DAG_SCHEMA_FIELDS.schedule).toEqual({ key: "timetable", type: "string", virtual: true });
   });
 
   it("types tags from the override, since the schema declares a bare array", () => {
@@ -450,6 +456,20 @@ describe("the emitted module", () => {
     );
     expect(rendered).toContain("/** Maps to the schema key `executor`. */");
     expect(rendered).toContain("readonly executor?: string;");
+  });
+
+  it("imports the SDK type a field names and no other", () => {
+    const named = renderModule(
+      [{ key: "d", name: "d", tsType: "string | Timetable", schemaType: "string", doc: "D." }],
+      [],
+    );
+    expect(named).toContain('import type { Timetable } from "../sdk/timetable.js";');
+
+    const unnamed = renderModule(
+      [{ key: "d", name: "d", tsType: "string", schemaType: "string", doc: "D." }],
+      [{ key: "t", name: "t", tsType: "TimetableLike", schemaType: "string", doc: "T." }],
+    );
+    expect(unnamed).not.toContain("import type");
   });
 
   it("pins the serialization version the schema cannot express", () => {

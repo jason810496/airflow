@@ -77,6 +77,7 @@ import type {
   TaskSpec,
   TaskStateStore,
   TaskStateStoreSetOpts,
+  Timetable,
   TriggerRule,
   WeightRule,
   XComSequence,
@@ -618,6 +619,19 @@ describe("public API", () => {
     expectTypeOf<ResumableJob<null, void>>().toBeObject();
   });
 
+  it("types a schedule as a cron string or an opaque Timetable", () => {
+    // Timetable is a type only, so an author cannot construct one or write its parse form by hand.
+    expectTypeOf<typeof sdk>().not.toHaveProperty("Timetable");
+    expectTypeOf<{
+      __type: string;
+      __kwargs: Record<string, never>;
+    }>().not.toMatchTypeOf<Timetable>();
+    expectTypeOf<keyof Timetable>().toEqualTypeOf<never>();
+    // @ts-expect-error a number is neither a cron string nor a Timetable.
+    new Dag("number_schedule", { schedule: 5 });
+    expect(new Dag("string_schedule", { schedule: "0 3 * * *" }).spec.schedule).toBe("0 3 * * *");
+  });
+
   it("exports public error classes", () => {
     const err = new VariableNotFoundError("missing");
     expect(err).toBeInstanceOf(Error);
@@ -785,7 +799,7 @@ describe("public API", () => {
     const emptyDagSpec: DagSpec = {};
     const emptyTaskSpec: TaskSpec = {};
     expect([emptyDagSpec, emptyTaskSpec]).toEqual([{}, {}]);
-    expectTypeOf<DagSpec["schedule"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<DagSpec["schedule"]>().toEqualTypeOf<string | Timetable | undefined>();
     expectTypeOf<DagSpec["tags"]>().toEqualTypeOf<readonly string[] | undefined>();
     expectTypeOf<DagSpec["startDate"]>().toEqualTypeOf<Date | undefined>();
     expectTypeOf<TaskSpec["retries"]>().toEqualTypeOf<number | undefined>();

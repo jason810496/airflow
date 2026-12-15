@@ -27,6 +27,7 @@ import {
   unwrapTypeEncoding,
 } from "../../src/coordinator/serde.js";
 import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
+import { Timetable } from "../../src/sdk/timetable.js";
 import {
   Dag,
   Label,
@@ -528,54 +529,47 @@ describe("serializeDag", () => {
 
   describe("timetable", () => {
     it.each([
-      ["unset", undefined, { __type: "airflow.timetables.simple.NullTimetable", __var: {} }],
-      ["@once", "@once", { __type: "airflow.timetables.simple.OnceTimetable", __var: {} }],
-      [
-        "@continuous",
-        "@continuous",
-        { __type: "airflow.timetables.simple.ContinuousTimetable", __var: {} },
-      ],
-      [
-        "a cron expression",
-        "0 3 * * *",
-        {
-          __type: "airflow.timetables.trigger.CronTriggerTimetable",
-          __var: {
-            expression: "0 3 * * *",
-            timezone: "UTC",
-            interval: 0,
-            run_immediately: false,
-          },
-        },
-      ],
-    ])("maps %s onto the matching timetable", (_name, schedule, expected) => {
-      expect(serializeWith({ schedule })["timetable"]).toEqual(expected);
+      ["unset", undefined, null],
+      ["@once", "@once", "@once"],
+      ["@continuous", "@continuous", "@continuous"],
+      ["a cron expression", "0 3 * * *", "0 3 * * *"],
+      ["a six-field cron expression", "0 0 0 * * *", "0 0 0 * * *"],
+    ])("writes %s as it is and leaves the timetable to Airflow", (_name, schedule, expected) => {
+      expect(serializeWith({ schedule })["timetable"]).toBe(expected);
     });
 
     it.each([
-      ["@hourly", "0 * * * *"],
-      ["@daily", "0 0 * * *"],
-      ["@weekly", "0 0 * * 0"],
-      ["@monthly", "0 0 1 * *"],
-      ["@quarterly", "0 0 1 */3 *"],
-      ["@yearly", "0 0 1 1 *"],
-    ])("expands the preset %s the way Python records it", (schedule, expression) => {
-      // Both spellings rebuild the same timetable, but the expression is what
-      // the Dag's summary and its hash are taken from, so writing the preset
-      // verbatim would disagree with the same Dag written in Python.
-      const timetable = serializeWith({ schedule })["timetable"] as Json;
-      expect(timetable["__type"]).toBe("airflow.timetables.trigger.CronTriggerTimetable");
-      expect((timetable["__var"] as Json)["expression"]).toBe(expression);
+      "@hourly",
+      "@daily",
+      "@weekly",
+      "@monthly",
+      "@quarterly",
+      "@yearly",
+      "@midnight",
+      "@annually",
+      "@Daily",
+      "@MIDNIGHT",
+    ])("writes the preset or alias %s unexpanded", (schedule) => {
+      // Airflow expands a preset and picks the cron timetable from [scheduler]
+      // create_cron_data_intervals, which a bundle cannot read.
+      expect(serializeWith({ schedule })["timetable"]).toBe(schedule);
     });
 
-    it.each(["@midnight", "@annually", "@Daily", "@MIDNIGHT"])(
-      "keeps the croniter alias %s unexpanded, as Python stores it",
-      (schedule) => {
-        const timetable = serializeWith({ schedule })["timetable"] as Json;
-        expect(timetable["__type"]).toBe("airflow.timetables.trigger.CronTriggerTimetable");
-        expect((timetable["__var"] as Json)["expression"]).toBe(schedule);
-      },
-    );
+    it("writes a Timetable as its class path and arguments", () => {
+      const schedule = new Timetable({
+        __type: "airflow.timetables.trigger.CronTriggerTimetable",
+        __kwargs: { expression: "0 3 * * *", timezone: "Europe/Amsterdam", interval: 3600 },
+      });
+
+      expect(serializeWith({ schedule })["timetable"]).toEqual({
+        __type: "airflow.timetables.trigger.CronTriggerTimetable",
+        __kwargs: { expression: "0 3 * * *", timezone: "Europe/Amsterdam", interval: 3600 },
+      });
+    });
+
+    it("keeps the Dag's own timezone beside a string schedule", () => {
+      expect(serializeWith({ schedule: "0 3 * * *" })).toMatchObject({ timezone: "UTC" });
+    });
 
     it.each([
       ["prose", "every tuesday"],
@@ -603,12 +597,21 @@ describe("serializeDag", () => {
     });
 
     it.each([
-      ["an asset expression", { assets: ["s3://bucket/key"] }, /an object schedule names a Python/],
-      ["a number", 86400, /a number schedule names a Python/],
+      ["an object", { __type: "x", __kwargs: {} }, /an object cannot be a schedule/],
+      ["a number", 86400, /a number cannot be a schedule/],
       ["an empty string", "", /schedule for Dag "d" is empty/],
       ["a blank string", "   ", /schedule for Dag "d" is empty/],
     ])("rejects %s", (_name, schedule, expected) => {
-      expect(() => serializeWith({ schedule } as DagSpec)).toThrowError(expected);
+      expect(() => serializeWith({ schedule } as unknown as DagSpec)).toThrowError(expected);
+    });
+
+    it("rejects a Timetable another copy of the SDK built, and names the cause", () => {
+      const foreign = {};
+      Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Timetable"), { value: true });
+
+      expect(() => serializeWith({ schedule: foreign } as unknown as DagSpec)).toThrowError(
+        /schedule for Dag "d" comes from a different copy of @apache-airflow\/ts-sdk/,
+      );
     });
   });
 

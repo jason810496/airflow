@@ -39,6 +39,7 @@ import {
   TASK_SCHEMA_FIELDS,
   type SchemaField,
 } from "../generated/dag-schema-fields.js";
+import { DUPLICATE_COPY_HINT } from "../sdk/brand.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import {
   DOWNSTREAM_JOIN_SUFFIX,
@@ -65,6 +66,7 @@ import type { OperatorKwarg } from "../sdk/operator.js";
 import type { Param, Params } from "../sdk/params.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 import { serializeSensorSettings } from "../sdk/sensor-settings.js";
+import { hasTimetableBrand, Timetable, timetableParseForm } from "../sdk/timetable.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
 type SerializedValue = JsonValue;
@@ -180,11 +182,6 @@ const TASK_FIELD_RULES: FieldRules = {
   // never be sent.
   omitted: new Set(["email_on_failure", "email_on_retry"]),
 };
-
-const NULL_TIMETABLE = "airflow.timetables.simple.NullTimetable";
-const ONCE_TIMETABLE = "airflow.timetables.simple.OnceTimetable";
-const CONTINUOUS_TIMETABLE = "airflow.timetables.simple.ContinuousTimetable";
-const CRON_TIMETABLE = "airflow.timetables.trigger.CronTriggerTimetable";
 
 /** Serialize one Dag to the `dag` object of a DagSerialization v3 payload. */
 export function serializeDag(
@@ -679,21 +676,24 @@ function sorted(values: ReadonlySet<string> | undefined): string[] {
 const GROUP_SEPARATOR = ".";
 
 /**
- * Lower a `schedule` onto the timetable the scheduler reconstructs.
+ * What a `schedule` writes into the Dag's `timetable`: a cron expression or preset as the string
+ * the author wrote, a `Timetable` as its class path and arguments, and no schedule as null. The
+ * Dag processor builds the timetable a Python Dag gets from the same value, so presets and the
+ * `[scheduler] create_cron_data_intervals` setting apply as they do there.
  *
- * Only the four schedules that map to a stock timetable are accepted. Anything
- * else — an asset expression, a custom timetable — is a Python object the
- * scheduler has to import, which a TypeScript bundle cannot name, so it is
- * rejected here rather than serialized into a Dag that fails to deserialize.
+ * A string that is no cron expression is rejected here rather than written into a Dag whose
+ * timetable the Dag processor then fails to build.
  */
 function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
-  if (schedule === undefined || schedule === null) {
-    return simpleTimetable(NULL_TIMETABLE);
+  if (schedule === undefined || schedule === null) return null;
+  if (schedule instanceof Timetable) return { ...timetableParseForm(schedule) };
+  if (hasTimetableBrand(schedule)) {
+    throw new Error(`schedule for Dag "${dagId}" ${DUPLICATE_COPY_HINT}`);
   }
   if (typeof schedule !== "string") {
     throw new Error(
-      `schedule for Dag "${dagId}" must be "@once", "@continuous", or a cron expression; ` +
-        `${describeType(schedule)} schedule names a Python object this SDK cannot serialize`,
+      `schedule for Dag "${dagId}" must be a cron expression, "@once", "@continuous" or a ` +
+        `Timetable; ${describeType(schedule)} cannot be a schedule`,
     );
   }
   if (schedule.trim() === "") {
@@ -701,46 +701,27 @@ function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
       `schedule for Dag "${dagId}" is empty; leave it unset for a Dag with no schedule`,
     );
   }
-  if (schedule === "@once") return simpleTimetable(ONCE_TIMETABLE);
-  if (schedule === "@continuous") return simpleTimetable(CONTINUOUS_TIMETABLE);
-  const expression = CRON_PRESETS[schedule] ?? schedule;
-  if (!isCronExpression(expression)) {
-    throw new Error(
-      `schedule ${JSON.stringify(schedule)} for Dag "${dagId}" is not a cron expression or a ` +
-        `preset (${[...new Set([...Object.keys(CRON_PRESETS), ...CRON_ALIASES])].join(", ")}, @once, ` +
-        "@continuous); a schedule the scheduler cannot parse would leave the Dag unschedulable",
-    );
+  if (schedule === "@once" || schedule === "@continuous" || isCronExpression(schedule)) {
+    return schedule;
   }
-  // TODO: honour [scheduler] create_cron_data_intervals, which switches Python
-  // to CronDataIntervalTimetable. A bundle cannot read airflow.cfg, so the
-  // supervisor has to send the flag first; tracked at
-  // https://github.com/apache/airflow/issues/67938
-  return {
-    __type: CRON_TIMETABLE,
-    // UTC for the reason given where the Dag's own `timezone` is written.
-    __var: { expression, timezone: "UTC", interval: 0, run_immediately: false },
-  };
+  throw new Error(
+    `schedule ${JSON.stringify(schedule)} for Dag "${dagId}" is not a cron expression or a ` +
+      `preset (${[...new Set([...CRON_PRESETS, ...CRON_ALIASES])].join(", ")}, @once, ` +
+      "@continuous); a schedule the scheduler cannot parse would leave the Dag unschedulable",
+  );
 }
 
-/**
- * Presets expanded the way `CronMixin.__init__` expands them, so the serialized
- * expression is the one Python records — which the Dag's summary and its hash
- * are both taken from. Mirrors `airflow.utils.dates.cron_presets`.
- */
-const CRON_PRESETS: Readonly<Record<string, string>> = {
-  "@hourly": "0 * * * *",
-  "@daily": "0 0 * * *",
-  "@weekly": "0 0 * * 0",
-  "@monthly": "0 0 1 * *",
-  "@quarterly": "0 0 1 */3 *",
-  "@yearly": "0 0 1 1 *",
-};
+/** The presets Airflow expands to a cron expression, which includes `@quarterly` croniter lacks. */
+const CRON_PRESETS: ReadonlySet<string> = new Set([
+  "@hourly",
+  "@daily",
+  "@weekly",
+  "@monthly",
+  "@quarterly",
+  "@yearly",
+]);
 
-/**
- * Aliases croniter accepts in any case, such as `@Daily`. Python passes a
- * schedule `cron_presets` does not expand to croniter unchanged, so it stores
- * them unexpanded and so does this.
- */
+/** Aliases croniter accepts in any case, such as `@Daily`, which Airflow passes to it unexpanded. */
 const CRON_ALIASES: ReadonlySet<string> = new Set([
   "@midnight",
   "@hourly",
@@ -771,14 +752,10 @@ const CRON_ITEM = new RegExp(`^${CRON_VALUE}(?:[-/#]${CRON_VALUE})*$`, "i");
  * the scheduler then fails to build a timetable for.
  */
 function isCronExpression(expression: string): boolean {
-  if (CRON_ALIASES.has(expression.toLowerCase())) return true;
+  if (CRON_PRESETS.has(expression) || CRON_ALIASES.has(expression.toLowerCase())) return true;
   const fields = expression.trim().split(/\s+/);
   if (fields.length !== 5 && fields.length !== 6) return false;
   return fields.every((field) => field.split(",").every((item) => CRON_ITEM.test(item)));
-}
-
-function simpleTimetable(type: string): SerializedValue {
-  return { __type: type, __var: {} };
 }
 
 /**

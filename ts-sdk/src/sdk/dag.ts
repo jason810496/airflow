@@ -76,6 +76,7 @@ import {
   type SensorSettings,
 } from "./sensor-settings.js";
 import { getClient, type DagRunType, type TaskFunction } from "./task.js";
+import { hasTimetableBrand } from "./timetable.js";
 
 /** Internal: whether `value` is an object literal, not an array or a class instance. */
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -102,6 +103,8 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   // place, so the recorded spec takes a copy. Freezing would not help:
   // Object.freeze does not stop setFullYear.
   if (value instanceof Date) return new Date(value.getTime());
+  // A Timetable is immutable, so it is recorded as it is.
+  if (hasTimetableBrand(value)) return value;
   if (seen.has(value)) {
     throw new Error(`${describe()} refers back to itself, so it cannot be recorded`);
   }

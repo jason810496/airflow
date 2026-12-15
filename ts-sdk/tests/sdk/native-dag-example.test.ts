@@ -203,11 +203,8 @@ describe("the native Dag example", () => {
       expect(typescript.every((task) => task["queue"] === "typescript")).toBe(true);
     });
 
-    it("the schedule as the expanded cron the scheduler rebuilds", () => {
-      expect(serialized(dag).json["timetable"]).toMatchObject({
-        __type: "airflow.timetables.trigger.CronTriggerTimetable",
-        __var: { expression: "0 0 * * *" },
-      });
+    it("the schedule as the string Airflow builds the timetable from", () => {
+      expect(serialized(dag).json["timetable"]).toBe("@daily");
     });
   });
 });
