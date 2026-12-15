@@ -35,6 +35,7 @@ import type {
   LoopDecision,
   LoopOptions,
   LoopRef,
+  MappedTaskRef,
   Node,
   OperatorTask,
   OwnerLinks,
@@ -78,6 +79,7 @@ import {
   isWeightRule,
   Label,
   NEVER_EXPIRE,
+  SkipError,
   SUPERVISOR_API_VERSION,
   TaskHandler,
   TaskTimeoutError,
@@ -447,10 +449,10 @@ describe("public API", () => {
   });
 
   it("keeps the Dag authoring signatures extensible via trailing specs", () => {
-    // Identity, plus the two order-only edge verbs; the handler and the value
-    // stay hidden.
+    // Identity, the two order-only edge verbs, and the sources a mapped task expands over;
+    // the handler and the value stay hidden.
     expectTypeOf<Extract<keyof TaskRef, string>>().toEqualTypeOf<
-      "dagId" | "taskId" | "before" | "after"
+      "dagId" | "taskId" | "before" | "after" | "map" | "zip" | "concat"
     >();
     expectTypeOf<TaskRef["dagId"]>().toEqualTypeOf<string>();
     expectTypeOf<TaskRef["taskId"]>().toEqualTypeOf<string>();
@@ -507,9 +509,13 @@ describe("public API", () => {
     // is called with its inputs named.
     expectTypeOf<TaskFactory>().toEqualTypeOf<() => TaskRef>();
     expectTypeOf<TaskFactory<void, boolean>>().toEqualTypeOf<() => TaskRef<boolean>>();
-    expectTypeOf<TaskFactory<{ rows: number }>>().toEqualTypeOf<
-      (inputs: { rows: TaskRef | number }) => TaskRef
-    >();
+    expectTypeOf<TaskFactory<{ rows: number }>>().toBeCallableWith({ rows: 1 });
+    expectTypeOf<TaskFactory<{ rows: number }>>().returns.toEqualTypeOf<TaskRef>();
+    // A task with arguments can also be mapped; one without has nothing to expand.
+    expectTypeOf<TaskFactory<{ rows: number }>>().toHaveProperty("expand");
+    expectTypeOf<TaskFactory<{ rows: number }>>().toHaveProperty("expandKwargs");
+    expectTypeOf<TaskFactory<{ rows: number }>>().toHaveProperty("partial");
+    expectTypeOf<TaskFactory>().not.toHaveProperty("expand");
     expectTypeOf<ConstructorParameters<typeof Dag>>().toEqualTypeOf<[string, DagSpec?]>();
     // Overloaded, so the two forms are checked by calling them rather than by
     // matching one signature.
@@ -778,5 +784,21 @@ describe("public API", () => {
       void client.taskStateStore.set("k", null);
     };
     void checksClientValues;
+  });
+
+  it("exports what task mapping needs", () => {
+    // The only new value: a handler or a map() callable throws it to skip its instance.
+    expect(new SkipError()).toBeInstanceOf(Error);
+    expect(new SkipError()).toMatchObject({ name: "SkipError", message: "Skipped" });
+    expect(new SkipError("no rows").message).toBe("no rows");
+    // A mapped task's reference goes on edges and into an expand, but is no TaskRef.
+    expectTypeOf<MappedTaskRef<number>>().toMatchTypeOf<Node>();
+    expectTypeOf<MappedTaskRef<number>>().not.toMatchTypeOf<TaskRef>();
+    expectTypeOf<Extract<keyof MappedTaskRef, string>>().toEqualTypeOf<
+      "dagId" | "taskId" | "before" | "after" | "map" | "zip" | "concat"
+    >();
+    // A reduce reads on demand.
+    expectTypeOf<XComSequence<number>["length"]>().toEqualTypeOf<() => Promise<number>>();
+    expectTypeOf<XComSequence<number>>().toMatchTypeOf<AsyncIterable<number>>();
   });
 });

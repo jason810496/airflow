@@ -46,6 +46,7 @@ import {
   getDagLoops,
   getDagTaskGroups,
   getDagTaskInputs,
+  getDagTaskMappings,
   getDagTaskRecords,
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
@@ -186,6 +187,13 @@ export function serializeDag(
   fileloc: string,
   relativeFileloc: string,
 ): Record<string, SerializedValue> {
+  const [mappedTaskId] = getDagTaskMappings(dag).keys();
+  if (mappedTaskId !== undefined) {
+    throw new Error(
+      `Task "${mappedTaskId}" of Dag "${dag.dagId}" is mapped, and a mapped task is not ` +
+        "serialized yet",
+    );
+  }
   const graph = buildDagGraph(dag);
   const inputs = getDagTaskInputs(dag);
   const dagDependencies: SerializedValue[] = [];
