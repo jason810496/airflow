@@ -320,7 +320,9 @@ def ti_run(
             else ()
         )
 
-        dr = get_dag_run_for_context(ti.dag_id, ti.run_id, *dag_tag_options, session=session)
+        dr = get_dag_run_for_context(
+            ti.dag_id, ti.run_id, joinedload(DR.dag_run_note), *dag_tag_options, session=session
+        )
 
         if not dr:
             log.error("DagRun not found", dag_id=ti.dag_id, run_id=ti.run_id)

@@ -824,6 +824,26 @@ class TestTIRunState:
         events = response.json()["dag_run"]["consumed_asset_events"]
         assert [e["partition_key"] for e in events] == ["2024-01-15"]
 
+    def test_ti_run_context_exposes_dag_run_note(self, client, session, create_task_instance):
+        ti = create_task_instance(task_id="test_dag_run_note", state=State.QUEUED, session=session)
+        ti.dag_run.note = ("created by hand", None)
+        session.commit()
+        session.expire_all()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/run",
+            json={
+                "state": "running",
+                "hostname": "h",
+                "unixname": "u",
+                "pid": 1,
+                "start_date": "2024-09-30T12:00:00Z",
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["dag_run"]["note"] == "created by hand"
+
     def test_ti_run_loads_consumed_event_assets_and_aliases_in_bulk(
         self, client, session, create_task_instance
     ):
