@@ -500,6 +500,65 @@ the loop reads a body task's output through the loop's ``all()``, which gives ev
 `XComSequence <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/xcomsequence/>`__ lists the rules
 a loop follows.
 
+.. _typescript-sdk/mapping:
+
+Mapping a task
+~~~~~~~~~~~~~~
+
+``expand`` runs a task once for each element of what it is given, and Airflow decides how many instances that
+is when the upstream task has finished. ``partial`` sets the arguments every instance shares:
+
+.. code-block:: typescript
+
+    import { getClient, SkipError, type XComSequence } from "@apache-airflow/ts-sdk";
+
+    const files = dag.task("list_files", async (): Promise<string[]> => [" a.csv", "bb.csv ", "c.csv"])();
+
+    const sizes = dag
+      .task("measure", async ({ path, bucket }: { path: string; bucket: string }) => {
+        await getClient().setRenderedMapIndex(path);
+        return path.length + bucket.length;
+      })
+      .partial({ bucket: "raw" })
+      .expand({
+        path: files.map((path) => {
+          if (path === "c.csv") throw new SkipError("c.csv is not wanted");
+          return path.trim();
+        }),
+      });
+
+    dag.task("summarize", async ({ sizes }: { sizes: XComSequence<number> }) => sizes.length())({ sizes });
+
+``expand`` takes one source for each argument it expands: an array, an object (whose elements are
+``[key, value]`` pairs), or the reference of a task that returns one. Several arguments give every combination.
+``expandKwargs`` takes a list of objects, or the reference of a task that returns one, and each object holds the
+arguments of one instance.
+
+A source can be reshaped before it is used:
+
+* ``map(fn)`` changes each element. The function is synchronous, and ``map`` is always the last call on a
+  source. Throwing a ``SkipError`` from it skips that instance.
+* ``zip(other, ...)`` pairs elements by position, and stops at the shortest source unless you pass
+  ``{ padding: value }`` as the last argument. ``concat(other, ...)`` joins sources of the same element type.
+
+A task that takes a mapped task's reference as an input argument typed ``XComSequence<T>`` runs once, after
+every instance, and reads the results in map-index order, as ``sizes`` does above. It fetches values only as the
+handler reads them. An element can be ``null``. An upstream task that returns nothing, or a value with no
+elements such as a string, fails.
+
+In the handler, ``getContext().ti.mapIndex`` and ``getContext().ti.expandedTiCount`` tell an instance where it
+is in the expansion. ``getClient().setRenderedMapIndex(label)`` names the instance in the UI. A handler that
+throws ``SkipError`` ends its instance as skipped and pushes no XCom.
+
+Some mappings are not available yet:
+
+* A task group cannot be expanded, because it takes no inputs. A task inside one can be.
+* ``triggerDagRun``, ``dag.if`` and ``dag.switch`` take no ``expand``.
+* A task with ``triggerRule: "always"`` cannot expand over an upstream task, because the upstream task may fail
+  and leave nothing to expand over. The Dag fails to load.
+* ``mapIndexTemplate`` is not an option, because Airflow does not render Jinja for TypeScript. Use
+  ``setRenderedMapIndex``.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -728,6 +787,26 @@ are checked against the handler's argument type, so ``{ labl: "run_label" }`` is
 
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the
   call did not pass, use ``getClient().getXCom``.
+
+Mapped stub tasks
+~~~~~~~~~~~~~~~~~
+
+A stub task can be mapped with Python's ``expand``, ``partial`` and ``expand_kwargs``, including ``map()``,
+``zip()`` and ``concat()`` on the source:
+
+.. code-block:: python
+
+    @task.stub(queue="typescript")
+    def load(path: str, bucket: str = "raw"): ...
+
+
+    load.expand_kwargs(regions.map(to_kwargs))
+
+The handler is the one a task that is not mapped has. Each instance calls it with its own arguments, finished
+before the handler starts, so a ``map()`` function written in Python has already run. An instance that a
+``map()`` function skips ends as skipped, and its handler does not run. A stub task that takes a mapped task
+as an argument gets an ``XComSequence`` of every instance's result, and ``setRenderedMapIndex`` and
+``getContext().ti.expandedTiCount`` work as they do in a Dag definition.
 
 Writing tasks
 -------------
@@ -1121,8 +1200,8 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, dynamic task
-  mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
+* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, mapped task
+  groups and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
   its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.

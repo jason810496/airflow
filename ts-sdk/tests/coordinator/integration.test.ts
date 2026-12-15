@@ -3805,5 +3805,99 @@ describe("coordinator runtime integration", () => {
       expect(length).toBe(2);
       expect(requestsOf(result, "ResolveArgBindings")).toHaveLength(0);
     });
+
+    describe("of a Python Dag's stub task", () => {
+      /** The startup details of one instance of a mapped stub task. */
+      function stubDetails(
+        taskId: string,
+        mapIndex: number,
+        bindings: Record<string, unknown>[],
+        tiContext: Record<string, unknown> = {},
+      ): unknown {
+        const details = makeStartupDetails(taskId, "py_dag", "r1", {
+          arg_bindings: bindings,
+          ...tiContext,
+        }) as { ti: { map_index: number } };
+        details.ti.map_index = mapIndex;
+        return details;
+      }
+
+      it.each([
+        [0, "uk", "eu:uk"],
+        [1, "fr", "eu:fr"],
+      ])("hands map index %i the values the supervisor resolved", async (index, row, value) => {
+        bundle.register(
+          new TaskHandler("py_dag", "transform", async (args: { region: string; row: string }) => {
+            await getClient().setRenderedMapIndex(args.row);
+            return `${args.region}:${args.row}`;
+          }),
+        );
+
+        const result = await driveSupervisor(
+          stubDetails("transform", index, [literalOf("region", "eu"), literalOf("row", row)], {
+            expanded_ti_count: 2,
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(requestsOf(result, "SetRenderedMapIndex")).toEqual([
+          { type: "SetRenderedMapIndex", rendered_map_index: row },
+        ]);
+        expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value });
+        expect(requestsOf(result, "ResolveArgBindings")).toHaveLength(0);
+      });
+
+      it("hands a reduce every instance of the mapped task, read on demand", async () => {
+        let seen: unknown;
+        bundle.register(
+          new TaskHandler(
+            "py_dag",
+            "report",
+            async ({ totals }: { totals: XComSequence<string> }) => {
+              seen = { length: await totals.length(), values: await totals.slice() };
+              return await totals.length();
+            },
+          ),
+        );
+        const responder: Responder = (msgType) =>
+          msgType === "GetXComCount"
+            ? { body: { type: "XComCountResponse", len: 2 } }
+            : msgType === "GetXComSequenceSlice"
+              ? { body: { type: "XComSequenceSliceResult", root: ["eu:uk", "eu:fr"] } }
+              : null;
+
+        const result = await driveSupervisor(
+          makeStartupDetails("report", "py_dag", "r1", {
+            arg_bindings: [{ name: "totals", kind: "sequence", task_id: "transform" }],
+          }),
+          responder,
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(seen).toEqual({ length: 2, values: ["eu:uk", "eu:fr"] });
+        expect(requestsOf(result, "GetXCom")).toEqual([]);
+        expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value: 2 });
+      });
+
+      it("fails the instance without a retry when a binding reaches it unresolved", async () => {
+        let ran = false;
+        bundle.register(
+          new TaskHandler("py_dag", "transform", async () => {
+            ran = true;
+          }),
+        );
+
+        const result = await driveSupervisor(
+          stubDetails("transform", 1, [{ name: "row", kind: "param" }], { should_retry: true }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(ran).toBe(false);
+        expect(requestsOf(result, "SetXCom")).toHaveLength(0);
+        expect(
+          result.logRecords.some((r) => JSON.stringify(r).includes("arrived unresolved")),
+        ).toBe(true);
+      });
+    });
   });
 });

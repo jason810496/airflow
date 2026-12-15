@@ -196,6 +196,12 @@ capabilities:
     supported: false
   asset-scheduling:
     supported: false
+  mapped-task-groups:
+    supported: false
+  mapped-operator-tasks:
+    supported: false
+  mapped-deciders:
+    supported: false
   # Python Dag with stub TaskHandler.
   mixed-lang-stub-target:
     supported: true
@@ -213,7 +219,7 @@ capabilities:
       supported: false
     stub-task-handler:
       supported: false
-      note: "Airflow does not bind arguments to mapped stubs yet"
+      note: "the runtime does not bind mapped stub arguments yet"
   asset-inlets-outlets:
     dag-definition:
       supported: false

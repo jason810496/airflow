@@ -34,6 +34,7 @@ import {
   rejectUnboundKind,
   rejectUnfinishedBinding,
   rejectUnknownFields,
+  rejectUnresolvedBinding,
   resolveMappedBindings,
   type MappedTask,
 } from "./mapped-args.js";
@@ -49,7 +50,7 @@ import type {
 import type { JsonValue } from "../sdk/client-types.js";
 import type { XComSequence } from "../sdk/xcom-sequence.js";
 
-/** The kinds this SDK binds. `param` and `kwargs` are resolved by the supervisor's sidecar first. */
+/** The kinds this SDK binds. The supervisor's sidecar resolves `param` and `kwargs` into these first. */
 type BindableArg = XComArgBinding | LiteralArgBinding | XComSequenceArgBinding;
 
 /** What Airflow stamps on an argument the Dag declared as a Python `int`. */
@@ -192,6 +193,10 @@ function checkBindable(binding: TaskArgBinding): BindableArg {
     rejectUnfinishedBinding(binding);
     checkExactInteger(binding.name, literalValue(binding.value), binding.value_schema);
     return binding;
+  }
+  // The supervisor's sidecar resolves these before the task starts, so one here was never resolved.
+  if (binding.kind === "param" || binding.kind === "kwargs") {
+    return rejectUnresolvedBinding(binding);
   }
   // A kind the SDK cannot bind yet, or one a newer Airflow added.
   return rejectUnboundKind(binding);

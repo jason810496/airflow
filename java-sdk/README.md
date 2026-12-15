@@ -181,6 +181,9 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `dag-test` | SHOULD † | ✗ | – | – | no local Dag runner yet; the "airflow dags test" command does not take a Java Dag |
 | capability: `asset-definition` | MAY † | ✗ | – | – |  |
 | capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
+| capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
+| capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
+| capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
 | capability: `task-loops` | MAY † | ✗ | – | – |  |
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
@@ -190,7 +193,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
-| capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
+| capability: `mapped-tasks` | MAY | ✗ | – | – | the runtime does not bind mapped stub arguments yet |
 | capability: `task-loops` | MAY | ✗ | – | – |  |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |

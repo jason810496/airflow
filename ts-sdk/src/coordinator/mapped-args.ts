@@ -29,7 +29,9 @@
 import type { CoordinatorClient } from "./client.js";
 import type {
   ArgBindingsResult,
+  KwargsArgBinding,
   LiteralArgBinding,
+  ParamArgBinding,
   ResolveArgBindings,
   ResolvedLiteralArgBinding,
   XComSequenceArgBinding,
@@ -115,6 +117,21 @@ export function rejectUnboundKind(binding: object): never {
   throw new ArgBindingFailure(
     `${subject} has binding kind ${JSON.stringify(kind)}, which this version ` +
       "of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
+    "fail_without_retry",
+  );
+}
+
+/**
+ * Refuse a `param` or `kwargs` binding that reached a runtime with nothing to resolve it. Airflow
+ * resolves a mapped instance's arguments before it starts the task, so this is a protocol error,
+ * and a retry would be given the same binding.
+ */
+export function rejectUnresolvedBinding(binding: ParamArgBinding | KwargsArgBinding): never {
+  const subject =
+    binding.kind === "param" ? `Task argument "${binding.name}"` : "The expandKwargs() item";
+  throw new ArgBindingFailure(
+    `${subject} arrived unresolved, but Airflow resolves a mapped instance's arguments before ` +
+      "it starts the task, so this Airflow and this SDK disagree about who resolves them",
     "fail_without_retry",
   );
 }

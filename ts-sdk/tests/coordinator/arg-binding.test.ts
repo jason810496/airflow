@@ -466,8 +466,8 @@ describe("resolveArgs", () => {
   });
 
   it.each([
-    ["param", { name: "row", kind: "param" }, /"row" has binding kind "param"/],
-    ["kwargs", { kind: "kwargs" }, /A task argument has binding kind "kwargs"/],
+    ["param", { name: "row", kind: "param" }, /Task argument "row" arrived unresolved/],
+    ["kwargs", { kind: "kwargs" }, /The expandKwargs\(\) item arrived unresolved/],
   ])(
     "refuses the %s binding of a task with no sidecar to resolve it",
     async (_kind, binding, message) => {
@@ -546,7 +546,7 @@ describe("resolveArgs", () => {
         logs,
         argNames: NO_RENAMES,
       }),
-    ).rejects.toThrowError(/has binding kind "param"/);
+    ).rejects.toThrowError(/Task argument "row" arrived unresolved/);
     expect(getXComEntry).not.toHaveBeenCalled();
   });
 
@@ -672,11 +672,85 @@ describe("a binding the runtime cannot honour", () => {
     },
   );
 
+  it.each([
+    ["param", { name: "row", kind: "param" }],
+    ["kwargs", { kind: "kwargs" }],
+  ])(
+    "fails without a retry for an unresolved %s binding, which a retry gets again",
+    async (_kind, binding) => {
+      const failure = await failureOf([binding] as unknown as ArgBindings);
+
+      expect(failure.outcome).toBe("fail_without_retry");
+      expect(failure.message).toMatch(/Airflow resolves a mapped instance's arguments before/);
+    },
+  );
+
   it("accepts the defaults of those fields on a literal", async () => {
     const { args } = await bind([
       literal("row", 1, { apply_map: false, kwarg: null, spread: false }),
     ] as ArgBindings);
     expect((args as { row: number }).row).toBe(1);
+  });
+});
+
+describe("a mapped instance of a Python Dag's stub task", () => {
+  // The supervisor resolved the stored `param` entries before it started the runtime, so what
+  // arrives are literals and sequences, one set for each map index.
+  it.each([
+    [0, "uk", 1],
+    [1, "fr", 2],
+  ])("binds the literals of map index %i as they arrived", async (_index, region, count) => {
+    const { args, names, pulls } = await bind([
+      literal("region", region),
+      literal("count", count, { value_schema: { format: "int64" } }),
+    ]);
+
+    expect(names).toEqual(["region", "count"]);
+    expect({ ...(args as object) }).toEqual({ region, count });
+    expect(pulls).toEqual([]);
+  });
+
+  it("binds a Python value that is a list, a null and a default like any other literal", async () => {
+    const { args } = await bind([
+      literal("item", [" uk ", 1]),
+      literal("note", null),
+      literal("bucket", "raw", { from_default: true }),
+    ]);
+
+    expect({ ...(args as object) }).toEqual({ item: [" uk ", 1], note: null, bucket: "raw" });
+  });
+
+  it("starts a reduce's sequence beside the literals and fetches nothing yet", async () => {
+    const { args, pulls } = await bind([
+      literal("region", "uk"),
+      { name: "totals", kind: "sequence", task_id: "transform" },
+    ] as ArgBindings);
+
+    expect((args as { totals: unknown }).totals).toBeInstanceOf(LazyXComSequence);
+    expect(pulls).toEqual([]);
+  });
+
+  it("refuses an integer beyond JavaScript's range at any map index", async () => {
+    await expect(
+      bind([literal("count", Number.MAX_SAFE_INTEGER + 2, { value_schema: { format: "int64" } })]),
+    ).rejects.toThrowError(/is a 64-bit integer/);
+  });
+
+  it("refuses an argument the supervisor left unresolved, before pulling an upstream", async () => {
+    const { client, getXComEntry } = makeClient({ up: { found: true, value: 1 } });
+
+    await expect(
+      resolveArgs([xcom("total", "up"), { name: "row", kind: "param" }] as ArgBindings, {
+        client,
+        signal: new AbortController().signal,
+        logs: makeLogs().logs,
+        argNames: NO_RENAMES,
+      }),
+    ).rejects.toMatchObject({
+      outcome: "fail_without_retry",
+      message: expect.stringMatching(/Task argument "row" arrived unresolved/) as unknown,
+    });
+    expect(getXComEntry).not.toHaveBeenCalled();
   });
 });
 
