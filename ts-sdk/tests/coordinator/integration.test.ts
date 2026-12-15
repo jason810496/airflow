@@ -1155,6 +1155,39 @@ describe("coordinator runtime integration", () => {
     expect(setXComReqs).toHaveLength(0);
   });
 
+  it("does NOT push return_value XCom when handler returns null, as Python pushes no None", async () => {
+    testDag.task("null_task", async () => null)();
+
+    const result = await driveSupervisor(makeStartupDetails("null_task"));
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(requestsOf(result, "SetXCom")).toEqual([]);
+  });
+
+  it.each([0, "", false])("pushes return_value XCom when handler returns %j", async (value) => {
+    testDag.task("falsy_task", async () => value)();
+
+    const result = await driveSupervisor(makeStartupDetails("falsy_task"), (msgType) =>
+      msgType === "SetXCom" ? { body: null } : null,
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ key: "return_value", value });
+  });
+
+  it("logs the lifecycle steps a stub TaskHandler runs", async () => {
+    bundle.register(new TaskHandler("py_dag", "stepped", async () => "done"));
+
+    const result = await driveSupervisor(makeStartupDetails("stepped", "py_dag"), (msgType) =>
+      msgType === "SetXCom" ? { body: null } : null,
+    );
+
+    const steps = result.logRecords
+      .filter((r) => r["event"] === "[ts-sdk.runtime] Operator step")
+      .map((r) => r["step"]);
+    expect(steps).toEqual(["bind", "execute", "push"]);
+  });
+
   it("fails the task without pushing when the handler returns a value JSON cannot carry", async () => {
     testDag.task("dated", async () => ({ fetchedAt: new Date(0) }))();
 

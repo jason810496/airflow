@@ -205,7 +205,8 @@ module. This is also how a task passes data to the next one:
 
 ``report`` receives the object ``summarize`` returned as ``summary``, and the literal ``"nightly"`` as
 ``label``. Values move between tasks as XComs, so a task returns data JSON can hold (see
-:ref:`typescript-sdk/types`).
+:ref:`typescript-sdk/types`). A task that returns ``undefined`` or ``null`` pushes no XCom, as a Python task that
+returns ``None`` pushes none.
 
 A few rules keep the graph honest:
 

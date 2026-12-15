@@ -276,7 +276,7 @@ export function getClient(): TaskClient {
  *
  * A handler that takes no arguments declares no parameter.
  *
- * Non-`undefined` return values are automatically pushed to XCom under the
+ * Return values other than `undefined` and `null` are automatically pushed to XCom under the
  * `"return_value"` key, matching Python `@task` behavior.
  */
 export type TaskFunction<TArgs = void, TReturn = unknown> = (

@@ -21,6 +21,7 @@
 
 import { resolveArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
+import { buildSucceedTask } from "./lifecycle.js";
 import type { LogChannel } from "./log-channel.js";
 import type {
   RuntimeAwaitInputTask,
@@ -100,15 +101,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
     },
     async succeed(value, { loopDecision } = {}): Promise<RuntimeSucceedTask> {
       if (doXcomPush && value !== undefined) await client.setXCom({ key: XCOM_RETURN_KEY, value });
-      // The Execution API's TISuccessStatePayload validator rejects null for
-      // `task_outlets` and `outlet_events`, so both are empty lists.
-      return {
-        type: "SucceedTask",
-        end_date: new Date().toISOString(),
-        task_outlets: [],
-        outlet_events: [],
-        ...(loopDecision !== undefined && { loop_decision: loopDecision }),
-      };
+      return buildSucceedTask({ loopDecision });
     },
     skip: (taskIds) => skipTasks(client, taskIds),
     awaitInput(opts = {}): RuntimeAwaitInputTask {

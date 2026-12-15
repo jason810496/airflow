@@ -1,0 +1,206 @@
+/*!
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// The one runner of a task's lifecycle. A task function and a stub TaskHandler function run as a
+// `TaskOperator`, so every task goes through the same steps, in Python's order:
+//
+//     bind -> preExecute? -> execute (under execution_timeout) -> postExecute? -> push return_value
+//
+// An error in `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry,
+// and pushes no XCom. A result of `undefined` or `null` is not pushed, as Python does not push
+// `None`.
+
+import { resolveArgs, type BoundArgs } from "./arg-binding.js";
+import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
+import type { ExecutionTimeout } from "./execution-timeout.js";
+import type { LogChannel } from "./log-channel.js";
+import type {
+  RuntimeRetryTask,
+  RuntimeSucceedTask,
+  RuntimeTaskState,
+  StartupDetails,
+} from "./protocol.js";
+import type { LoopDecisionPayload } from "../generated/supervisor.js";
+import type { JsonValue } from "../sdk/client-types.js";
+import { errorMessage, errorStack } from "../sdk/error-message.js";
+import {
+  runInTaskScope,
+  TaskTimeoutError,
+  type TaskFunction,
+  type TaskScope,
+} from "../sdk/task.js";
+
+/**
+ * What a task runs as. The runtime creates one instance per task run, so the hooks share state
+ * through instance fields. Each method takes only the bound arguments and reads the context with
+ * `getContext()` and the client with `getClient()`.
+ */
+export abstract class BaseOperator<TArgs = void, TResult = unknown> {
+  abstract execute(args: TArgs): TResult | Promise<TResult>;
+  preExecute?(args: TArgs): void | Promise<void>;
+  postExecute?(args: TArgs): void | Promise<void>;
+  onKill?(): void | Promise<void>;
+}
+
+/** Adapts a task function, or the function of a stub TaskHandler, to the operator shape. */
+export class TaskOperator<TArgs, TResult> extends BaseOperator<TArgs, TResult> {
+  constructor(private readonly fn: TaskFunction<TArgs, TResult>) {
+    super();
+  }
+
+  execute(args: TArgs): TResult | Promise<TResult> {
+    return this.fn(args);
+  }
+}
+
+/** What the runner needs from the task run, built by `handleTask`. */
+export interface LifecycleHost {
+  readonly details: StartupDetails;
+  /** Where the author's code runs; it holds `getContext()` and `getClient()`. */
+  readonly scope: TaskScope;
+  readonly client: CoordinatorClient;
+  readonly logs: LogChannel;
+  readonly timeout: ExecutionTimeout;
+  /** Whether the result is pushed as `return_value`. */
+  readonly doXcomPush: boolean;
+  /** The arguments the task reads every iteration of a loop task through. */
+  readonly allIterationsArgs?: ReadonlySet<string>;
+}
+
+export interface LifecycleOptions {
+  /** The renames of `withArgNames`, which beat folding when arguments are bound. */
+  readonly argNames?: ReadonlyMap<string, string>;
+}
+
+type LifecycleStep = "bind" | "preExecute" | "execute" | "postExecute" | "push";
+
+const NO_ARG_NAMES: ReadonlyMap<string, string> = new Map();
+
+/** A task's `SucceedTask` response. Every success the runtime reports is built here. */
+export function buildSucceedTask({
+  loopDecision,
+}: { readonly loopDecision?: LoopDecisionPayload | undefined } = {}): RuntimeSucceedTask {
+  // The Execution API's TISuccessStatePayload validator rejects null for `task_outlets` and
+  // `outlet_events`, so both are empty lists.
+  return {
+    type: "SucceedTask",
+    end_date: new Date().toISOString(),
+    task_outlets: [],
+    outlet_events: [],
+    ...(loopDecision !== undefined && { loop_decision: loopDecision }),
+  };
+}
+
+/**
+ * Run `operator` through the lifecycle and return what to report to the supervisor.
+ *
+ * Only `execute` runs under the task's `execution_timeout`, as in Python. Each step runs inside the
+ * task scope.
+ */
+export async function runLifecycle(
+  host: LifecycleHost,
+  operator: BaseOperator<never, unknown>,
+  options: LifecycleOptions = {},
+): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
+  const { details, scope, client, logs } = host;
+  const taskId = details.ti.task_id;
+  const step = <T>(name: LifecycleStep, work: () => T): T => {
+    logs.info("Operator step", { task_id: taskId, step: name });
+    return runInTaskScope(scope, work);
+  };
+
+  let bound: BoundArgs;
+  try {
+    bound = await step("bind", () =>
+      resolveArgs(details.ti_context?.arg_bindings, {
+        client,
+        signal: scope.ctx.signal,
+        logs,
+        argNames: options.argNames ?? NO_ARG_NAMES,
+        ...(host.allIterationsArgs && { allIterationsArgs: host.allIterationsArgs }),
+      }),
+    );
+  } catch (err) {
+    // Before the operator ran, so nothing it might have written is at stake.
+    const message = errorMessage(err);
+    logs.error("Cannot bind this task's call arguments", { task_id: taskId, error: message });
+    return buildFailureResponse(details, message);
+  }
+
+  const args = bound.args as never;
+  try {
+    if (operator.preExecute) await step("preExecute", () => operator.preExecute?.(args));
+    const result = await host.timeout.run(async () =>
+      step("execute", () => operator.execute(args)),
+    );
+    if (operator.postExecute) await step("postExecute", () => operator.postExecute?.(args));
+    if (host.doXcomPush && result !== undefined && result !== null) {
+      await step("push", () =>
+        client.setXCom({ key: XCOM_RETURN_KEY, value: result as JsonValue }),
+      );
+    }
+    return buildSucceedTask();
+  } catch (err) {
+    // An operator that destructured a bound argument under a name nothing folds to gets no error of
+    // its own, so a failing task says what its call actually delivered.
+    return failTask(details, logs, err, { bound_args: bound.names });
+  }
+}
+
+/** Log the error a task's work ended with, and build the response that fails the task. */
+export function failTask(
+  details: StartupDetails,
+  logs: LogChannel,
+  err: unknown,
+  fields: Record<string, unknown> = {},
+): RuntimeRetryTask | RuntimeTaskState {
+  const message = errorMessage(err);
+  logs.error(err instanceof TaskTimeoutError ? "Task timed out" : "Task failed", {
+    task_id: details.ti.task_id,
+    error: message,
+    stack: errorStack(err),
+    ...fields,
+  });
+  return buildFailureResponse(details, message);
+}
+
+/** The response that ends a failed task: retry when it has tries left, else failed. */
+export function buildFailureResponse(
+  details: StartupDetails,
+  message: string,
+  {
+    retry = true,
+    loopDecision,
+  }: { readonly retry?: boolean; readonly loopDecision?: LoopDecisionPayload } = {},
+): RuntimeRetryTask | RuntimeTaskState {
+  const endDate = new Date().toISOString();
+  if (retry && details.ti_context.should_retry) {
+    return {
+      type: "RetryTask",
+      end_date: endDate,
+      retry_reason: message.slice(0, 500),
+    };
+  }
+  return {
+    type: "TaskState",
+    state: "failed",
+    end_date: endDate,
+    ...(loopDecision !== undefined && { loop_decision: loopDecision }),
+  };
+}
