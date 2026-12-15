@@ -114,6 +114,7 @@ def test_the_built_in_steps_run_in_a_fixed_order():
         "NormalizeAssets",
         "BuildPartitionMappers",
         "BuildWatcherTriggers",
+        "BuildTimetables",
     ]
     assert [type(step).__name__ for step in POST_VALIDATE_STEPS] == [
         "ApplyTeamRules",

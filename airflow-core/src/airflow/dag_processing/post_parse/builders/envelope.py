@@ -17,11 +17,11 @@
 """
 Read the ``{"__type": <import path>, "__kwargs": {...}}`` envelope a language SDK writes for a Python class.
 
-The builders of partition mappers, windows and wait policies share it. An envelope names the class and holds
-the keyword arguments of its constructor. ``Arguments`` hands out the arguments one by one, each checked as it
-is taken, so the builder can refuse the ones it did not expect.
+The builders of timetables, partition mappers, windows and wait policies share it. An envelope names the class
+and holds the keyword arguments of its constructor. ``Arguments`` hands out the arguments one by one, each
+checked as it is taken, so the builder can refuse the ones it did not expect.
 
-A location is a JSON pointer from the ``dag`` object, such as ``/timetable/__kwargs/mappers/0/1``.
+A location is a JSON pointer from the ``dag`` object, such as ``/timetable/__kwargs/timetable``.
 """
 
 from __future__ import annotations

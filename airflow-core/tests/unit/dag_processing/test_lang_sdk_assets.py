@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import json
 import selectors
 import socket
 import uuid
@@ -29,6 +30,7 @@ from typing import Any, BinaryIO
 from unittest.mock import MagicMock, patch
 from urllib.parse import SplitResult
 
+import pendulum
 import pytest
 import structlog
 from sqlalchemy import select
@@ -48,35 +50,45 @@ from airflow.dag_processing.post_parse.builders import PARTITIONED_ASSET_TIMETAB
 from airflow.dag_processing.post_parse.steps import BuildPartitionMappers, DeriveDagDependencies
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
 from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
+from airflow.example_dags.plugins.custom_partition_timetable import ScheduledRuntimePartitionTimetable
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
 from airflow.sdk import (
     DAG,
     Asset,
     AssetAlias,
+    AssetAndTimeSchedule,
     AssetOrTimeSchedule,
     AssetWatcher,
     BaseOperator,
     ChainMapper,
+    CronDataIntervalTimetable,
     CronTriggerTimetable,
     DayWindow,
+    DeltaTriggerTimetable,
+    EventsTimetable,
     FixedKeyMapper,
     MinimumCount,
+    MultipleCronTriggerTimetable,
     PartitionedAssetTimetable,
     RollupMapper,
     SegmentWindow,
     StartOfDayMapper,
+    StartOfHourMapper,
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
     BuildPartitionMapperRef,
+    BuildTimetableRef,
     NormalizedAssetUri,
     ParseReplies,
     ResolveParseRequests,
     resolve,
 )
+from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable
+from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, OnceTimetable
 from airflow.sdk.execution_time.supervisor import PsutilTracker
-from airflow.serialization.encoders import encode_partition_mapper
+from airflow.serialization.encoders import encode_asset_like, encode_partition_mapper, encode_timetable
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.test_utils.config import conf_vars
@@ -1054,6 +1066,546 @@ class TestBuildPartitionMappers:
             BuildPartitionMappers().apply(dag.data, ctx)
 
 
+TIMETABLES = "airflow.timetables."
+PLUGIN_TIMETABLE = (
+    "airflow.example_dags.plugins.custom_partition_timetable.ScheduledRuntimePartitionTimetable"
+)
+FILE_DELETE_TRIGGER = {"classpath": FILE_DELETE, "kwargs": {"filepath": "/tmp/in.csv"}}
+
+
+def _raw_asset(name: str, uri: str, **kwargs: Any) -> dict[str, Any]:
+    """Return an asset as an SDK writes it, with the URI as its author wrote it."""
+    return {**encode_asset_like(Asset(name, uri, **kwargs)), "uri": uri}
+
+
+def _timetable_envelope(path: str, **kwargs: Any) -> dict[str, Any]:
+    return {"__type": f"{TIMETABLES}{path}", "__kwargs": kwargs}
+
+
+def _scheduled(dag_id: str, timetable: Any, **dag_fields: Any) -> LazyDeserializedDAG:
+    """Return a Dag whose ``timetable`` is *timetable*, as an SDK writes the schedule."""
+    dag = _sdk_dag(_python_dag(dag_id))
+    dag.data["dag"]["timetable"] = timetable
+    dag.data["dag"].update(dag_fields)
+    return dag
+
+
+def _python_stored(dag_id: str, schedule: Any) -> dict[str, Any]:
+    """Return what a Python Dag with *schedule* stores of itself."""
+    return DagSerialization.to_dict(_python_dag(dag_id, schedule=schedule))["dag"]
+
+
+def _by_content(dependencies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(dependencies, key=lambda dependency: json.dumps(dependency, sort_keys=True))
+
+
+ORDERS, STOCK = _raw_asset("orders", "GS://b/orders/"), _raw_asset("stock", "GS://b/stock/")
+PYTHON_ORDERS, PYTHON_STOCK = Asset("orders", "GS://b/orders/"), Asset("stock", "GS://b/stock/")
+BOTH = {"__type": "asset_all", "objects": [ORDERS, STOCK]}
+CRON_ENVELOPE = _timetable_envelope("trigger.CronTriggerTimetable", expression="0 5 * * *", timezone="UTC")
+CRON = CronTriggerTimetable("0 5 * * *", timezone="UTC")
+
+SCHEDULES = [
+    pytest.param(
+        _timetable_envelope("simple.AssetTriggeredTimetable", assets=ORDERS),
+        AssetTriggeredTimetable(PYTHON_ORDERS),
+        id="asset",
+    ),
+    pytest.param(
+        _timetable_envelope(
+            "simple.AssetTriggeredTimetable", assets={"__type": "asset_any", "objects": [ORDERS, STOCK]}
+        ),
+        AssetTriggeredTimetable(PYTHON_ORDERS | PYTHON_STOCK),
+        id="any",
+    ),
+    pytest.param(
+        _timetable_envelope("simple.AssetTriggeredTimetable", assets=BOTH),
+        AssetTriggeredTimetable(PYTHON_ORDERS & PYTHON_STOCK),
+        id="all",
+    ),
+    pytest.param(
+        _timetable_envelope("assets.AssetOrTimeSchedule", assets=BOTH, timetable=CRON_ENVELOPE),
+        AssetOrTimeSchedule(assets=PYTHON_ORDERS & PYTHON_STOCK, timetable=CRON),
+        id="asset or time",
+    ),
+    pytest.param(
+        _timetable_envelope("assets.AssetAndTimeSchedule", assets=BOTH, timetable=CRON_ENVELOPE),
+        AssetAndTimeSchedule(assets=PYTHON_ORDERS & PYTHON_STOCK, timetable=CRON),
+        id="asset and time",
+    ),
+    pytest.param(
+        _timetable_envelope(
+            "simple.PartitionedAssetTimetable",
+            assets=BOTH,
+            default_mapper=_core("temporal.StartOfHourMapper"),
+            mappers=[[STOCK, _core("temporal.StartOfDayMapper", timezone="Europe/Amsterdam")]],
+        ),
+        PartitionedAssetTimetable(
+            assets=PYTHON_ORDERS & PYTHON_STOCK,
+            partition_mapper_config={PYTHON_STOCK: StartOfDayMapper(timezone="Europe/Amsterdam")},
+            default_partition_mapper=StartOfHourMapper(),
+        ),
+        id="partitioned",
+    ),
+    pytest.param(
+        _timetable_envelope(
+            "simple.PartitionedAssetTimetable",
+            assets=ORDERS,
+            default_mapper=_core(
+                "base.RollupMapper",
+                upstream_mapper=_core("temporal.StartOfDayMapper"),
+                window=_core("window.DayWindow"),
+            ),
+        ),
+        PartitionedAssetTimetable(
+            assets=PYTHON_ORDERS,
+            default_partition_mapper=RollupMapper(upstream_mapper=StartOfDayMapper(), window=DayWindow()),
+        ),
+        id="partitioned with a rollup",
+    ),
+    pytest.param(
+        _timetable_envelope("simple.PartitionedAssetTimetable", assets=ORDERS),
+        PartitionedAssetTimetable(assets=PYTHON_ORDERS),
+        id="partitioned without mappers",
+    ),
+]
+
+
+class TestBuildTimetables:
+    @pytest.mark.parametrize("data_intervals", ["False", "True"])
+    @pytest.mark.parametrize("schedule", [None, "@once", "@daily", "0 5 * * 1-5", "@weekly"])
+    def test_a_schedule_string_is_stored_as_a_python_dag_stores_it(self, schedule, data_intervals):
+        with conf_vars({("scheduler", "create_cron_data_intervals"): data_intervals}):
+            expected = _python_stored("scheduled", schedule)["timetable"]
+
+            proc = _parse(_scheduled("scheduled", schedule))
+
+        assert proc.parsing_result.import_errors is None
+        assert _stored(proc, "scheduled")["timetable"] == expected
+
+    def test_a_continuous_schedule_is_stored_as_a_python_dag_stores_it(self):
+        dag = _scheduled("scheduled", "@continuous", max_active_runs=1)
+
+        proc = _parse(dag)
+
+        assert proc.parsing_result.import_errors is None
+        assert _stored(proc, "scheduled")["timetable"] == encode_timetable(ContinuousTimetable())
+
+    @pytest.mark.parametrize(
+        ("timezone", "stored_timezone"),
+        [("Europe/Amsterdam", "Europe/Amsterdam"), ("UTC", "UTC"), (3600, 3600), (0, "UTC")],
+    )
+    def test_the_timezone_of_the_dag_is_the_one_of_its_cron_expression(self, timezone, stored_timezone):
+        with conf_vars({("scheduler", "create_cron_data_intervals"): "False"}):
+            proc = _parse(_scheduled("scheduled", "@daily", timezone=timezone))
+
+        assert proc.parsing_result.import_errors is None
+        assert _stored(proc, "scheduled")["timetable"]["__var"]["timezone"] == stored_timezone
+
+    def test_a_dag_without_a_timezone_takes_the_one_of_the_config(self):
+        dag = _scheduled("scheduled", "@daily")
+        del dag.data["dag"]["timezone"]
+
+        with conf_vars({("core", "default_timezone"): "Europe/Amsterdam"}):
+            from airflow import settings
+
+            with patch.object(settings, "TIMEZONE", pendulum.timezone("Europe/Amsterdam")):
+                proc = _parse(dag)
+
+        assert _stored(proc, "scheduled")["timetable"]["__var"]["timezone"] == "Europe/Amsterdam"
+
+    @pytest.mark.parametrize("timezone", ["Not/AZone", True, 1.5, []])
+    def test_a_timezone_that_is_not_one_is_an_import_error_for_its_dag_only(self, timezone):
+        bad = _scheduled("bad", "@daily", timezone=timezone)
+
+        proc = _parse(bad, _scheduled("good", "@daily"))
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert proc.parsing_result.import_errors == {
+            "dag.native": f"ValueError: Invalid timezone of the Dag: {timezone!r}"
+        }
+
+    @pytest.mark.parametrize(("sent", "expected"), SCHEDULES)
+    def test_a_timetable_with_assets_is_stored_as_a_python_dag_stores_it(self, sent, expected):
+        python = _python_stored("scheduled", expected)
+
+        proc = _parse(_scheduled("scheduled", sent))
+
+        assert proc.parsing_result.import_errors is None
+        stored = _stored(proc, "scheduled")
+        assert stored["timetable"] == python["timetable"]
+        assert _by_content(stored["dag_dependencies"]) == _by_content(python["dag_dependencies"])
+
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [
+            pytest.param(
+                _timetable_envelope("trigger.CronTriggerTimetable", expression="@daily", timezone="UTC"),
+                CronTriggerTimetable("@daily", timezone="UTC"),
+                id="cron trigger",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "interval.CronDataIntervalTimetable", expression="@daily", timezone="UTC"
+                ),
+                CronDataIntervalTimetable("@daily", timezone="UTC"),
+                id="cron data interval",
+            ),
+            pytest.param(
+                _timetable_envelope("trigger.DeltaTriggerTimetable", delta=3600, interval=60),
+                DeltaTriggerTimetable(datetime.timedelta(hours=1), interval=datetime.timedelta(minutes=1)),
+                id="delta trigger",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "trigger.MultipleCronTriggerTimetable", crons=["@daily", "@hourly"], timezone="UTC"
+                ),
+                MultipleCronTriggerTimetable("@daily", "@hourly", timezone="UTC"),
+                id="multiple crons",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "events.EventsTimetable",
+                    event_dates=["2026-03-02T00:00:00Z", "2026-03-01T00:00:00+01:00"],
+                ),
+                EventsTimetable(
+                    [
+                        pendulum.datetime(2026, 3, 2, tz="UTC"),
+                        pendulum.datetime(2026, 3, 1, tz="Europe/Paris"),
+                    ]
+                ),
+                id="events",
+            ),
+            pytest.param(_timetable_envelope("simple.OnceTimetable"), OnceTimetable(), id="once"),
+        ],
+    )
+    def test_a_built_in_timetable_is_stored_as_a_python_dag_stores_it(self, sent, expected):
+        python = _python_stored("scheduled", expected)["timetable"]
+
+        proc = _parse(_scheduled("scheduled", sent))
+
+        assert proc.parsing_result.import_errors is None
+        assert _stored(proc, "scheduled")["timetable"] == python
+        assert InProcessSidecar.instances == []
+
+    def test_a_timetable_in_the_stored_form_is_left_as_it_is(self):
+        stored = _python_stored("scheduled", CRON)["timetable"]
+        legacy = {"__type": f"{TIMETABLES}simple.OnceTimetable", "__var": {}}
+
+        proc = _parse(_scheduled("python", stored), _scheduled("legacy", legacy))
+
+        assert proc.parsing_result.import_errors is None
+        assert _stored(proc, "python")["timetable"] == stored
+        assert _stored(proc, "legacy")["timetable"] == legacy
+
+    def test_a_dag_that_has_no_timetable_is_still_refused(self):
+        dag = _scheduled("scheduled", None)
+        del dag.data["dag"]["timetable"]
+
+        proc = _parse(dag)
+
+        assert proc.parsing_result.serialized_dags == []
+        assert "scheduled" in proc.parsing_result.import_errors["dag.native"]
+
+    def test_the_assets_of_the_schedule_are_normalized_where_the_sdk_writes_them(self):
+        sent = _timetable_envelope(
+            "simple.PartitionedAssetTimetable",
+            assets=BOTH,
+            mappers=[[STOCK, _core("temporal.StartOfDayMapper")]],
+        )
+        dag = _scheduled("scheduled", sent)
+        requests = collect_requests([dag], [post_parse_steps.NormalizeAssets()])
+
+        assert [location for _, location in requests.indices] == [
+            "/timetable/__kwargs/assets/objects/0/uri",
+            "/timetable/__kwargs/assets/objects/1/uri",
+            "/timetable/__kwargs/mappers/0/0/uri",
+        ]
+        proc = _parse(dag)
+        assert [
+            o["uri"] for o in _stored(proc, "scheduled")["timetable"]["__var"]["asset_condition"]["objects"]
+        ] == [
+            "gs://b/orders",
+            "gs://b/stock",
+        ]
+        assert _stored(proc, "scheduled")["timetable"]["__var"]["partition_mapper_config"][0][0]["uri"] == (
+            "gs://b/stock"
+        )
+
+    def test_a_watcher_of_the_schedule_is_built_by_the_sidecar_and_kept(self):
+        watched = _raw_asset("incoming", "gs://b/incoming")
+        watched["watchers"] = [{"name": "w", "trigger": FILE_DELETE_TRIGGER}]
+        python = Asset(
+            "incoming",
+            "gs://b/incoming",
+            watchers=[AssetWatcher(name="w", trigger=FileDeleteTrigger(filepath="/tmp/in.csv"))],
+        )
+
+        proc = _parse(
+            _scheduled("watched", _timetable_envelope("simple.AssetTriggeredTimetable", assets=watched))
+        )
+
+        assert proc.parsing_result.import_errors is None
+        assert (
+            _stored(proc, "watched")["timetable"]
+            == _python_stored("w", AssetTriggeredTimetable(python))["timetable"]
+        )
+        assert [type(request).__name__ for request in InProcessSidecar.instances[0].calls[0].requests] == [
+            "NormalizeAssetUri",
+            "BuildWatcherTrigger",
+        ]
+
+    @pytest.mark.parametrize("config", ["False", "True"])
+    def test_batching_defaults_for_an_sdk_that_leaves_it_out_as_it_does_for_a_python_dag(self, config):
+        both = _timetable_envelope("simple.AssetTriggeredTimetable", assets=BOTH)
+        one = _timetable_envelope("simple.AssetTriggeredTimetable", assets=ORDERS)
+
+        with conf_vars({("scheduler", "batch_asset_events"): config}):
+            proc = _parse(_scheduled("both", both), _scheduled("one", one))
+
+        assert _stored(proc, "both")["timetable"]["__var"]["batch_asset_events"] is True
+        assert _stored(proc, "one")["timetable"]["__var"]["batch_asset_events"] is (config == "True")
+
+    @pytest.mark.parametrize(
+        ("sent", "message"),
+        [
+            pytest.param(
+                _timetable_envelope("simple.AssetTriggeredTimetable", assets=BOTH, batch_asset_events=False),
+                "Asset AND conditions require batch_asset_events=True",
+                id="all without batching",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "simple.PartitionedAssetTimetable",
+                    assets=ORDERS,
+                    batch_asset_events=False,
+                    default_mapper=_core(
+                        "base.RollupMapper",
+                        upstream_mapper=_core("temporal.StartOfDayMapper"),
+                        window=_core("window.DayWindow"),
+                    ),
+                ),
+                "Partition rollups require batch_asset_events=True",
+                id="rollup without batching",
+            ),
+        ],
+    )
+    def test_no_batching_where_python_needs_it_is_an_import_error_for_its_dag_only(self, sent, message):
+        proc = _parse(_scheduled("bad", sent), _scheduled("good", "@daily"))
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert message in proc.parsing_result.import_errors["dag.native"]
+
+    @pytest.mark.parametrize(
+        ("sent", "message"),
+        [
+            pytest.param(
+                _timetable_envelope(
+                    "trigger.CronTriggerTimetable", expression="@daily", timezone="UTC", other=1
+                ),
+                "ValueError: Invalid timetable at /timetable: unexpected argument 'other'",
+                id="unknown argument",
+            ),
+            pytest.param(
+                _timetable_envelope("trigger.CronTriggerTimetable", expression="@daily"),
+                "ValueError: Invalid timetable at /timetable: timezone is required",
+                id="missing argument",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "assets.AssetOrTimeSchedule",
+                    assets=ORDERS,
+                    timetable=_timetable_envelope("simple.NullTimetable"),
+                ),
+                "ValueError: Invalid timetable at /timetable/__kwargs/timetable: a timetable that never schedules",
+                id="nothing to combine with assets",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "assets.AssetOrTimeSchedule",
+                    assets=ORDERS,
+                    timetable=_timetable_envelope("simple.AssetTriggeredTimetable", assets=STOCK),
+                ),
+                "ValueError: Invalid timetable at /timetable/__kwargs/timetable: a timetable that takes assets",
+                id="nested assets",
+            ),
+            pytest.param(
+                _timetable_envelope(
+                    "simple.AssetTriggeredTimetable", assets={"__type": "asset_alias", "name": "al"}
+                ),
+                "is not an asset condition: KeyError('group')",
+                id="alias without group",
+            ),
+        ],
+    )
+    def test_a_timetable_that_cannot_be_built_is_an_import_error_for_its_dag_only(self, sent, message):
+        proc = _parse(_scheduled("bad", sent), _scheduled("good", "@daily"))
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert message in proc.parsing_result.import_errors["dag.native"]
+
+    @pytest.mark.parametrize("schedule", ["not a cron", "", "  ", "61 * * * *"])
+    def test_a_cron_expression_that_is_not_one_is_an_import_error_for_its_dag_only(self, schedule):
+        proc = _parse(_scheduled("bad", schedule), _scheduled("good", "@daily"))
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert "has an invalid timetable" in proc.parsing_result.import_errors["dag.native"]
+
+    def test_a_delta_that_is_not_positive_is_an_import_error(self):
+        sent = _timetable_envelope("interval.DeltaDataIntervalTimetable", delta=0)
+
+        proc = _parse(_scheduled("bad", sent))
+
+        assert "schedule interval must be positive" in proc.parsing_result.import_errors["dag.native"]
+
+    def test_a_plugin_timetable_that_is_not_registered_is_an_import_error_for_its_dag_only(self):
+        bad = _scheduled("bad", {"__type": "my_plugin.Fiscal", "__kwargs": {"cron": "@daily"}})
+
+        proc = _parse(bad, _scheduled("good", "@daily"))
+
+        assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["good"]
+        assert proc.parsing_result.import_errors == {
+            "dag.native": "SidecarRequestFailed: Invalid timetable at /timetable: "
+            "TimetableNotRegistered: Timetable class 'my_plugin.Fiscal' is not registered or "
+            "you have a top level database access that disrupted the session. "
+            "Please check the airflow best practices documentation."
+        }
+
+    def test_a_plugin_path_is_refused_before_it_is_imported(self):
+        bad = _scheduled("bad", {"__type": "os.path.join", "__kwargs": {}})
+
+        with patch("airflow.sdk._shared.module_loading.import_string", autospec=True) as import_string:
+            proc = _parse(bad)
+
+        assert "TimetableNotRegistered" in proc.parsing_result.import_errors["dag.native"]
+        import_string.assert_not_called()
+
+    @pytest.mark.usefixtures("plugin_timetable")
+    def test_a_plugin_timetable_is_built_by_the_sidecar_and_decoded_here(self):
+        sent = {"__type": PLUGIN_TIMETABLE, "__kwargs": {"cron": "0 5 * * *", "timezone": "Europe/Amsterdam"}}
+
+        proc = _parse(_scheduled("scheduled", sent))
+
+        assert proc.parsing_result.import_errors is None
+        assert _stored(proc, "scheduled")["timetable"] == encode_timetable(
+            ScheduledRuntimePartitionTimetable("0 5 * * *", timezone="Europe/Amsterdam")
+        )
+        [call] = InProcessSidecar.instances[0].calls
+        assert call.requests == [
+            BuildTimetableRef(
+                import_path=PLUGIN_TIMETABLE,
+                kwargs={"cron": "0 5 * * *", "timezone": "Europe/Amsterdam"},
+                location="/timetable",
+            )
+        ]
+
+    @pytest.mark.usefixtures("plugin_timetable")
+    @pytest.mark.parametrize(
+        ("path", "sdk_class"),
+        [
+            ("assets.AssetOrTimeSchedule", AssetOrTimeSchedule),
+            ("assets.AssetAndTimeSchedule", AssetAndTimeSchedule),
+        ],
+    )
+    def test_a_plugin_timetable_combined_with_assets_is_built_into_it(self, path, sdk_class):
+        inner = {"__type": PLUGIN_TIMETABLE, "__kwargs": {"cron": "0 5 * * *", "timezone": "UTC"}}
+        sent = _timetable_envelope(path, assets=BOTH, timetable=inner)
+
+        proc = _parse(_scheduled("scheduled", sent))
+
+        assert proc.parsing_result.import_errors is None
+        expected = sdk_class(
+            assets=PYTHON_ORDERS & PYTHON_STOCK,
+            timetable=ScheduledRuntimePartitionTimetable("0 5 * * *", timezone="UTC"),
+        )
+        assert _stored(proc, "scheduled")["timetable"] == encode_timetable(expected)
+        requests = InProcessSidecar.instances[0].calls[0].requests
+        assert [r.location for r in requests if isinstance(r, BuildTimetableRef)] == [
+            "/timetable/__kwargs/timetable"
+        ]
+
+    @pytest.mark.usefixtures("plugin_timetable")
+    def test_the_same_plugin_timetable_in_many_dags_is_one_request(self):
+        sent = {"__type": PLUGIN_TIMETABLE, "__kwargs": {"cron": "0 5 * * *", "timezone": "UTC"}}
+
+        proc = _parse(*(_scheduled(f"scheduled_{n}", copy.deepcopy(sent)) for n in range(3)))
+
+        assert len(proc.parsing_result.serialized_dags) == 3
+        [call] = InProcessSidecar.instances[0].calls
+        assert len(call.requests) == 1
+
+    @pytest.mark.usefixtures("plugin_timetable")
+    def test_a_plugin_timetable_that_the_sidecar_cannot_construct_is_an_import_error_with_the_reason(self):
+        sent = {"__type": PLUGIN_TIMETABLE, "__kwargs": {"cron": "0 5 * * *"}}
+
+        proc = _parse(_scheduled("bad", sent))
+
+        assert proc.parsing_result.serialized_dags == []
+        message = proc.parsing_result.import_errors["dag.native"]
+        assert message.startswith("SidecarRequestFailed: Invalid timetable at /timetable: TypeError: ")
+        assert "timezone" in message
+
+    @pytest.mark.usefixtures("plugin_timetable")
+    def test_a_plugin_timetable_that_cannot_be_decoded_is_an_import_error_with_the_reason(self):
+        sent = {"__type": PLUGIN_TIMETABLE, "__kwargs": {"cron": "0 5 * * *", "timezone": "UTC"}}
+
+        with patch.object(post_parse_steps, "decode_timetable", autospec=True, side_effect=KeyError("cron")):
+            proc = _parse(_scheduled("bad", sent))
+
+        assert proc.parsing_result.import_errors == {
+            "dag.native": "ValueError: Invalid timetable at /timetable: KeyError('cron')"
+        }
+
+    def test_an_answer_that_is_not_a_timetable_is_refused(self):
+        dag = _scheduled("scheduled", {"__type": PLUGIN_TIMETABLE, "__kwargs": {}})
+        ctx = PostParseContext(bundle_name=BUNDLE_NAME, dag_file_rel_path="dag.native")
+        ctx.sidecar_results = {("scheduled", "/timetable"): NormalizedAssetUri(uri="x")}
+
+        with pytest.raises(TypeError, match="Invalid timetable at /timetable: got NormalizedAssetUri"):
+            post_parse_steps.BuildTimetables().apply(dag.data, ctx)
+
+    def test_a_partition_mapper_that_no_step_built_is_an_error(self):
+        dag = _scheduled(
+            "scheduled",
+            _timetable_envelope("simple.PartitionedAssetTimetable", assets=ORDERS, default_mapper={}),
+        )
+        ctx = PostParseContext(bundle_name=BUNDLE_NAME, dag_file_rel_path="dag.native")
+
+        with pytest.raises(
+            ValueError, match="no partition mapper was built at /timetable/__kwargs/default_mapper"
+        ):
+            post_parse_steps.BuildTimetables().apply(dag.data, ctx)
+
+    @pytest.mark.usefixtures("plugin_mapper")
+    def test_a_plugin_partition_mapper_is_built_into_the_timetable(self):
+        sent = _timetable_envelope(
+            "simple.PartitionedAssetTimetable",
+            assets=ORDERS,
+            default_mapper=_plugin(PREFIX_STRIP, prefix="eu", separator="/"),
+            mappers=[[ORDERS, _plugin(PREFIX_STRIP, prefix="us")]],
+        )
+
+        proc = _parse(_scheduled("scheduled", sent))
+
+        assert proc.parsing_result.import_errors is None
+        expected = PartitionedAssetTimetable(
+            assets=PYTHON_ORDERS,
+            partition_mapper_config={PYTHON_ORDERS: PrefixStripMapper("us")},
+            default_partition_mapper=PrefixStripMapper("eu", separator="/"),
+        )
+        assert _stored(proc, "scheduled")["timetable"] == _python_stored("scheduled", expected)["timetable"]
+
+
+@pytest.fixture
+def plugin_timetable():
+    with patch(
+        "airflow.plugins_manager.get_timetables_plugins",
+        autospec=True,
+        return_value={PLUGIN_TIMETABLE: ScheduledRuntimePartitionTimetable},
+    ):
+        yield
+
+
 class TestDeclaredAssets:
     def test_each_asset_is_found_at_the_pointer_it_is_reported_with(self):
         a, b = Asset("a"), Asset("b")
@@ -1087,6 +1639,58 @@ class TestDeclaredAssets:
                 node = node[int(part)] if isinstance(node, (list, tuple)) else node[part]
             assert node is asset.fields
         assert [asset.fields["name"] for asset in found] == ["a", "b", "b", "in", "out", "mapped"]
+
+    def test_each_asset_of_a_schedule_in_the_form_an_sdk_writes_is_found_at_its_pointer(self):
+        sent = _timetable_envelope(
+            "simple.PartitionedAssetTimetable",
+            assets={
+                "__type": "asset_any",
+                "objects": [ORDERS, {"__type": "asset_alias", "name": "al"}, STOCK],
+            },
+            mappers=[[STOCK, _core("temporal.StartOfDayMapper")], [{"__type": "asset_ref", "name": "r"}, {}]],
+        )
+        dag = _scheduled("scheduled", sent).data["dag"]
+
+        found = list(iter_declared_assets(dag))
+
+        assert [asset.location for asset in found] == [
+            "/timetable/__kwargs/assets/objects/0",
+            "/timetable/__kwargs/assets/objects/2",
+            "/timetable/__kwargs/mappers/0/0",
+        ]
+        for asset in found:
+            node: Any = dag
+            for part in asset.location.strip("/").split("/"):
+                node = node[int(part)] if isinstance(node, (list, tuple)) else node[part]
+            assert node is asset.fields
+
+    @pytest.mark.parametrize(
+        "timetable",
+        [
+            pytest.param(
+                {"__type": "my_plugin.Fiscal", "__kwargs": {"assets": {"__type": "asset", "name": "a"}}},
+                id="a timetable of a plugin",
+            ),
+            pytest.param(
+                _timetable_envelope("simple.AssetTriggeredTimetable", assets="a"),
+                id="assets that are not a map",
+            ),
+            pytest.param(_timetable_envelope("simple.AssetTriggeredTimetable"), id="no assets"),
+            pytest.param(
+                {"__type": f"{TIMETABLES}simple.AssetTriggeredTimetable", "__kwargs": [ORDERS]},
+                id="arguments that are not a map",
+            ),
+            pytest.param(
+                {
+                    "__type": f"{TIMETABLES}assets.AssetOrTimeSchedule",
+                    "__kwargs": {"mappers": [[STOCK, {}]]},
+                },
+                id="mappers of a timetable that has none",
+            ),
+        ],
+    )
+    def test_a_timetable_in_the_sdk_form_that_holds_no_asset_condition_has_no_assets(self, timetable):
+        assert list(iter_declared_assets({"timetable": timetable, "tasks": []})) == []
 
     def test_a_timetable_that_is_not_an_envelope_has_no_assets(self):
         assert list(iter_declared_assets({"timetable": "@daily", "tasks": []})) == []
@@ -1240,3 +1844,30 @@ class TestRealSidecar:
             "kwargs": {"filepath": "/tmp/in.csv", "poke_interval": 2},
             "queue": "fast",
         }
+
+    @pytest.mark.usefixtures("plugin_timetable")
+    def test_the_timetable_of_a_file_is_built_by_the_sidecar(self, tmp_path):
+        inner = {"__type": PLUGIN_TIMETABLE, "__kwargs": {"cron": "0 5 * * *", "timezone": "UTC"}}
+        sent = _timetable_envelope("assets.AssetOrTimeSchedule", assets=BOTH, timetable=inner)
+        dag = _scheduled("scheduled", sent)
+
+        with fake_coordinator(), patch.object(FakeCoordinator, "parse_dag", autospec=True) as parse_dag:
+            parse_dag.side_effect = play_runtime(
+                lambda request, comms: DagFileParsingResult(fileloc=request.file, serialized_dags=[dag])
+            )
+            result = LangSDKDagFileProcessorProcess.run(
+                path=write_native_file(tmp_path / "dag.native"),
+                bundle_path=tmp_path,
+                bundle_name=BUNDLE_NAME,
+                dag_file_rel_path="dag.native",
+                logger=structlog.get_logger(),
+            )
+
+        assert result.import_errors is None
+        [stored] = result.serialized_dags
+        assert stored.data["dag"]["timetable"] == encode_timetable(
+            AssetOrTimeSchedule(
+                assets=PYTHON_ORDERS & PYTHON_STOCK,
+                timetable=ScheduledRuntimePartitionTimetable("0 5 * * *", timezone="UTC"),
+            )
+        )

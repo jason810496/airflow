@@ -20,6 +20,8 @@ import dataclasses
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol
 
+from airflow import settings
+from airflow._shared.timezones.timezone import parse_timezone
 from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.loop_checks import normalize_loops
@@ -32,23 +34,29 @@ from airflow.dag_processing.post_parse.assets import (
 )
 from airflow.dag_processing.post_parse.builders import (
     build_mapper,
+    build_timetable,
+    is_stored_form,
     iter_partition_mappers,
     iter_plugin_mappers,
+    iter_plugin_timetables,
 )
 from airflow.dag_processing.post_parse.context import SidecarRequestFailed
 from airflow.dag_processing.setup_teardown_checks import check_setup_teardown
 from airflow.models.pool import Pool
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
     BuildPartitionMapperRef,
+    BuildTimetableRef,
     BuildWatcherTrigger,
     BuiltPartitionMapper,
+    BuiltTimetable,
     BuiltWatcherTrigger,
     NormalizeAssetUri,
     NormalizedAssetUri,
     SidecarRequest,
 )
 from airflow.serialization.dag_dependency import DagDependency
-from airflow.serialization.decoders import decode_partition_mapper
+from airflow.serialization.decoders import decode_partition_mapper, decode_timetable
+from airflow.serialization.encoders import encode_timetable
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import (
     DagSerialization,
@@ -201,6 +209,66 @@ class BuildWatcherTriggers(RawDagStep):
             trigger.watcher["trigger"] = reply.trigger
 
 
+class BuildTimetables(RawDagStep):
+    """
+    Replace the ``timetable`` of the Dag with the stored form of the timetable its schedule describes.
+
+    An SDK sends a cron expression or a preset as a string, no schedule as null, and any other timetable as
+    the import path of its class with the arguments to construct it. The step builds the timetable a Python Dag
+    gets, as ``schedule`` does, with the Dag's own timezone for a cron expression. A built-in timetable is
+    constructed here, around the partition mappers the earlier step put on the context. The Python sidecar
+    constructs a timetable that a plugin registers, and this step decodes its answer as the Dag processor decodes
+    a stored one. A timetable in the stored form is left as it is, for the validation to decode.
+    """
+
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        return [
+            BuildTimetableRef(import_path=ref.import_path, kwargs=ref.kwargs, location=ref.location)
+            for ref in iter_plugin_timetables(data["dag"].get("timetable"))
+        ]
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag = data["dag"]
+        if "timetable" not in dag or is_stored_form(dag["timetable"]):
+            return
+        dag_id = dag["dag_id"]
+
+        def mapper_at(location: str) -> Any:
+            try:
+                return ctx.results[(dag_id, location)]
+            except KeyError:
+                raise ValueError(f"Invalid timetable: no partition mapper was built at {location}") from None
+
+        def plugin_at(location: str) -> Any:
+            try:
+                reply = ctx.sidecar_result(dag_id, location)
+            except SidecarRequestFailed as e:
+                raise SidecarRequestFailed(f"Invalid timetable at {location}: {e}") from None
+            if not isinstance(reply, BuiltTimetable):
+                raise TypeError(f"Invalid timetable at {location}: got {type(reply).__name__}")
+            try:
+                return decode_timetable(reply.envelope)
+            except Exception as e:
+                raise ValueError(f"Invalid timetable at {location}: {e!r}") from None
+
+        timetable = build_timetable(
+            dag["timetable"], dag_timezone=_read_timezone(dag), mapper_at=mapper_at, plugin_at=plugin_at
+        )
+        dag["timetable"] = encode_timetable(timetable)
+
+
+def _read_timezone(dag: dict[str, Any]) -> Any:
+    """Return the timezone the Dag sets, which is UTC for an SDK that has none to set."""
+    if (timezone := dag.get("timezone")) is None:
+        return settings.TIMEZONE
+    try:
+        if isinstance(timezone, bool) or not isinstance(timezone, (str, int)):
+            raise ValueError
+        return parse_timezone(timezone)
+    except ValueError:
+        raise ValueError(f"Invalid timezone of the Dag: {timezone!r}") from None
+
+
 class ApplyTeamRules(SerializedDagStep):
     """
     Check each task's executor and move tasks in the default pool to the team's, as the Dag bag does.
@@ -276,6 +344,7 @@ PRE_VALIDATE_STEPS: list[RawDagStep] = [
     NormalizeAssets(),
     BuildPartitionMappers(),
     BuildWatcherTriggers(),
+    BuildTimetables(),
 ]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [
     ApplyTeamRules(),

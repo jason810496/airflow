@@ -52,6 +52,14 @@
 #   trigger rule, and its `spec` may set `on_failure_fail_dagrun`, which Python only accepts on a
 #   teardown. A teardown's setups are the setups in its `upstream`. An edge out of a group leaves from
 #   the group's last tasks that are not teardowns, as TaskGroup.get_leaves finds them.
+# - assets: an entry of a Dag's `assets` maps a key to an asset, written with the keywords of Python's
+#   `Asset`, or to an alias, as `{alias: <name>, group: <group>}`. A name or URI the author may leave out
+#   is left out, and a URI is written as typed, for Airflow to normalize. A task's `inlets` and `outlets`
+#   list assets and aliases by key. A Dag's `schedule` of `{assets: <condition>}` schedules on a condition:
+#   a key, `{all: [<condition>, ...]}` or `{any: [<condition>, ...]}`.
+# - asset_watchers: an asset's `watchers` lists `{name, trigger: {classpath, kwargs}}`. `classpath` names
+#   the Python class of a trigger, and `kwargs` are the arguments of its constructor. A Dag that uses
+#   watchers also requires `assets`.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -152,11 +160,11 @@ dags:
       - task_id: watch
 
   # Fan-out and fan-in, so downstream_task_ids has to be sorted rather than kept in wiring
-  # order. The schedule is not written "@daily" because Python expands a preset before
-  # serializing it, which each SDK's own serializer tests cover separately.
+  # order. The schedule is the @daily preset: Python expands it before serializing it, and an SDK that
+  # sends it as written leaves the expansion to Airflow, so both store the same timetable.
   - dag_id: conformance_diamond
     spec:
-      schedule: "0 0 * * *"
+      schedule: "@daily"
     tasks:
       - task_id: root
       - task_id: right
@@ -548,3 +556,43 @@ dags:
       - task_id: report
     order_edges:
       - [job, report]
+
+  # Assets, an alias and a condition that nests both kinds. The orders asset has every option, customers gives
+  # only a URI that is not normalized, and regions only a name. The asset keys, the condition, the
+  # dependencies of the Dag and of its task have to be the ones a Python Dag gets.
+  - dag_id: conformance_assets
+    requires: [assets]
+    assets:
+      orders:
+        name: orders
+        uri: "file:///tmp/orders"
+        group: sales
+        extra: {owner: team, tags: [a, 1, null]}
+      customers: {uri: "FILE:///tmp/Customers/"}
+      regions: {name: regions}
+      exports: {alias: daily_exports, group: sales}
+    spec:
+      schedule: {assets: {any: [exports, {all: [orders, customers]}]}}
+    tasks:
+      - task_id: load
+        spec:
+          inlets: [customers, regions]
+          outlets: [orders, exports]
+
+  # A schedule on one asset that a watcher feeds. The trigger is built in Python from the class and arguments.
+  - dag_id: conformance_asset_watcher
+    requires: [assets, asset_watchers]
+    assets:
+      incoming:
+        uri: "file:///tmp/incoming.csv"
+        watchers:
+          - name: incoming_file
+            trigger:
+              classpath: airflow.providers.standard.triggers.file.FileDeleteTrigger
+              kwargs: {filepath: /tmp/incoming.csv, poke_interval: 2.0}
+    spec:
+      schedule: {assets: incoming}
+    tasks:
+      - task_id: consume
+        spec:
+          inlets: [incoming]

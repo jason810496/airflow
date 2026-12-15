@@ -28,14 +28,30 @@ from airflow.dag_processing.post_parse.builders.mappers import (
     iter_partition_mappers,
     iter_plugin_mappers,
 )
+from airflow.dag_processing.post_parse.builders.timetables import (
+    ASSET_TIMETABLES,
+    PartitionMapperResolver,
+    PluginTimetableRef,
+    PluginTimetableResolver,
+    build_timetable,
+    is_stored_form,
+    iter_plugin_timetables,
+)
 
 __all__ = [
+    "ASSET_TIMETABLES",
     "DEFAULT_MAPPER",
     "MAPPER_CONFIG",
     "PARTITIONED_ASSET_TIMETABLE",
+    "PartitionMapperResolver",
     "PluginMapperRef",
     "PluginMapperResolver",
+    "PluginTimetableRef",
+    "PluginTimetableResolver",
     "build_mapper",
+    "build_timetable",
+    "is_stored_form",
     "iter_partition_mappers",
     "iter_plugin_mappers",
+    "iter_plugin_timetables",
 ]

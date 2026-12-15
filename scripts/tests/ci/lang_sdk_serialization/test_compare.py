@@ -348,8 +348,8 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert mock_run.call_count == 1
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
-        "['branch', 'edge_labels', 'group_options', 'literal_inputs', 'loops', 'setup_teardown', "
-        "'switch', 'trigger_dag_run'] "
+        "['asset_watchers', 'assets', 'branch', 'edge_labels', 'group_options', 'literal_inputs', 'loops', "
+        "'setup_teardown', 'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -450,6 +450,10 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
             assert "edge_labels" in required, case["dag_id"]
         if case.get("loops"):
             assert "loops" in required, case["dag_id"]
+        if case.get("assets"):
+            assert "assets" in required, case["dag_id"]
+        if any(asset.get("watchers") for asset in case.get("assets", {}).values()):
+            assert "asset_watchers" in required, case["dag_id"]
 
 
 def test_test_dags_declare_setup_and_teardown_roles_as_python_accepts_them():
@@ -462,3 +466,22 @@ def test_test_dags_declare_setup_and_teardown_roles_as_python_accepts_them():
                 assert task.get("role") == "teardown", task_name
             if task.get("role") == "teardown":
                 assert "trigger_rule" not in spec, task_name
+
+
+def test_test_dags_name_only_the_assets_they_declare():
+    for case in load_test_dags():
+        declared = set(case.get("assets", {}))
+        used = set()
+        schedule = case.get("spec", {}).get("schedule")
+        if isinstance(schedule, dict):
+            used |= get_condition_keys(schedule["assets"])
+        for task in case["tasks"]:
+            used |= {*task.get("spec", {}).get("inlets", []), *task.get("spec", {}).get("outlets", [])}
+        assert used <= declared, f"{case['dag_id']} names {sorted(used - declared)}"
+
+
+def get_condition_keys(node):
+    if isinstance(node, str):
+        return {node}
+    ((_, nodes),) = node.items()
+    return {key for item in nodes for key in get_condition_keys(item)}
