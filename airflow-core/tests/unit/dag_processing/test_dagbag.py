@@ -1667,6 +1667,26 @@ def test_recorded_runtime_payloads_mark_their_tasks_as_stubs(data):
         assert task.is_stub, task_id
 
 
+def test_recorded_provider_operator_task_keeps_its_operator_kwargs():
+    from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+
+    (data,) = _read_payloads(LANG_SDK_FIXTURES / "provider_operator.json")
+
+    dag = DagSerialization.from_dict(data)
+
+    assert dag.task_dict["build_report"].operator_kwargs is None
+    operator_kwargs = dag.task_dict["write_report"].operator_kwargs
+    assert [binding["name"] for binding in operator_kwargs] == [
+        "s3_bucket",
+        "s3_key",
+        "data",
+        "replace",
+        "expires_at",
+        "timeout",
+    ]
+    get_arg_bindings_adapter().validate_python(operator_kwargs)
+
+
 def _serialize_native_dag(dag_id: str, fileloc: str, relative_fileloc: str) -> dict:
     with DAG(dag_id, schedule=None) as dag:
         BaseOperator(task_id="extract")

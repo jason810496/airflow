@@ -3777,6 +3777,93 @@ def test_task_is_stub_fails_closed_on_non_boolean(raw):
     assert DagSerialization.from_dict(ser_dag).task_dict["simple_task"].is_stub is False
 
 
+_OPERATOR_KWARGS = [
+    {"name": "s3_key", "kind": "literal", "value": "runs/{{ run_id }}.json"},
+    {"name": "data", "kind": "xcom", "task_id": "build"},
+    {
+        "name": "expires_at",
+        "kind": "literal",
+        "value": "2027-03-01T00:00:00+00:00",
+        "value_schema": {"type": "string", "format": "date-time"},
+    },
+    # A dict that looks like an encoded value must stay a plain literal.
+    {"name": "extra_args", "kind": "literal", "value": {"__type": "datetime", "__var": 0}},
+]
+
+
+def _serialize_provider_task(**task_fields):
+    with DAG(dag_id="provider_operator_dag", schedule=None) as dag:
+        BaseOperator(task_id="write")
+    ser_dag = DagSerialization.to_dict(dag)
+    ser_dag["dag"]["tasks"][0][Encoding.VAR].update(task_fields)
+    return ser_dag
+
+
+def test_operator_kwargs_round_trip():
+    ser_dag = _serialize_provider_task(is_stub=True, _operator_kwargs=copy.deepcopy(_OPERATOR_KWARGS))
+
+    task = DagSerialization.from_dict(ser_dag).task_dict["write"]
+
+    assert task.operator_kwargs == _OPERATOR_KWARGS
+
+
+@pytest.mark.parametrize(
+    "task_fields",
+    [
+        pytest.param({"is_stub": True, "_operator_kwargs": {"name": "x"}}, id="not-a-list"),
+        pytest.param({"is_stub": True, "_operator_kwargs": None}, id="null"),
+        pytest.param({"is_stub": True}, id="absent"),
+        pytest.param({"_operator_kwargs": [{"name": "x", "kind": "literal"}]}, id="not-a-stub"),
+        pytest.param({"is_stub": "true", "_operator_kwargs": [{"name": "x"}]}, id="stub-flag-not-boolean"),
+    ],
+)
+def test_operator_kwargs_fails_closed(task_fields):
+    task = DagSerialization.from_dict(_serialize_provider_task(**task_fields)).task_dict["write"]
+
+    assert task.operator_kwargs is None
+
+
+def test_mapped_operator_never_holds_operator_kwargs():
+    with DAG(dag_id="mapped_provider_operator_dag", schedule=None) as dag:
+        BashOperator.partial(task_id="write").expand(bash_command=["echo a", "echo b"])
+    ser_dag = DagSerialization.to_dict(dag)
+    ser_dag["dag"]["tasks"][0][Encoding.VAR].update(is_stub=True, _operator_kwargs=_OPERATOR_KWARGS)
+
+    task = DagSerialization.from_dict(ser_dag).task_dict["write"]
+
+    assert isinstance(task, SerializedMappedOperator)
+    assert task.operator_kwargs is None
+
+
+@pytest.mark.parametrize(
+    ("task_fields", "is_valid"),
+    [
+        pytest.param({"is_stub": True, "_operator_kwargs": _OPERATOR_KWARGS}, True, id="stub"),
+        pytest.param({"is_stub": True, "_operator_kwargs": []}, True, id="no-arguments"),
+        pytest.param({"_operator_kwargs": _OPERATOR_KWARGS}, False, id="needs-is-stub"),
+        pytest.param({"is_stub": True, "_operator_kwargs": {"name": "x"}}, False, id="not-a-list"),
+        pytest.param({"is_stub": True, "_operator_kwargs": [{"kind": "literal"}]}, False, id="needs-a-name"),
+    ],
+)
+def test_operator_kwargs_schema(task_fields, is_valid):
+    operator = {
+        "task_type": "S3CreateObjectOperator",
+        "_task_module": "airflow.providers.amazon.aws.operators.s3",
+        "task_id": "write",
+        "ui_color": "#fff",
+        "ui_fgcolor": "#000",
+        "template_fields": [],
+        **task_fields,
+    }
+
+    # validate_schema never reaches task objects (see test_stub_task_args_round_trip), so validate
+    # the operator definition directly.
+    validator = jsonschema.Draft7Validator(
+        {"$ref": "#/definitions/operator", "definitions": load_dag_schema_dict()["definitions"]}
+    )
+    assert validator.is_valid(operator) is is_valid
+
+
 def test_mapped_stub_arg_bindings_round_trip():
     """A mapped stub's ``param`` bindings, and the fields the server derives them from, survive the round trip."""
     from airflow.models.expandinput import SchedulerDictOfListsExpandInput, SchedulerListOfDictsExpandInput

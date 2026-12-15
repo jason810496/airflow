@@ -3445,7 +3445,7 @@ def test_build_diff_names_operator_flag_fields(field, shape, include_values):
         assert "secret_" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("field", ["_arg_bindings", "secret_callback_argument"])
+@pytest.mark.parametrize("field", ["_arg_bindings", "_operator_kwargs", "secret_callback_argument"])
 @pytest.mark.parametrize("is_mapped", [False, True])
 def test_build_diff_redacts_argument_bindings_and_partial_arguments(field, is_mapped):
     tasks = []

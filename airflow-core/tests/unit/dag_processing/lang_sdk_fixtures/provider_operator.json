@@ -1,0 +1,108 @@
+{
+  "provider_operator_report": {
+    "__version": 3,
+    "dag": {
+      "dag_id": "provider_operator_report",
+      "fileloc": "/bundles/app/bundle.mjs",
+      "relative_fileloc": "bundle.mjs",
+      "timezone": "UTC",
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
+        "__var": {}
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "task_id": "build_report",
+            "task_type": "TypeScriptOperator",
+            "_task_module": "airflow.sdk.coordinators.node",
+            "language": "typescript",
+            "template_fields": [],
+            "is_stub": true,
+            "downstream_task_ids": [
+              "write_report"
+            ]
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "task_id": "write_report",
+            "task_type": "S3CreateObjectOperator",
+            "_task_module": "airflow.providers.amazon.aws.operators.s3",
+            "template_fields": [],
+            "is_stub": true,
+            "_operator_kwargs": [
+              {
+                "name": "s3_bucket",
+                "kind": "literal",
+                "value": "reports"
+              },
+              {
+                "name": "s3_key",
+                "kind": "literal",
+                "value": "runs/{{ run_id }}.json"
+              },
+              {
+                "name": "data",
+                "kind": "xcom",
+                "task_id": "build_report"
+              },
+              {
+                "name": "replace",
+                "kind": "literal",
+                "value": true
+              },
+              {
+                "name": "expires_at",
+                "kind": "literal",
+                "value": "2027-03-01T00:00:00+00:00",
+                "value_schema": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              {
+                "name": "timeout",
+                "kind": "literal",
+                "value": 90,
+                "value_schema": {
+                  "type": "number",
+                  "format": "duration-seconds"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "dag_dependencies": [],
+      "task_group": {
+        "_group_id": null,
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "children": {
+          "build_report": [
+            "operator",
+            "build_report"
+          ],
+          "write_report": [
+            "operator",
+            "write_report"
+          ]
+        },
+        "upstream_group_ids": [],
+        "downstream_group_ids": [],
+        "upstream_task_ids": [],
+        "downstream_task_ids": []
+      },
+      "edge_info": {},
+      "params": [],
+      "deadline": null,
+      "allowed_run_types": null
+    }
+  }
+}

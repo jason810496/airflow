@@ -1214,7 +1214,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                     raise RuntimeError("_is_sensor=False should never have been serialized!")
                 object.__setattr__(op, "deps", op.deps | {ReadyToRescheduleDep()})
                 continue
-            elif k in ("is_stub", "_arg_bindings", "_external_clear_target"):
+            elif k in ("is_stub", "_arg_bindings", "_operator_kwargs", "_external_clear_target"):
                 # All are restored unconditionally below: is_stub must fail closed rather than go
                 # through generic decoding, and the others are plain JSON, not {__type, __var}.
                 continue
@@ -1280,6 +1280,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         # on this path, so anything that is not JSON ``true`` means "not a stub".
         setattr(op, "is_stub", encoded_op.get("is_stub") is True)
         setattr(op, "_arg_bindings", encoded_op.get("_arg_bindings"))
+        operator_kwargs = encoded_op.get("_operator_kwargs")
+        has_operator_kwargs = op.is_stub and not op.is_mapped and isinstance(operator_kwargs, list)
+        setattr(op, "_operator_kwargs", operator_kwargs if has_operator_kwargs else None)
         setattr(op, "_external_clear_target", encoded_op.get("_external_clear_target"))
 
         start_trigger_args = None
