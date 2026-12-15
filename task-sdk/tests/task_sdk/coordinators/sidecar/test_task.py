@@ -23,7 +23,7 @@ import pytest
 
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
-from airflow.sdk.coordinators._sidecar.jobs import assets, mapping, render, xcom
+from airflow.sdk.coordinators._sidecar.jobs import assets, mapping, render, state_store, xcom
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -36,12 +36,13 @@ class _TaskXCom(BaseXCom):
     pass
 
 
-def test_the_task_sidecar_runs_the_xcom_mapping_render_and_asset_jobs():
+def test_the_task_sidecar_runs_the_xcom_mapping_render_asset_and_state_store_jobs():
     assert dict(build_task_sidecar_app().handlers) == {
         **xcom.router.handlers,
         **mapping.router.handlers,
         **render.router.handlers,
         **assets.router.handlers,
+        **state_store.router.handlers,
     }
 
 
