@@ -79,6 +79,7 @@ FEATURES = frozenset(
         "params",
         "extra_fields",
         "setup_teardown",
+        "map_index_template",
         "retry_policy",
         "assets",
         "asset_watchers",

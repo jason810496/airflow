@@ -26,10 +26,12 @@ import {
   getDagTaskGroups,
   getDagTaskInputs,
   getDagTaskMappings,
+  getDagTaskRecords,
   isTaskRef,
   type Dag,
   type LoopRecord,
   type TaskGroupRecord,
+  type TaskRole,
 } from "./dag.js";
 import { getSourceNode, getSourceRefs, isMappedTaskRef } from "./mapping.js";
 
@@ -116,7 +118,11 @@ export function buildDagGraph(dag: Dag): DagGraph {
   // edge that can sit inside a group by now: wiring, and any order-only edge
   // between two tasks. Python resolves them at `>>` time and so is equally
   // order-sensitive, which is what keeps the two in step.
-  const ends = new GroupEnds(groups, loops, downstreamTaskIds);
+  const roles = new Map<string, TaskRole>();
+  for (const [taskId, record] of getDagTaskRecords(dag)) {
+    if (record.role !== undefined) roles.set(taskId, record.role);
+  }
+  const ends = new GroupEnds(groups, loops, roles, downstreamTaskIds);
 
   // Which group edges each endpoint has, for stepping over a group that holds
   // no tasks.
@@ -257,10 +263,13 @@ function addTo(index: Map<string, Set<string>>, key: string, value: string): voi
   index.set(key, existing);
 }
 
+const NO_TASKS: ReadonlySet<string> = new Set();
+
 /** The tasks an edge reaches when it points at a group, cached per group. */
 class GroupEnds {
   readonly #groups: ReadonlyMap<string, TaskGroupRecord>;
   readonly #loops: ReadonlyMap<string, LoopRecord>;
+  readonly #roles: ReadonlyMap<string, TaskRole>;
   readonly #gates: ReadonlySet<string>;
   readonly #downstream: ReadonlyMap<string, ReadonlySet<string>>;
   readonly #members = new Map<string, Set<string>>();
@@ -268,10 +277,12 @@ class GroupEnds {
   constructor(
     groups: ReadonlyMap<string, TaskGroupRecord>,
     loops: ReadonlyMap<string, LoopRecord>,
+    roles: ReadonlyMap<string, TaskRole>,
     downstream: ReadonlyMap<string, ReadonlySet<string>>,
   ) {
     this.#groups = groups;
     this.#loops = loops;
+    this.#roles = roles;
     this.#gates = new Set([...loops.values()].map((loop) => loop.gateTaskId));
     this.#downstream = downstream;
   }
@@ -305,6 +316,10 @@ class GroupEnds {
    * A nested loop is linked only once every edge is drawn: its terminal task then leads to its gate,
    * and its body's edges out leave from the gate. So a body task is never a leaf, and the gate is
    * judged by the edges it will have, as Python's `create_loop` has already moved them.
+   *
+   * A teardown is never a leaf. As in Python's `TaskGroup.get_leaves`, it stands for the tasks
+   * upstream of it that no other non-teardown task of the group follows, looking through a teardown
+   * upstream of it but never through a setup.
    */
   leaves(groupId: string): string[] {
     const loop = this.#loops.get(groupId);
@@ -326,13 +341,33 @@ class GroupEnds {
       }
       gateExits.set(nested.gateTaskId, exits);
     }
-    return [...members].filter(
-      (task) =>
-        !bodies.has(task) &&
-        ![...(gateExits.get(task) ?? this.#downstream.get(task) ?? [])].some((other) =>
-          members.has(other),
-        ),
-    );
+    const exitsOf = (task: string): ReadonlySet<string> =>
+      gateExits.get(task) ?? this.#downstream.get(task) ?? NO_TASKS;
+    const isTeardown = (task: string): boolean => this.#roles.get(task) === "teardown";
+
+    const leaves = new Set<string>();
+    const walked = new Set<string>();
+    const addFirstNonTeardownUpstream = (teardown: string): void => {
+      if (walked.has(teardown)) return;
+      walked.add(teardown);
+      for (const upstream of members) {
+        if (bodies.has(upstream) || !exitsOf(upstream).has(teardown)) continue;
+        if (isTeardown(upstream)) {
+          addFirstNonTeardownUpstream(upstream);
+        } else if (this.#roles.get(upstream) !== "setup") {
+          const followed = [...exitsOf(upstream)].some(
+            (other) => other !== teardown && members.has(other) && !isTeardown(other),
+          );
+          if (!followed) leaves.add(upstream);
+        }
+      }
+    };
+    for (const task of members) {
+      if (bodies.has(task) || [...exitsOf(task)].some((other) => members.has(other))) continue;
+      if (isTeardown(task)) addFirstNonTeardownUpstream(task);
+      else leaves.add(task);
+    }
+    return [...members].filter((task) => leaves.has(task));
   }
 
   /** Every task the group holds, nested groups included. */

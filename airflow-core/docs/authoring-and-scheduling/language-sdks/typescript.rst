@@ -431,7 +431,9 @@ not fail the Dag run unless ``onFailureFailDagrun`` is ``true``, and only a tear
 
 The Dag processor rejects a Dag in which a task after a setup, other than a teardown, uses a trigger rule other
 than ``all_success``, or in which a setup or teardown sits inside a loop. A setup or teardown cannot be mapped.
-A task group takes ``setup`` and ``teardown`` too, and prefixes their ids as it does for ``task``.
+A task group takes ``setup`` and ``teardown`` too, and prefixes their ids as it does for ``task``. A task that
+runs after a group, as in ``group.before(report)``, does not wait for the group's teardowns. It follows the
+last tasks of the group that are not teardowns, as in Python.
 
 A Python Dag with stub TaskHandler marks the roles in Python, with ``@setup`` and ``@teardown`` over
 ``@task.stub``. Its TypeScript handlers do not change.

@@ -66,6 +66,8 @@
 # - params: the `spec` of a Dag or a task may hold `params`, each a `value` or `required: true`, with an
 #   optional `description` and `schema` of JSON Schema keys. A task serializes the Dag's params with its
 #   own on top, and a Dag that is scheduled may not have a required one.
+# - map_index_template: the `spec` of a task may hold `map_index_template`, a Jinja template that
+#   Airflow renders into the label of a mapped task instance.
 # - extra_fields: the `spec` of a Dag may hold `owner_links`, `access_control`, `allowed_run_types` and
 #   `rerun_with_latest_version`, and the `spec` of a task `executor_config`. An `access_control` entry
 #   lists the permissions of each resource, which Python holds as a set.
@@ -120,7 +122,6 @@ dags:
           email_on_failure: false
           email_on_retry: false
           doc_md: extracts things
-          map_index_template: "{{ task.task_id }}"
           max_active_tis_per_dag: 3
           max_active_tis_per_dagrun: 4
       # Every value explicitly at its schema default, so all of them are omitted.
@@ -144,6 +145,15 @@ dags:
           do_xcom_push: true
           email_on_failure: true
           email_on_retry: true
+
+  # The label template of a mapped task instance, which Airflow renders and a language SDK may leave to
+  # the instance to set.
+  - dag_id: conformance_map_index_template
+    requires: [map_index_template]
+    tasks:
+      - task_id: label
+        spec:
+          map_index_template: "{{ task.task_id }}"
 
   # The @once preset, fail_fast, and a task feeding two downstreams. fail_fast is set here
   # rather than on conformance_cron, since Airflow only allows it when every task uses the
@@ -566,6 +576,79 @@ dags:
     order_edges:
       - [job, report]
 
+  # A setup that only feeds a teardown. Setup edges are never followed, so the group has no leaf and
+  # an edge out of it draws nothing.
+  - dag_id: conformance_setup_teardown_only
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    groups: [job]
+    tasks:
+      - task_id: seed
+      - task_id: create
+        group: job
+        role: setup
+      - task_id: delete
+        group: job
+        role: teardown
+        upstream: [job.create]
+      - task_id: report
+    order_edges:
+      - [seed, job]
+      - [job, report]
+
+  # Three work tasks before one teardown. w1 is followed by w3, so only w2 and w3 are leaves.
+  - dag_id: conformance_setup_teardown_parallel
+    requires: [setup_teardown]
+    spec:
+      schedule: "@once"
+    groups: [job]
+    tasks:
+      - task_id: create
+        group: job
+        role: setup
+      - task_id: w1
+        group: job
+        upstream: [job.create]
+      - task_id: w2
+        group: job
+        upstream: [job.create]
+      - task_id: w3
+        group: job
+        upstream: [job.w1]
+      - task_id: delete
+        group: job
+        role: teardown
+        upstream: [job.create, job.w1, job.w2, job.w3]
+      - task_id: report
+    order_edges:
+      - [job, report]
+
+  # A teardown after a loop that its group holds. The loop's gate is what the teardown follows, so the
+  # gate is the group's leaf.
+  - dag_id: conformance_setup_teardown_loop
+    requires: [setup_teardown, loops]
+    spec:
+      schedule: "@once"
+    groups: [outer, outer.poll]
+    tasks:
+      - task_id: create
+        group: outer
+        role: setup
+      - task_id: check
+        group: outer.poll
+        upstream: [outer.create]
+      - task_id: delete
+        group: outer
+        role: teardown
+        upstream: [outer.create]
+      - task_id: report
+    loops:
+      - group: outer.poll
+        max_iterations: 3
+    order_edges:
+      - [outer.poll, outer.delete]
+      - [outer, report]
 
   # One task with a retry policy and one without. Only the task with a policy writes has_retry_policy
   # in an SDK's serialization.

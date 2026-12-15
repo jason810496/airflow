@@ -51,6 +51,7 @@ interface TaskCase {
   readonly task_id: string;
   readonly group?: string;
   readonly upstream?: readonly string[];
+  readonly role?: "setup" | "teardown";
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
@@ -177,10 +178,14 @@ function buildDag(dagCase: DagCase): Dag {
     const label = `${dagCase.dag_id}.${qualifiedTaskId(task)}`;
     const spec = toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label) as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
-    factories.set(
-      qualifiedTaskId(task),
-      scope.task(task.task_id, async (_inputs: Record<string, TaskRef>) => undefined, spec),
-    );
+    const handler = async (_inputs: Record<string, TaskRef>) => undefined;
+    const declared =
+      task.role === "setup"
+        ? scope.setup(task.task_id, handler, spec)
+        : task.role === "teardown"
+          ? scope.teardown(task.task_id, handler, spec)
+          : scope.task(task.task_id, handler, spec);
+    factories.set(qualifiedTaskId(task), declared);
   }
   const refs = new Map<string, TaskRef>();
   const loopRefs = new Map<string, LoopRef>();
