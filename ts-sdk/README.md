@@ -76,6 +76,7 @@ The [TypeScript SDK guide][guide] covers:
 | Task inputs, options, order-only dependencies, task groups, task loops, branching, triggering another Dag | [Declaring a Dag in TypeScript][declaring-a-dag-in-typescript] |
 | `approval` and `hitl` tasks that wait for a person                                                        | [Human-in-the-loop tasks][human-in-the-loop-tasks]             |
 | `getContext()`, `getClient()` and the `TaskClient`                                                        | [Writing tasks][writing-tasks]                                 |
+| `ObjectStoragePath` and the storage package for S3, Google Cloud Storage and Azure                        | [Object storage][object-storage]                               |
 | Building a bundle with `airflow-ts-pack`                                                                  | [Building a bundle][building-a-bundle]                         |
 | Where to deploy a bundle, and the `NodeCoordinator` options                                               | [Deploying][deploying]                                         |
 | What a Dag declared in TypeScript cannot do yet                                                           | [Limitations][limitations]                                     |
@@ -86,6 +87,7 @@ See [`example/`](https://github.com/apache/airflow/tree/main/ts-sdk/example) for
 [declaring-a-dag-in-typescript]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#declaring-a-dag-in-typescript
 [human-in-the-loop-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#human-in-the-loop-tasks
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#writing-tasks
+[object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#object-storage
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#limitations
@@ -162,7 +164,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
 | capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
 | capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
-| capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
+| capability: `object-store` | MAY | ✓ | 3.5.0 | 1.1.0 | ObjectStoragePath; file built in, s3, memory, gs and abfs through @apache-airflow/ts-sdk-storage |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
 | **TaskInstance states** |  |  |  |  |  |
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

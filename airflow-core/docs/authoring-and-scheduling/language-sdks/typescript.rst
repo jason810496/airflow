@@ -1067,6 +1067,163 @@ Two behaviors to note:
 * ``[state_store] clear_on_success`` removes all of a task instance's state store keys when the task
   succeeds, the same as for Python tasks.
 
+.. _typescript-sdk/object-storage:
+
+Object storage
+--------------
+
+``ObjectStoragePath`` reads and writes files and objects, as Python's
+:ref:`ObjectStoragePath <concepts:objectstorage>` does. A path is ``scheme://[conn_id@]container/key``, where
+``conn_id`` is an Airflow connection. A path with no scheme must be absolute and means ``file``. Building a path
+does no I/O, so a Dag definition can build one:
+
+.. code-block:: typescript
+
+    import { Dag, ObjectStoragePath } from "@apache-airflow/ts-sdk";
+
+    const base = new ObjectStoragePath("s3://aws_default@airflow-tutorial-data/");
+
+    const dag = new Dag("air_quality", { schedule: "@daily", queue: "typescript" });
+
+    const save = dag.task("save", async (): Promise<ObjectStoragePath> => {
+      const path = base.join("air_quality.json");
+      await path.writeText(JSON.stringify({ pm25: 12 }));
+      return path;
+    });
+
+    save();
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Member
+     - Description
+   * - ``protocol``, ``connId``, ``container``, ``key``, ``storageOptions``
+     - The parts of the path. ``key`` has no leading slash. A ``file`` or ``memory`` path has no ``container``, and
+       its ``key`` is the whole path.
+   * - ``name``, ``parent``, ``join(...parts)``
+     - The last segment, the path one segment up, and the path below this one. A part of ``join`` must be relative
+       and cannot hold ``..``.
+   * - ``exists()``
+     - Whether the path exists. A missing path is ``false``, not an error.
+   * - ``stat()``
+     - A ``FileInfo`` with ``path``, ``size``, ``isDir`` and ``lastModified``.
+   * - ``iterdir()``
+     - An async iterable of the direct children, as paths on the same connection.
+   * - ``readText()``, ``writeText(text)``, ``readBytes()``, ``writeBytes(data)``
+     - The whole content, held in memory.
+   * - ``openRead()``, ``openWrite()``
+     - Web streams that move the content in chunks of at most 1 MiB. Use them for a large object. A write is
+       committed when its stream is closed.
+   * - ``mkdir({ existOk })``, ``unlink({ recursive })``
+     - Create or delete a directory. An object store has no directories, so ``mkdir`` does nothing there.
+   * - ``copy(dst)``, ``move(dst)``
+     - Copy or move to another path, which can be on another service or connection. Between two services the content
+       streams through the task. S3 has no rename, so a move there is a copy and a delete.
+
+A path that does not exist makes ``stat``, a read, ``unlink``, ``copy`` and ``move`` throw
+``StorageNotFoundError``. Any other failure throws ``StorageError``, whose ``code`` is ``AlreadyExists``,
+``PermissionDenied``, ``Unsupported``, ``InvalidConfig`` or ``Other``.
+
+.. code-block:: typescript
+
+    let size = 0;
+    for await (const chunk of await path.openRead()) size += chunk.length;
+
+Passing a path between tasks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A task that returns a path pushes the XCom a Python ``ObjectStoragePath`` pushes, and a path a Python task returned
+arrives in a TypeScript task as an ``ObjectStoragePath``. A path can also be an input of a task in a Dag definition,
+and a Python Dag can pass one to a stub task:
+
+.. code-block:: python
+
+    from airflow.sdk import ObjectStoragePath, task
+
+
+    @task.stub(queue="typescript")
+    def summarize(path: ObjectStoragePath): ...
+
+
+    summarize(ObjectStoragePath("s3://aws_default@airflow-tutorial-data/air_quality.json"))
+
+Pass the path as an argument of its own. A path inside a list or a dict is not accepted from a Python Dag.
+
+Storage services
+~~~~~~~~~~~~~~~~
+
+A ``file`` path needs nothing more. The other schemes are served by ``@apache-airflow/ts-sdk-storage``, which is
+built on `Apache OpenDAL <https://opendal.apache.org/>`__:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 45 35
+
+   * - Scheme
+     - Service
+     - Connection type
+   * - ``s3``, ``s3a``, ``s3n``
+     - Amazon S3 and stores with an S3 API
+     - ``aws``
+   * - ``gs``, ``gcs``
+     - Google Cloud Storage
+     - ``google_cloud_platform``
+   * - ``abfs``, ``abfss``
+     - Azure Data Lake Storage
+     - ``adls``, ``wasb``
+   * - ``memory``
+     - The memory of the task process, gone when the task ends
+     - none
+
+Install the package and the native ``opendal`` module next to the bundle on every worker. The Dag processor does not
+load them:
+
+.. code-block:: bash
+
+    npm install @apache-airflow/ts-sdk-storage opendal@0.49.13
+
+``airflow-ts-pack`` cannot bundle a native module, so it leaves ``opendal`` out. If the project that builds the bundle
+has the storage package installed, ``airflow-ts-pack`` bundles the package, prints the ``opendal`` install command,
+and only ``opendal`` has to be next to the bundle. Without the package, the first I/O call on an ``s3://`` path
+throws ``NoStorageBackendError``, which names the package.
+
+The storage package reads the connection as the Python provider does:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Service
+     - Connection fields used
+   * - S3
+     - ``login`` and ``password``, or ``aws_access_key_id`` and ``aws_secret_access_key`` in the extra, with
+       ``aws_session_token``, ``region_name``, ``endpoint_url`` and ``role_arn``. A path with no connection uses
+       the credentials OpenDAL finds in the environment.
+   * - Google Cloud Storage
+     - ``keyfile_dict`` or ``key_path``, ``is_anonymous``, ``scope`` and ``gcs.endpoint`` in the extra.
+   * - Azure Data Lake Storage
+     - ``tenant_id`` with ``login`` and ``password`` for a service principal, otherwise the account key or
+       ``sas_token``.
+
+``storageOptions`` are OpenDAL option names, such as ``endpoint`` or ``region``, and they override the connection.
+
+A connection field the package cannot map fails the call with an ``InvalidConfig`` error that names the field,
+so a setting is never dropped silently. Unsupported are the S3 ``profile_name``, SAML and web-identity role
+assumption, a custom signer, the Secret Manager keys of Google Cloud, and the ``adl``, ``az``, ``msgraph``,
+``sharepoint`` and ``sftp`` schemes. The `package README <https://github.com/apache/airflow/tree/main/ts-sdk/storage>`__
+lists every field. To serve another service, pass a ``StorageBackend`` to ``registerStorageBackend`` before the
+first call.
+
+Stopping a transfer
+~~~~~~~~~~~~~~~~~~~
+
+When Airflow stops the task or its ``executionTimeout`` passes, a read or write inside the task stops at the next
+chunk, and a write that was not closed commits nothing. A call that is already running inside OpenDAL cannot be
+interrupted. OpenDAL cannot cancel an S3 upload in parts either, so an aborted large write can leave an incomplete
+upload behind. Add a bucket lifecycle rule that aborts incomplete uploads.
+
 Logging
 -------
 
@@ -1118,6 +1275,9 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
    * - ``dict``
      - object
      - ``object``
+   * - ``ObjectStoragePath``
+     - object with a ``__classname__`` of ``airflow.sdk.io.path.ObjectStoragePath``
+     - ``ObjectStoragePath``, see :ref:`typescript-sdk/object-storage`
 
 .. note::
 
@@ -1175,6 +1335,9 @@ Building a bundle
 ``airflow-ts-pack``, shipped with the SDK, builds your entry module and everything it imports into a single
 file, ``bundle.min.mjs``. That file is all you deploy: it needs no ``node_modules`` and no separate metadata
 file, and Airflow refuses to run a bundle whose content was changed after it was built.
+
+The exception is :ref:`object storage <typescript-sdk/object-storage>` on a store other than ``file``, which needs
+the native ``opendal`` module in a ``node_modules`` next to the bundle.
 
 .. code-block:: bash
 

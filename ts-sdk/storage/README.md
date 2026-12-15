@@ -21,7 +21,9 @@
 
 Object storage backends for [`@apache-airflow/ts-sdk`](../README.md), built on
 [Apache OpenDAL](https://opendal.apache.org/). The SDK imports this package the first time an
-`ObjectStoragePath` uses a scheme that no backend serves. A `file://` path needs no package.
+`ObjectStoragePath` uses a scheme that no backend serves. A `file://` path needs no package. The
+[TypeScript SDK guide](https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#object-storage)
+shows how to use `ObjectStoragePath`.
 
 ## Installation
 

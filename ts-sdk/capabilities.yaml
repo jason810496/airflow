@@ -113,8 +113,10 @@ capabilities:
     supported: false
     note: "no task-facing asset-event API yet"
   object-store:
-    supported: false
-    note: "no object-storage API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "ObjectStoragePath; file built in, s3, memory, gs and abfs through @apache-airflow/ts-sdk-storage"
   listeners:
     supported: false
     note: "no hook into the Python listener API, so a task emits no OpenLineage facets of its own"

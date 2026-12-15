@@ -1264,6 +1264,7 @@ OpenAI
 openai
 openapi
 opencypher
+OpenDAL
 openfaas
 OpenID
 openjdk

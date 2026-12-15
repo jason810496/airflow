@@ -793,7 +793,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``object-store`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``listeners`` (MAY)
      - ✗
      - ✗
