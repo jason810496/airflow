@@ -136,7 +136,6 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.Label(text).On(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-group` | MAY † | ✓ | 3.4.0 | 1.0.0 | DagRef.TaskGroup |
-| capability: `task-loops` | MAY † | ✗ | – | – |  |
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun |
@@ -147,12 +146,14 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `asset-definition` | MAY † | ✗ | – | – |  |
 | capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
+| capability: `task-loops` | MAY † | ✗ | – | – |  |
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
 | capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
+| capability: `task-loops` | MAY | ✗ | – | – |  |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | **Task runtime** |  |  |  |  |  |

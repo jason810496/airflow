@@ -531,10 +531,6 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
 ``task-group`` (MAY †)
     Tasks can be organised into task groups.
 
-``task-loops`` (MAY †)
-    A task group can be repeated at runtime, the equivalent of Python's ``@task_group``
-    with ``.loop()``, bounded by ``max_iterations`` and an optional ``until`` condition.
-
 ``if-else-branching`` (SHOULD †)
     A task can decide between two downstream paths and skip the one not taken.
 
@@ -596,6 +592,39 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
 ``mapped-tasks`` (MAY)
     A task can be expanded at runtime via dynamic task mapping, and each mapped instance
     receives its own arguments.
+
+``task-loops`` (MAY)
+    A task group can be repeated at runtime, the equivalent of Python's ``@task_group``
+    with ``.loop()``, bounded by ``max_iterations`` and an optional ``until`` condition.
+    Core creates every iteration, so an SDK never counts iterations or creates an instance.
+    The decisions are in `ADR-0017 <../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md>`__.
+
+    In both authoring modes a task of the loop body:
+
+    1. Reads the loop context from ``TIRunContext.loop``, which is absent outside a loop.
+    2. Reads the previous iteration's result with the existing XCom calls and
+       ``previous_iteration`` set to true.
+    3. Reads every iteration of a loop task as a sequence, ordered by iteration. A read of a loop
+       task from outside its loop is always that sequence, and core delivers it as a ``sequence``
+       argument binding.
+
+    In a Python Dag with a stub TaskHandler the loop and its gate are Python, so the SDK runs
+    the body handlers only. In a Dag definition the SDK also:
+
+    1. Emits the loop as a task group with a ``loop`` object holding ``max_iterations``,
+       ``has_until``, ``terminal_task_id`` and ``gate_task_id``, and orders the gate after the
+       terminal task. The gate is a task directly in that group, with ``task_type`` set to
+       ``LoopGateOperator``.
+    2. Runs the gate. When ``has_until`` is true, it runs the author's callable on the terminal
+       task's result for this iteration. When it is false, it runs no callable and decides
+       ``stop`` as ``index >= max_iterations``.
+    3. Sends ``{stop, reason}`` on ``SucceedTask.loop_decision``. A decision to continue at
+       ``max_iterations`` fails the gate without a retry, and the decision is sent on
+       ``TaskState.loop_decision``.
+
+    Core checks what the SDK sends. The Dag processor validates the loop and rewires the edges
+    that leave its body, core rechecks the decision at ``max_iterations``, and the supervisor
+    masks the reason and cuts it to 512 bytes.
 
 ``asset-inlets-outlets`` (MAY)
     A task's asset inlets and outlets are honored, so a successful task emits events for its

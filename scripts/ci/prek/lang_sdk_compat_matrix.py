@@ -113,7 +113,6 @@ CAPABILITY_DIMENSIONS: list[Capability] = [
     Capability("edge-labels", "MAY", "dag-definition", True),
     Capability("taskflow-dependencies", "MUST", "dag-definition", True),
     Capability("task-group", "MAY", "dag-definition", True),
-    Capability("task-loops", "MAY", "dag-definition", True),
     Capability("if-else-branching", "SHOULD", "dag-definition", True),
     Capability("switch-case-branching", "SHOULD", "dag-definition", True),
     Capability("trigger-dag-run", "MAY", "dag-definition", True),
@@ -126,6 +125,7 @@ CAPABILITY_DIMENSIONS: list[Capability] = [
     Capability("mixed-lang-stub-target", "MUST", "stub-task-handler", False),
     Capability("taskflow-binding", "MUST", "stub-task-handler", False),
     Capability("mapped-tasks", "MAY", "shared", True),
+    Capability("task-loops", "MAY", "shared", True),
     Capability("asset-inlets-outlets", "MAY", "shared", True),
     Capability("task-callbacks", "MAY", "shared", True),
 ]

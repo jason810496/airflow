@@ -155,7 +155,10 @@ capabilities:
     sdk_version: "1.0.0"
     note: "DagRef.TaskGroup"
   task-loops:
-    supported: false
+    dag-definition:
+      supported: false
+    stub-task-handler:
+      supported: false
   if-else-branching:
     supported: true
     since: "3.4.0"

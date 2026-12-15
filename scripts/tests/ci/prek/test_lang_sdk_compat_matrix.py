@@ -124,16 +124,20 @@ class TestParseCapabilities:
         ):
             matrix.parse_capabilities(doc, source="test")
 
-    def test_shared_capability_missing_a_mode_raises(self, capabilities_doc):
+    @pytest.mark.parametrize("name", ["mapped-tasks", "task-loops"])
+    def test_shared_capability_missing_a_mode_raises(self, name, capabilities_doc):
         doc = capabilities_doc()
-        del doc["capabilities"]["mapped-tasks"][matrix.STUB_TASK_HANDLER_MODE]
-        with pytest.raises(matrix.CapabilitiesError, match="capabilities.mapped-tasks keys mismatch"):
+        del doc["capabilities"][name][matrix.STUB_TASK_HANDLER_MODE]
+        with pytest.raises(matrix.CapabilitiesError, match=f"capabilities.{name} keys mismatch"):
             matrix.parse_capabilities(doc, source="test")
 
-    def test_shared_capability_declared_as_a_single_entry_raises(self, capabilities_doc, capabilities_entry):
+    @pytest.mark.parametrize("name", ["mapped-tasks", "task-loops"])
+    def test_shared_capability_declared_as_a_single_entry_raises(
+        self, name, capabilities_doc, capabilities_entry
+    ):
         doc = capabilities_doc()
-        doc["capabilities"]["mapped-tasks"] = capabilities_entry(True, since="3.3")
-        with pytest.raises(matrix.CapabilitiesError, match="capabilities.mapped-tasks keys mismatch"):
+        doc["capabilities"][name] = capabilities_entry(True, since="3.3")
+        with pytest.raises(matrix.CapabilitiesError, match=f"capabilities.{name} keys mismatch"):
             matrix.parse_capabilities(doc, source="test")
 
     def test_invalid_shared_mode_entry_raises(self, capabilities_doc, capabilities_entry):
@@ -147,16 +151,15 @@ class TestParseCapabilities:
         ):
             matrix.parse_capabilities(doc, source="test")
 
+    @pytest.mark.parametrize("name", ["mapped-tasks", "task-loops"])
     def test_shared_capability_dag_definition_mode_is_gated(
-        self, capabilities_doc_without_dag_definition, capabilities_entry
+        self, name, capabilities_doc_without_dag_definition, capabilities_entry
     ):
-        # Everything gated is off except the Dag-definition side of mapped-tasks, so the
-        # error names that one shared capability and nothing else.
+        # Everything gated is off except the Dag-definition side of one shared capability, so the
+        # error names that capability and nothing else.
         doc = capabilities_doc_without_dag_definition()
-        doc["capabilities"]["mapped-tasks"][matrix.DAG_DEFINITION_MODE] = capabilities_entry(
-            True, since="3.3"
-        )
-        with pytest.raises(matrix.CapabilitiesError, match="cannot be supported.*: mapped-tasks$"):
+        doc["capabilities"][name][matrix.DAG_DEFINITION_MODE] = capabilities_entry(True, since="3.3")
+        with pytest.raises(matrix.CapabilitiesError, match=f"cannot be supported.*: {name}$"):
             matrix.parse_capabilities(doc, source="test")
 
     def test_shared_capability_stub_task_handler_mode_is_not_gated(
@@ -266,6 +269,7 @@ class TestRenderMarkdownTable:
             "mixed-lang-stub-target",
             "taskflow-binding",
             "mapped-tasks",
+            "task-loops",
             "asset-inlets-outlets",
             "task-callbacks",
         ]
@@ -280,6 +284,15 @@ class TestRenderMarkdownTable:
         rendered = "".join(matrix.render_markdown_table(matrix.parse_capabilities(doc, source="test")))
         assert f"| capability: `mapped-tasks` | MAY † | {matrix.UNSUPPORTED_MARK} |" in rendered
         assert f"| capability: `mapped-tasks` | MAY | {matrix.SUPPORTED_MARK} | 3.3 |" in rendered
+
+    def test_task_loops_renders_in_both_authoring_modes(self, capabilities_doc, capabilities_entry):
+        doc = capabilities_doc()
+        doc["capabilities"]["task-loops"][matrix.DAG_DEFINITION_MODE] = capabilities_entry(
+            False, note="no loop API"
+        )
+        rendered = "".join(matrix.render_markdown_table(matrix.parse_capabilities(doc, source="test")))
+        assert f"| capability: `task-loops` | MAY † | {matrix.UNSUPPORTED_MARK} |" in rendered
+        assert f"| capability: `task-loops` | MAY | {matrix.SUPPORTED_MARK} | 3.3 |" in rendered
 
     def test_supported_and_unsupported_marks(self, capabilities_doc, capabilities_entry):
         doc = capabilities_doc()

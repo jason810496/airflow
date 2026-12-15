@@ -159,10 +159,16 @@ capabilities:
     sdk_version: "1.0.0"
     note: "dag.taskGroup"
   task-loops:
-    supported: true
-    since: "3.5.0"
-    sdk_version: "1.1.0"
-    note: "taskGroup(...).loop"
+    dag-definition:
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "taskGroup(...).loop"
+    stub-task-handler:
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "getLoop() in a stub handler"
   if-else-branching:
     supported: true
     since: "3.4.0"
