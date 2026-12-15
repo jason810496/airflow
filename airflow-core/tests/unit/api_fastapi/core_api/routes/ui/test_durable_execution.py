@@ -59,6 +59,98 @@ RECORD = {
 }
 
 
+# Tries as a Lang SDK writes them: JavaScript ISO timestamps with milliseconds, JSON numbers, and
+# previous_external_id only on a try that replaced or resumed another job.
+LANG_SDK_TRIES = [
+    pytest.param(
+        {
+            "try_number": 1,
+            "decision": "submitted",
+            "external_id": "jr_8f3a",
+            "status": None,
+            "submitted_at": "2026-12-01T09:30:15.123Z",
+            "saved_seconds": None,
+        },
+        "2026-12-01T09:30:15.123000Z",
+        id="submitted",
+    ),
+    pytest.param(
+        {
+            "try_number": 2,
+            "decision": "resubmitted",
+            "external_id": {"jobRunId": "jr_9c1d", "region": "eu-west-1"},
+            "status": None,
+            "submitted_at": "2026-12-01T09:45:00.000Z",
+            "saved_seconds": None,
+            "previous_external_id": "jr_8f3a",
+        },
+        "2026-12-01T09:45:00Z",
+        id="resubmitted-with-object-id",
+    ),
+    pytest.param(
+        {
+            "try_number": 3,
+            "decision": "reconnected",
+            "external_id": "jr_9c1d",
+            "status": "running",
+            "submitted_at": "2026-12-01T09:45:00.000Z",
+            "saved_seconds": None,
+        },
+        "2026-12-01T09:45:00Z",
+        id="reconnected-running",
+    ),
+    pytest.param(
+        {
+            "try_number": 3,
+            "decision": "reconnected",
+            "external_id": "jr_9c1d",
+            "status": "success",
+            "submitted_at": "2026-12-01T09:45:00.000Z",
+            "saved_seconds": 1200,
+        },
+        "2026-12-01T09:45:00Z",
+        id="reconnected-success",
+    ),
+    pytest.param(
+        {
+            "try_number": 2,
+            "decision": "reconnected",
+            "external_id": "jr_9c1d",
+            "status": "failed",
+            "submitted_at": None,
+            "saved_seconds": None,
+        },
+        None,
+        id="reconnected-failed-without-submit-time",
+    ),
+    pytest.param(
+        {
+            "try_number": 2,
+            "decision": "already_succeeded",
+            "external_id": 0,
+            "status": "success",
+            "submitted_at": None,
+            "saved_seconds": None,
+        },
+        None,
+        id="already-succeeded-with-numeric-id-zero",
+    ),
+    pytest.param(
+        {
+            "try_number": 2,
+            "decision": "resumed",
+            "external_id": 7,
+            "status": "success",
+            "submitted_at": None,
+            "saved_seconds": None,
+            "previous_external_id": 0,
+        },
+        None,
+        id="resumed-from-numeric-id-zero",
+    ),
+]
+
+
 class TestGetDurableExecution:
     @pytest.fixture(autouse=True)
     def setup(self, dag_maker, session):
@@ -111,6 +203,53 @@ class TestGetDurableExecution:
 
         assert response.status_code == 200
         assert [(t["try_number"], t["decision"]) for t in response.json()["tries"]] == [(3, "resumed")]
+
+    @pytest.mark.parametrize(("lang_sdk_try", "submitted_at"), LANG_SDK_TRIES)
+    def test_record_written_by_a_lang_sdk(self, test_client, lang_sdk_try, submitted_at):
+        self._store("__airflow_durable__", {"tries": [lang_sdk_try]})
+
+        response = test_client.get(URL)
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "tries": [{"previous_external_id": None, **lang_sdk_try, "submitted_at": submitted_at}],
+        }
+
+    def test_lists_every_try_of_a_lang_sdk_record_in_order(self, test_client):
+        tries = [param.values[0] for param in LANG_SDK_TRIES[:3]]
+        self._store("__airflow_durable__", {"tries": tries})
+
+        response = test_client.get(URL)
+
+        assert [(t["try_number"], t["decision"]) for t in response.json()["tries"]] == [
+            (1, "submitted"),
+            (2, "resubmitted"),
+            (3, "reconnected"),
+        ]
+
+    @pytest.mark.parametrize(
+        "missing_key", ["try_number", "decision", "external_id", "status", "saved_seconds"]
+    )
+    def test_drops_a_try_missing_a_required_key(self, test_client, missing_key):
+        complete = LANG_SDK_TRIES[0].values[0]
+        incomplete = {k: v for k, v in {**complete, "try_number": 2}.items() if k != missing_key}
+        self._store("__airflow_durable__", {"tries": [complete, incomplete]})
+
+        response = test_client.get(URL)
+
+        assert response.status_code == 200
+        assert [t["try_number"] for t in response.json()["tries"]] == [1]
+
+    @pytest.mark.parametrize("optional_key", ["submitted_at", "previous_external_id"])
+    def test_keeps_a_try_missing_an_optional_key(self, test_client, optional_key):
+        complete = LANG_SDK_TRIES[1].values[0]
+        incomplete = {k: v for k, v in {**complete, "try_number": 3}.items() if k != optional_key}
+        self._store("__airflow_durable__", {"tries": [complete, incomplete]})
+
+        response = test_client.get(URL)
+
+        assert response.status_code == 200
+        assert [t["try_number"] for t in response.json()["tries"]] == [2, 3]
 
     def test_returns_empty_when_task_not_durable(self, test_client):
         self._store("job_id", "job-1")

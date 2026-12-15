@@ -145,6 +145,10 @@ existing job on retry instead of submitting a new one.
 
 For more details and a working example, see :class:`~airflow.sdk.ResumableJobMixin`.
 
+When a retry reconnects to a running job, takes the result of a finished one, or resumes a failed one,
+the task logs page shows a banner saying so. A task written in a language SDK shows the same banner
+when it uses that SDK's resumable job helper.
+
 **Retries resume, clearing starts over**
 
 A retry keeps the task's ``task_state_store`` entries, which is what makes crash recovery work: the

@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -689,6 +691,48 @@ class TestResumeRaised:
         called_names = [call.args[0] for call in mock_incr.call_args_list]
         assert "resumable_job.resume_reply_lost" in called_names
         assert "resumable_job.terminal_resubmit" not in called_names
+
+
+# The record is also written by the TypeScript, Go and Java SDKs, and the logs banner reads it.
+# airflow-core's test_durable_execution.py pins the same key sets from the reading side.
+DURABLE_TRY_KEYS = {"try_number", "decision", "external_id", "status", "submitted_at", "saved_seconds"}
+
+
+class TestDurableRecordContract:
+    @pytest.mark.parametrize(
+        ("stored_status", "resumed_id", "decision", "status", "previous_external_id"),
+        [
+            pytest.param(None, None, "submitted", None, None, id="submitted"),
+            pytest.param("FAILED", None, "resubmitted", None, "job-000", id="resubmitted"),
+            pytest.param("RUNNING", None, "reconnected", "running", None, id="reconnected"),
+            pytest.param("SUCCEEDED", None, "already_succeeded", "success", None, id="already_succeeded"),
+            pytest.param("FAILED", "job-000-repair", "resumed", "success", "job-000", id="resumed"),
+        ],
+    )
+    def test_every_recorded_try_has_the_keys_the_banner_reads(
+        self, stored_status, resumed_id, decision, status, previous_external_id
+    ):
+        op = ResumingOperator(task_id="t", resumed_id=resumed_id)
+        ti = FakeTI()
+        ti.try_number = 2
+        task_state = FakeTaskState({"test_job_id": "job-000"} if stored_status else None)
+        if stored_status:
+            op._status_map["job-000"] = stored_status
+
+        with time_machine.travel("2026-11-10 10:00:00+00:00", tick=False):
+            op.execute_resumable({"task_state_store": task_state, "ti": ti})
+
+        record = task_state.get(DURABLE_RECORD_KEY)
+        (recorded,) = record["tries"]
+        assert set(recorded) == DURABLE_TRY_KEYS | (
+            {"previous_external_id"} if previous_external_id else set()
+        )
+        assert (recorded["try_number"], recorded["decision"], recorded["status"]) == (2, decision, status)
+        assert recorded.get("previous_external_id") == previous_external_id
+        assert recorded["saved_seconds"] is None
+        if recorded["submitted_at"] is not None:
+            assert datetime.fromisoformat(recorded["submitted_at"]).utcoffset() is not None
+        assert json.loads(json.dumps(record)) == record
 
 
 class TestNoneExternalId:
