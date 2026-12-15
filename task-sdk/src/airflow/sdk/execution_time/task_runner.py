@@ -177,6 +177,7 @@ from airflow.sdk.execution_time.email_backend import (
 )
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.loop import LoopContextAccessor
+from airflow.sdk.execution_time.provider_operator import ProviderOperatorError, build_provider_operator
 from airflow.sdk.execution_time.sentry import Sentry
 from airflow.sdk.execution_time.tracing import detail_span
 from airflow.sdk.execution_time.xcom import XCom
@@ -196,7 +197,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
     from airflow.dag_processing.dagbag import BundleDagBag
-    from airflow.sdk.api.datamodels._generated import BundleInfo
+    from airflow.sdk.api.datamodels._generated import BundleInfo, TIProviderOperator
     from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions.context import Context
@@ -1933,12 +1934,42 @@ def _fail_lang_sdk_task(what: StartupDetails, coordinator_classpath: str, log: L
         queue=what.ti.queue,
         path=what.dag_rel_path,
     )
+    _fail_task_at_startup(log)
+
+
+def _fail_task_at_startup(log: Logger) -> NoReturn:
+    """Report the task as failed to the supervisor, which does not retry it, and stop the worker."""
     try:
         SUPERVISOR_COMMS.send(TaskState(state=TaskInstanceState.FAILED, end_date=datetime.now(tz=UTC)))
     except Exception:
         log.exception("Failed to report terminal task state to supervisor", state=TaskInstanceState.FAILED)
         sys.exit(1)
     sys.exit(0)
+
+
+def _build_provider_task(
+    what: StartupDetails, provider_operator: TIProviderOperator, dag_absolute_path: str, log: Logger
+) -> BaseOperator:
+    """Build the Python operator of a native Lang-SDK Dag's task, or fail the task without retries."""
+    try:
+        task = build_provider_operator(
+            provider_operator,
+            dag_id=what.ti.dag_id,
+            task_id=what.ti.task_id,
+            fileloc=dag_absolute_path,
+            execution_timeout=what.ti_context.execution_timeout,
+        )
+    except ProviderOperatorError as exc:
+        log.error(
+            "Cannot build the provider operator of this task: %s",
+            exc,
+            dag_id=what.ti.dag_id,
+            task_id=what.ti.task_id,
+            classpath=provider_operator.classpath,
+        )
+        _fail_task_at_startup(log)
+    log.info("Built provider operator from the run context", classpath=provider_operator.classpath)
+    return task
 
 
 def check_xcom_backend_supports_loops(dag) -> None:
@@ -1988,6 +2019,21 @@ def load_dag_task(
     return task
 
 
+def _build_runtime_ti(
+    what: StartupDetails, task: BaseOperator | MappedOperator, bundle_instance: BaseDagBundle
+) -> RuntimeTaskInstance:
+    return RuntimeTaskInstance.model_construct(
+        **what.ti.model_dump(exclude_unset=True),
+        task=task,
+        bundle_instance=bundle_instance,
+        _ti_context_from_server=what.ti_context,
+        max_tries=what.ti_context.max_tries,
+        start_date=what.start_date,
+        state=TaskInstanceState.RUNNING,
+        sentry_integration=what.sentry_integration,
+    )
+
+
 @detail_span("parse")
 def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
     bundle_info = what.bundle_info
@@ -1997,7 +2043,10 @@ def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
 
     dag_absolute_path = os.fspath(Path(bundle_instance.path, what.dag_rel_path))
     if (importer := _find_native_dag_importer(dag_absolute_path, bundle_info.name)) is not None:
-        _fail_lang_sdk_task(what, importer.coordinator_classpath, log)
+        if (provider_operator := what.ti_context.provider_operator) is None:
+            _fail_lang_sdk_task(what, importer.coordinator_classpath, log)
+        provider_task = _build_provider_task(what, provider_operator, dag_absolute_path, log)
+        return _build_runtime_ti(what, provider_task, bundle_instance)
 
     dag_file_parse_start = time.monotonic()
     bag = parse_bundle_dag_file(dag_absolute_path, bundle_instance.path, bundle_info.name)
@@ -2056,16 +2105,7 @@ def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
         bundle_prepare_ms=bundle_prepare_ms,
         dag_file_parse_ms=dag_file_parse_ms,
     )
-    return RuntimeTaskInstance.model_construct(
-        **what.ti.model_dump(exclude_unset=True),
-        task=task,
-        bundle_instance=bundle_instance,
-        _ti_context_from_server=what.ti_context,
-        max_tries=what.ti_context.max_tries,
-        start_date=what.start_date,
-        state=TaskInstanceState.RUNNING,
-        sentry_integration=what.sentry_integration,
-    )
+    return _build_runtime_ti(what, task, bundle_instance)
 
 
 # This global variable will be used by Connection/Variable/XCom classes, or other parts of the task's execution,

@@ -83,6 +83,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TIProviderOperator,
     TIRunContext,
 )
 from airflow.sdk.bases.operator import ExecutorSafeguard
@@ -1182,6 +1183,157 @@ def test_parse_fails_a_task_of_a_native_dag_without_retries(
         task_id="a",
         queue="default",
         path="dag.native",
+    )
+
+
+class ProviderEchoOperator(BaseOperator):
+    """A provider operator of a native Dag: it returns its rendered ``text`` and ``note``."""
+
+    template_fields = ("text", "note")
+
+    def __init__(self, *, text: str, note: str = "", **kwargs):
+        super().__init__(**kwargs)
+        self.text = text
+        self.note = note
+
+    def execute(self, context):
+        return f"{self.text}:{self.note}"
+
+
+def _provider_operator(
+    classpath: str = f"{__name__}.ProviderEchoOperator", **bindings: dict
+) -> TIProviderOperator:
+    return TIProviderOperator.model_validate(
+        {
+            "classpath": classpath,
+            "kwargs": [{"name": name, **binding} for name, binding in bindings.items()],
+            "downstream_task_ids": {"produce": ["a"], "a": []},
+        }
+    )
+
+
+@patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+def test_parse_builds_the_provider_operator_of_a_native_dag(
+    mock_bag, native_dag_startup, mock_supervisor_comms
+):
+    native_dag_startup.ti_context.provider_operator = _provider_operator(
+        text={"kind": "literal", "value": "hello"}
+    )
+    native_dag_startup.ti_context.execution_timeout = 30.0
+    log = mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+
+    ti = parse(native_dag_startup, log)
+
+    mock_bag.assert_not_called()
+    mock_supervisor_comms.send.assert_not_called()
+    assert isinstance(ti.task, ProviderEchoOperator)
+    assert ti.task.is_stub is False
+    assert (ti.dag_id, ti.task_id, ti.task.text) == ("native_dag", "a", "hello")
+    assert ti.task.execution_timeout == timedelta(seconds=30)
+    assert ti.task.dag.task_dict.keys() == {"produce", "a"}
+    assert ti.state == TaskInstanceState.RUNNING
+    assert ti._ti_context_from_server is native_dag_startup.ti_context
+    log.info.assert_called_once_with(
+        "Built provider operator from the run context", classpath=f"{__name__}.ProviderEchoOperator"
+    )
+
+
+@patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+def test_parse_fails_a_native_dag_task_without_retries_when_its_operator_cannot_be_built(
+    mock_bag, native_dag_startup, mock_supervisor_comms, time_machine
+):
+    instant = timezone.datetime(2024, 11, 22)
+    time_machine.move_to(instant, tick=False)
+    native_dag_startup.ti_context.provider_operator = _provider_operator(
+        classpath="airflow.providers.not_installed.operators.thing.ThingOperator"
+    )
+    log = mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+
+    with pytest.raises(SystemExit) as ctx:
+        parse(native_dag_startup, log)
+
+    assert ctx.value.code == 0
+    mock_bag.assert_not_called()
+    mock_supervisor_comms.send.assert_called_once_with(
+        TaskState(state=TaskInstanceState.FAILED, end_date=instant)
+    )
+    log.error.assert_called_once()
+    assert "is the provider that has it installed" in str(log.error.call_args.args[1])
+    assert log.error.call_args.kwargs["task_id"] == "a"
+
+
+@patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+def test_parse_fails_a_native_dag_task_without_retries_when_its_provider_module_raises_on_import(
+    mock_bag, native_dag_startup, mock_supervisor_comms, time_machine, tmp_path, monkeypatch
+):
+    instant = timezone.datetime(2024, 11, 22)
+    time_machine.move_to(instant, tick=False)
+    (tmp_path / "broken_provider_module.py").write_text("raise RuntimeError('built for another Airflow')")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    native_dag_startup.ti_context.provider_operator = _provider_operator(
+        classpath="broken_provider_module.BrokenOperator"
+    )
+    log = mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+
+    with pytest.raises(SystemExit) as ctx:
+        parse(native_dag_startup, log)
+
+    assert ctx.value.code == 0
+    mock_supervisor_comms.send.assert_called_once_with(
+        TaskState(state=TaskInstanceState.FAILED, end_date=instant)
+    )
+    assert "RuntimeError: built for another Airflow" in str(log.error.call_args.args[1])
+    assert log.error.call_args.kwargs["classpath"] == "broken_provider_module.BrokenOperator"
+
+
+@patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+def test_parse_still_fails_a_native_dag_task_that_has_no_provider_operator(
+    mock_bag, native_dag_startup, mock_supervisor_comms
+):
+    assert native_dag_startup.ti_context.provider_operator is None
+    log = mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+
+    with pytest.raises(SystemExit):
+        parse(native_dag_startup, log)
+
+    assert log.error.call_args.args[1] == "NativeCoordinator"
+
+
+@patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+def test_a_provider_operator_of_a_native_dag_runs_as_a_python_operator(
+    mock_bag, native_dag_startup, mock_supervisor_comms
+):
+    """Templates render, the upstream task's result is pulled, and the return value is pushed."""
+    native_dag_startup.ti_context.provider_operator = _provider_operator(
+        text={"kind": "xcom", "task_id": "produce"},
+        note={"kind": "literal", "value": "run {{ run_id }}"},
+    )
+
+    def send(*args, **kwargs):
+        msg = kwargs.get("msg") or args[0]
+        if isinstance(msg, GetXCom):
+            assert msg.task_id == "produce"
+            return XComResult(key="return_value", value="upstream")
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = send
+    ti = parse(native_dag_startup, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    run(ti, context=ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    assert ti.state == TaskInstanceState.SUCCESS
+    mock_supervisor_comms.send.assert_any_call(
+        msg=SetRenderedFields(rendered_fields={"text": "upstream", "note": "run test_run"}),
+    )
+    mock_supervisor_comms.send.assert_any_call(
+        SetXCom(
+            key="return_value",
+            value="upstream:run test_run",
+            dag_id="native_dag",
+            run_id="c",
+            task_id="a",
+            map_index=-1,
+        )
     )
 
 
