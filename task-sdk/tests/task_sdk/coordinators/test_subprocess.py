@@ -47,6 +47,7 @@ from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
 from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
+    LoopContext,
     TaskArgBinding,
     TaskInstance,
     TaskInstanceState,
@@ -1469,6 +1470,63 @@ class TestPopenActivitySubprocessExecutionTimeout:
         assert mock_kill.called is killed
 
 
+class TestPopenActivitySubprocessLoopContext:
+    """A loop's context reaches the runtime of a stub task as the API server sent it."""
+
+    @pytest.fixture
+    def proc(self):
+        proc = _PopenActivitySubprocess(
+            process_log=structlog.get_logger(logger_name="task"),
+            id=uuid7(),
+            pid=12345,
+            stdin=MagicMock(spec=socket.socket),
+            process=MagicMock(spec=ProcessTracker),
+            client=MagicMock(spec=Client),
+            comm_server=MagicMock(spec=socket.socket),
+            logs_server=MagicMock(spec=socket.socket),
+        )
+        yield proc
+        proc.selector.close()
+
+    @pytest.fixture
+    def ti_context(self, make_ti_context) -> TIRunContext:
+        loop = LoopContext(
+            node_id="refine",
+            index=2,
+            max_iterations=4,
+            terminal_task_id="refine.evaluate",
+            terminal_is_mapped=False,
+            region_id=uuid7(),
+            trajectory=1,
+        )
+        draft = TaskArgBinding.model_validate(
+            {"name": "draft", "kind": "xcom", "task_id": "refine.draft", "value_schema": {}}
+        )
+        return make_ti_context().model_copy(update={"loop": loop, "arg_bindings": [draft]})
+
+    def test_prepared_context_keeps_the_loop(self, proc, ti_context):
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is not None
+        assert prepared.loop == ti_context.loop
+        assert prepared.arg_bindings == ti_context.arg_bindings
+
+    @patch.object(_PopenActivitySubprocess, "send_msg", autospec=True)
+    def test_startup_details_carry_the_loop(self, mock_send_msg, proc, ti_context):
+        proc.client.task_instances.start.return_value = ti_context
+
+        proc._on_child_started(
+            ti=_make_ti(),
+            dag_rel_path="d.py",
+            bundle_info=BundleInfo(name="my-bundle", version=None),
+            sentry_integration="",
+        )
+
+        startup = mock_send_msg.call_args.args[1]
+        assert startup.ti_context.loop == ti_context.loop
+        assert startup.ti_context.arg_bindings == ti_context.arg_bindings
+
+
 class TestPopenActivitySubprocessParams:
     @pytest.fixture
     def proc(self):
@@ -1986,6 +2044,35 @@ class TestPopenActivitySubprocessXComBackend:
             GetXCom(key="summary", dag_id="tutorial_dag", run_id="run_1", task_id="task_1"), log, 1
         )
 
+        assert _sent_body(proc).get("value") == expected
+
+    @pytest.mark.parametrize(
+        ("xcom", "expected"),
+        [
+            pytest.param(_RefXCom, serialize((12, 3402.0)), id="loaded"),
+            pytest.param(BaseXCom, "ref://task_1/None/summary", id="default-backend"),
+        ],
+    )
+    def test_get_xcom_of_the_previous_iteration_keeps_the_flag_and_loads_through_the_backend(
+        self, make_proc, xcom, expected
+    ):
+        _RefXCom.stored["ref://task_1/None/summary"] = (12, 3402.0)
+        api = _FakeApi(_STORED_SUMMARY)
+        proc = make_proc(xcom, api)
+
+        proc._handle_request(
+            GetXCom(
+                key="summary",
+                dag_id="tutorial_dag",
+                run_id="run_1",
+                task_id="task_1",
+                previous_iteration=True,
+            ),
+            log,
+            1,
+        )
+
+        assert api.queries == ["previous_iteration=true"]
         assert _sent_body(proc).get("value") == expected
 
     def test_get_xcom_missing_reads_the_slice_and_sends_none(self, make_proc):

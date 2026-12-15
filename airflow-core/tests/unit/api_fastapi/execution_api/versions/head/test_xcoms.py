@@ -53,7 +53,7 @@ from airflow.models.xcom import (
 )
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import task_group
+from airflow.sdk import task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import SyncCallback
 from airflow.sdk.serde import deserialize, serialize
@@ -171,6 +171,63 @@ def test_previous_iteration_of_the_first_pass_finds_nothing(client, loop_xcoms, 
     )
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("reader_task_id", ["body.draft", "body.refine"])
+def test_previous_iteration_read_by_stub_task_token(
+    client, dag_maker, session, authenticate_as, reader_task_id
+):
+    @task.stub
+    def draft(): ...
+
+    @task.stub
+    def refine(seed: dict): ...
+
+    @task_group
+    def body():
+        refine(draft())
+
+    with dag_maker(serialized=True) as dag:
+        loop = create_loop(body, max_iterations=3)
+    dr = dag_maker.create_dagrun()
+    region = DynamicRegion.get_or_create(dag_id=dr.dag_id, run_id=dr.run_id, node_id="body", session=session)
+    session.add(region)
+    session.flush()
+    current = {ti.task_id: ti for ti in dr.task_instances if ti.task_id in {"body.draft", "body.refine"}}
+    assert all(ti.is_stub for ti in current.values())
+    first_pass = {}
+    for task_id, ti in current.items():
+        ti.region_id, ti.region_index = region.id, 2
+        first_pass[task_id] = TaskInstance(
+            task=dag.get_task(task_id), run_id=dr.run_id, dag_version_id=ti.dag_version_id
+        )
+        first_pass[task_id].region_id, first_pass[task_id].region_index = region.id, 1
+        session.add(first_pass[task_id])
+    session.flush()
+    XComModel.set_for_attempt(
+        task_instance_id=first_pass[loop.terminal_task_id].id,
+        key="key",
+        value="iteration-1",
+        serialize=False,
+        session=session,
+    )
+    XComModel.set_for_attempt(
+        task_instance_id=current[loop.terminal_task_id].id,
+        key="key",
+        value="iteration-2",
+        serialize=False,
+        session=session,
+    )
+    session.commit()
+    url = f"/execution/xcoms/{dr.dag_id}/{dr.run_id}/{loop.terminal_task_id}/key"
+
+    authenticate_as(current[reader_task_id])
+    response = client.get(url, params={"previous_iteration": True})
+    assert response.status_code == 200
+    assert response.json() == {"key": "key", "value": "iteration-1"}
+
+    authenticate_as(first_pass[reader_task_id])
+    assert client.get(url, params={"previous_iteration": True}).status_code == 404
 
 
 def test_previous_iteration_rejects_prior_dates(client, loop_xcoms):

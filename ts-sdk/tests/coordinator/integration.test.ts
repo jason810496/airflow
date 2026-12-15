@@ -2422,6 +2422,49 @@ describe("coordinator runtime integration", () => {
       expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ dag_id: "py_dag", value: 1.5 });
     });
 
+    it("hands a stub task in a loop body its upstream's value and the previous result", async () => {
+      let seen: unknown;
+      bundle.register(
+        new TaskHandler("py_dag", "refine.evaluate", async ({ seed }: { seed: number }) => {
+          const previous = (await getLoop()).getPrevious<number>();
+          seen = { seed, previous };
+          return seed;
+        }),
+      );
+      const responder: Responder = (msgType, body) =>
+        msgType === "GetXCom"
+          ? {
+              body: {
+                type: "XComResult",
+                key: body["key"],
+                value: body["previous_iteration"] === true ? 1.5 : 2.5,
+              },
+            }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("refine.evaluate", "py_dag", "r1", {
+          loop: loopContext(2),
+          arg_bindings: [{ name: "seed", kind: "xcom", task_id: "refine.draft" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen).toEqual({ seed: 2.5, previous: 1.5 });
+      // The upstream in the loop reads as this iteration's one value, the terminal's previous result as
+      // the same call with previous_iteration set.
+      const reads = requestsOf(result, "GetXCom");
+      expect(reads).toHaveLength(2);
+      expect(reads[0]).toMatchObject({ dag_id: "py_dag", task_id: "refine.draft" });
+      expect(reads[0]).not.toHaveProperty("previous_iteration");
+      expect(reads[1]).toMatchObject({
+        dag_id: "py_dag",
+        task_id: "refine.evaluate",
+        previous_iteration: true,
+      });
+    });
+
     it("reads a mapped terminal's previous result as a sequence", async () => {
       let previous: unknown;
       const group = testDag.taskGroup("refine");

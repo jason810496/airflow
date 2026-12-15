@@ -673,6 +673,53 @@ class TestTIRunState:
         }
         assert response.json().get("expanded_ti_count") == (1 if mapped else None)
 
+    def test_startup_loop_context_for_stub_task(self, client, session, dag_maker):
+        @task.stub
+        def draft(): ...
+
+        @task.stub
+        def refine(seed: dict): ...
+
+        @task_group
+        def body():
+            refine(draft())
+
+        with dag_maker(serialized=True):
+            loop = create_loop(body, max_iterations=4)
+        dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+        ti = next(ti for ti in dr.task_instances if ti.task_id == loop.terminal_task_id)
+        assert ti.is_stub is True
+        parent = DynamicRegion.get_or_create(
+            dag_id=dr.dag_id, run_id=dr.run_id, node_id=loop.group_id, session=session
+        )
+        session.add(parent)
+        session.flush()
+        ti.region_id, ti.region_index = parent.id, 2
+        ti.state = State.QUEUED
+        session.commit()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        body_json = response.json()
+        assert body_json["loop"] == {
+            "node_id": loop.group_id,
+            "index": 2,
+            "max_iterations": 4,
+            "terminal_task_id": "body.refine",
+            "terminal_is_mapped": False,
+            "region_id": str(parent.id),
+            "trajectory": 1,
+        }
+        assert body_json["arg_bindings"] == [
+            {
+                "name": "seed",
+                "kind": "xcom",
+                "value_schema": {"type": "object", "additionalProperties": True},
+                "task_id": "body.draft",
+            }
+        ]
+
     def test_startup_loop_context_describes_the_fork_holding_the_iteration(self, client, session, dag_maker):
         @task_group
         def body():
