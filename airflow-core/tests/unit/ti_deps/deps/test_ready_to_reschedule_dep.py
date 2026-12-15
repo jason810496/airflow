@@ -168,6 +168,13 @@ class TestNotInReschedulePeriodDep:
         self._create_task_reschedule(ti, 1)
         assert not ReadyToRescheduleDep().is_met(ti=ti)
 
+    def test_should_pass_after_reschedule_date_even_if_task_is_not_reschedule_mode(self):
+        """A stub task of a Lang SDK Dag that reschedules needs no ``reschedule`` flag to be released."""
+        ti = self._get_task_instance(State.UP_FOR_RESCHEDULE)
+        del ti.task.reschedule
+        self._create_task_reschedule(ti, -1)
+        assert ReadyToRescheduleDep().is_met(ti=ti)
+
     def test_should_fail_before_reschedule_date_one(self):
         ti = self._get_task_instance(State.UP_FOR_RESCHEDULE)
         self._create_task_reschedule(ti, 1)

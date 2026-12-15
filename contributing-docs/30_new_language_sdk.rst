@@ -652,6 +652,18 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     which must not be a loop member and must push an XCom. The Dag processor rejects a result
     task with ``do_xcom_push`` off, and a result task inside a loop.
 
+``sensors`` (MAY)
+    A task can wait for a condition by polling. The SDK offers a sensor with the settings of a Python
+    sensor (``poke_interval``, ``timeout``, ``mode``, ``exponential_backoff``, ``max_wait``,
+    ``soft_fail``, ``never_fail`` and ``silent_fail``), with the same defaults and meaning. In
+    ``reschedule`` mode, a poke that is not done ends the run with ``RescheduleTask``, and the scheduler
+    starts the task again after the reschedule date. ``timeout`` counts from the first run, which the SDK
+    reads from ``TIRunContext.first_task_reschedule_start_date`` or ``GetTaskRescheduleStartDate``.
+    A sensor without a ``timeout`` uses ``[sensors] default_timeout``, which the coordinator passes to
+    the runtime as ``AIRFLOW__SENSORS__DEFAULT_TIMEOUT``. In a Dag definition the SDK also writes
+    ``_is_sensor`` and ``reschedule`` on the task. A stub task needs neither, because the scheduler holds
+    every task in ``up_for_reschedule`` until its reschedule date.
+
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~
 

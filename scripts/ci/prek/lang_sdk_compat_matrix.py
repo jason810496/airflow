@@ -130,6 +130,7 @@ CAPABILITY_DIMENSIONS: list[Capability] = [
     Capability("asset-inlets-outlets", "MAY", "shared", True),
     Capability("task-callbacks", "MAY", "shared", True),
     Capability("dag-result", "MAY", "shared", True),
+    Capability("sensors", "MAY", "shared", True),
 ]
 
 CAPABILITY_NAMES = {cap.name for cap in CAPABILITY_DIMENSIONS}

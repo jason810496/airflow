@@ -387,6 +387,24 @@ See :ref:`dag-result`.
     displayed anywhere in the UI; consult your project repository or the build artifact shipped in the bundle
     to inspect it. This is an intentional architecture decision, not a bug.
 
+.. _language-sdks/sensors:
+
+Sensors and deferral
+--------------------
+
+A sensor calls a ``poke`` function until it reports done. It takes the settings of a Python sensor, under each
+SDK's own naming: ``poke_interval``, ``timeout``, ``mode``, ``exponential_backoff``, ``max_wait``, ``soft_fail``,
+``never_fail`` and ``silent_fail``. A sensor without a ``timeout`` uses ``[sensors] default_timeout``.
+
+In ``poke`` mode the task keeps its worker slot between pokes. In ``reschedule`` mode a poke that is not done
+ends the run and frees the slot, and Airflow starts the task again, as a new process, at the next poke time.
+Nothing stays in memory between pokes, and ``timeout`` counts from the first run.
+
+A task written in a language SDK cannot defer, so a long wait holds a worker slot. Use a sensor in ``reschedule``
+mode, or split the work into several tasks. Operators the SDK provides, such as ``TriggerDagRun``, still defer,
+and so do the Python operators of a Python Dag with stub TaskHandlers. The compatibility matrix below shows which
+SDKs support sensors.
+
 .. _language-sdks/coordinator-config:
 
 Coordinator configuration
@@ -589,6 +607,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``sensors`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -623,6 +645,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``dag-result`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``sensors`` (MAY)
      - ✗
      - ✗
      - ✗
