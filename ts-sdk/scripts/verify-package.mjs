@@ -232,6 +232,23 @@ function verifyPackage() {
       );
     }
 
+    // The spec tool prints its usage without loading typescript, which a consumer may not have.
+    const specName = "airflow-ts-provider-spec";
+    const spec = spawnSync(join(consumerDirectory, "node_modules", ".bin", specName), ["--help"], {
+      cwd: consumerDirectory,
+      encoding: "utf8",
+      timeout: COMMAND_TIMEOUT_MS,
+    });
+    if (spec.error) {
+      throw new Error(`${specName} failed: ${spec.error.message}`, { cause: spec.error });
+    }
+    if (spec.status !== 0 || !spec.stdout.includes(specName)) {
+      throw new Error(
+        `${specName} --help printed no usage ` +
+          `(exit ${spec.status}, stderr: ${JSON.stringify(spec.stderr.trim())})`,
+      );
+    }
+
     console.log(`Verified ${metadata.name}@${metadata.version} (${paths.size} files)`);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });

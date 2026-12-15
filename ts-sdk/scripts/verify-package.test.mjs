@@ -41,6 +41,7 @@ const PACKAGE_JSON = {
   bin: {
     "airflow-ts-pack": "./dist/cli/main.js",
     "airflow-ts-provider-runner": "./dist/provider-runner/main.js",
+    "airflow-ts-provider-spec": "./dist/cli/provider-spec/main.js",
   },
 };
 
@@ -53,6 +54,7 @@ describe("collectEntryPoints", () => {
       "dist/coordinator/index.js",
       "dist/cli/main.js",
       "dist/provider-runner/main.js",
+      "dist/cli/provider-spec/main.js",
     ]);
   });
 

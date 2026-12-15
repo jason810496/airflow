@@ -10,7 +10,8 @@
   "types": "./dist/index.d.ts",
   "bin": {
     "airflow-ts-pack": "./dist/cli/main.js",
-    "airflow-ts-provider-runner": "./dist/provider-runner/main.js"
+    "airflow-ts-provider-runner": "./dist/provider-runner/main.js",
+    "airflow-ts-provider-spec": "./dist/cli/provider-spec/main.js"
   },
   "homepage": "https://airflow.apache.org",
   "repository": {
@@ -76,10 +77,14 @@
     "@msgpack/msgpack": "^3.1.2"
   },
   "peerDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.2"
   },
   "peerDependenciesMeta": {
     "esbuild": {
+      "optional": true
+    },
+    "typescript": {
       "optional": true
     }
   },
