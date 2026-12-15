@@ -336,8 +336,8 @@ Stub tasks
 ~~~~~~~~~~
 
 A stub task is declared with the :func:`@task.stub <airflow.sdk.task.stub>` decorator. Since it is still a
-Python task declaration, every parameter available on a normal Dag or task applies. Task dependencies are also
-defined in the Python Dag file. The scheduler treats a stub like any other task.
+Python task declaration, the parameters of a normal Dag or task apply, except ``retry_policy``. Task dependencies
+are also defined in the Python Dag file. The scheduler treats a stub like any other task.
 
 .. code-block:: python
 
@@ -367,8 +367,13 @@ defined in the Python Dag file. The scheduler treats a stub like any other task.
 
     my_pipeline()
 
-The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument is
-stored on the task instance and honored by Airflow's scheduler and worker as usual.
+The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument,
+except ``retry_policy``, is stored on the task instance and honored by Airflow's scheduler and worker as usual.
+
+A stub TaskHandler takes no retry policy yet. ``@task.stub`` raises an error for a ``retry_policy`` set on the stub
+task, and drops one that comes from the Dag's ``default_args`` with a warning, so a Dag-wide default still imports.
+``retries``, ``retry_delay`` and the other retry settings apply as usual. To use a retry policy, declare the task in a
+:ref:`Dag definition <language-sdks/retry-policies>`.
 
 XCom values produced by a stub task are visible to downstream Python tasks and vice-versa. However, although
 XCom references should be defined inside the Python Dag (they are task dependencies), you still need to
@@ -404,6 +409,66 @@ A task written in a language SDK cannot defer, so a long wait holds a worker slo
 mode, or split the work into several tasks. Operators the SDK provides, such as ``TriggerDagRun``, still defer,
 and so do the Python operators of a Python Dag with stub TaskHandlers. The compatibility matrix below shows which
 SDKs support sensors.
+
+.. _language-sdks/retry-policies:
+
+Retry policies
+--------------
+
+A Dag definition can set a retry policy on the Dag or on a task, as a Python task takes ``retry_policy`` (see
+:ref:`concepts:retry-policies`). When the task fails, the policy looks at the error and decides: ``retry`` with an
+optional delay, ``fail``, ``reschedule`` with an optional delay and a bound, or ``default``, which applies the
+task's ``retries`` and ``retry_delay``. The rules of Python's ``RetryDecision`` apply. A ``retry`` cannot go
+beyond ``retries``, and a ``reschedule`` past its ``max_reschedules`` or ``reschedule_timeout`` falls back to the
+standard retry logic. Each SDK has its own spelling for the policy API, and the compatibility matrix below shows
+which SDKs support it.
+
+A policy is one of two kinds:
+
+* An SDK policy is a function, or one of the SDK's rule and chain policies. It runs in the language runtime, on the
+  error the task threw.
+* A Python reference names a Python ``RetryPolicy`` by import path, with keyword arguments that are plain JSON. It
+  runs in a Python process on the worker, so a Python policy such as ``LLMRetryPolicy`` works from any SDK. The path
+  names a ``RetryPolicy`` subclass or a function that returns a policy, which Airflow calls with the keyword
+  arguments, or a module-level ``RetryPolicy`` instance, which takes none. It must be importable in the worker's
+  Python environment. A policy that takes Python objects, such as the ``categories`` of ``ClassifierRetryPolicy``,
+  needs a factory function there.
+
+A policy set on the Dag applies to each task that sets none. A task's own policy replaces the Dag's, and the two
+never merge. A task opts out of the Dag's policy with the SDK's none policy.
+
+A task that throws the SDK's fail-fast error fails at once. Airflow does not consult the policy or use the task's
+remaining retries. If a policy throws, or a Python reference fails or runs out of time, the decision is ``default``
+and the cause goes to the task log. So an outage of the policy's own dependency, such as a model endpoint, does not
+use up the task's retries.
+
+A Python reference sees the error as a ``LangSdkTaskError``. ``str(exc)`` is the error's type, a colon and its
+message, and the runtime's stack is a note on the exception. Its ``language`` and ``error_types`` attributes tell a
+custom policy where the error came from. ``error_types`` lists the error's own type first, then the types the
+language's own matching would also accept, such as base classes. It is not an ``AirflowException``, so rules for
+those never match it. The policy gets the context of its task instance and Dag run, such as ``ti``, ``dag_run``,
+``ds``, ``var`` and ``conn``, but no ``task``, ``dag`` or ``params``.
+
+``LLMRetryPolicy`` and ``ClassifierRetryPolicy`` work as they are, with one limit on ``fallback_rules``. Only a
+``RetryRule`` that names ``LangSdkTaskError``, or ``Exception`` or ``BaseException`` with the default
+``match_subclasses=True``, matches an error from a language SDK, and it matches every one. To tell errors apart
+while the model is down, put an SDK rule policy later in a chain.
+
+A Python reference can run for :ref:`[sdk] retry_policy_timeout <config:sdk__retry_policy_timeout>` seconds, 60 by
+default. After that it gets ``default`` with the reason ``retry policy timed out``. Set the option above the
+policy's own ``timeout`` times the number of model calls the policy can make, or the policy always gets
+``default``. When ``execution_timeout`` is about to stop the task, Airflow answers ``default`` a few seconds before
+it sends the task its next signal, so the runtime can still report a final state. A runtime that stops a task at
+``execution_timeout`` itself can evaluate a Python reference only until
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` has passed, less a few seconds, so
+set ``retry_policy_timeout`` below that.
+
+Only a policy's decision, or a ``reschedule`` bound that is reached, sets a task's ``retry_reason``. The error
+itself goes to the task log only. Airflow masks the secrets it knows in the error before a Python reference sees it,
+in the reason the reference returns, and in the task's ``retry_reason``, which it also cuts to 500 characters.
+
+An SDK release that supports retry policies needs a worker whose Task SDK knows the release's supervisor schema
+version, listed in the compatibility matrix below. An older worker fails to launch the task, so no policy runs.
 
 .. _language-sdks/coordinator-config:
 
