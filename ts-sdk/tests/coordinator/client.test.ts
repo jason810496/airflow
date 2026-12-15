@@ -59,6 +59,7 @@ const FAKE_CTX: TaskContext = {
     maxTries: 0,
     startDate: new Date("2026-01-01T00:00:00Z"),
     dagRun: FAKE_DAG_RUN,
+    params: {},
     dagId: "d",
     runId: "r",
   },

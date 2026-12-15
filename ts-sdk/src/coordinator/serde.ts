@@ -56,6 +56,7 @@ import {
   type TaskRecord,
 } from "../sdk/dag.js";
 import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
+import type { Param, Params } from "../sdk/params.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
@@ -206,12 +207,13 @@ export function serializeDag(
         graph.downstreamTaskIds.get(taskId),
         inputs.get(taskId),
         dag.spec.queue,
+        dag.spec.params,
       );
     }),
     dag_dependencies: dagDependencies,
     task_group: serializeTaskGroups(dag, graph),
     edge_info: serializeEdgeInfo(dag, graph),
-    params: [],
+    params: serializeParams(dag.spec.params, null),
     // Always written by Python's serializer, so a Dag without either still
     // round-trips to the same object.
     deadline: null,
@@ -244,6 +246,7 @@ function serializeTask(
   downstream: ReadonlySet<string> | undefined,
   inputs: RecordedInputs | undefined,
   dagQueue: string | undefined,
+  dagParams: Params | undefined,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
@@ -279,10 +282,53 @@ function serializeTask(
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
+  // Python writes a task's params only when it has some.
+  const params = serializeTaskParams(dagParams, record.spec.params);
+  if (params.length > 0) data["params"] = params;
   if (downstream?.size) {
     data["downstream_task_ids"] = [...downstream].sort();
   }
   return { __type: "operator", __var: data };
+}
+
+const PARAM_CLASS = "airflow.sdk.definitions.param.Param";
+const ARG_NOT_SET: SerializedValue = { __type: "arg_not_set", __var: null };
+
+/**
+ * Params as Python's `_serialize_params_dict` writes them: `[name, param]` pairs, to keep the order.
+ * A Dag's own params carry no `source`, which only a task's copy of them is given.
+ */
+function serializeParams(
+  params: Params | undefined,
+  source: "dag" | "task" | null,
+): SerializedValue[] {
+  return Object.entries(params ?? {}).map(([name, param]) => [name, serializeParam(param, source)]);
+}
+
+/** A task's params: the Dag's with the task's own on top, one the task names again replacing it in place. */
+function serializeTaskParams(
+  dagParams: Params | undefined,
+  taskParams: Params | undefined,
+): SerializedValue[] {
+  const merged = new Map<string, SerializedValue>();
+  for (const [name, param] of Object.entries(dagParams ?? {})) {
+    merged.set(name, serializeParam(param, "dag"));
+  }
+  for (const [name, param] of Object.entries(taskParams ?? {})) {
+    merged.set(name, serializeParam(param, "task"));
+  }
+  return [...merged].map(([name, param]) => [name, param]);
+}
+
+function serializeParam(param: Param, source: "dag" | "task" | null): SerializedValue {
+  return {
+    __class: PARAM_CLASS,
+    // A required param is Python's `NOTSET` default, which is not null: null is a default like any other.
+    default: param.required === true ? ARG_NOT_SET : serializeValue(param.value),
+    description: param.description ?? null,
+    schema: serializeValue(param.schema ?? {}),
+    source,
+  };
 }
 
 /**

@@ -58,6 +58,7 @@ from airflow.sdk import (
     AssetWatcher,
     BaseOperator,
     Label,
+    Param,
     TaskGroup,
 )
 from airflow.sdk.bases.branch import BaseBranchOperator
@@ -144,11 +145,27 @@ def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[s
     return resolved
 
 
+def build_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    """Build the keyword arguments of a case's ``spec``, which holds its ``params`` as test_dags.yaml writes them."""
+    if "params" not in spec:
+        return spec
+    params = {
+        name: Param(
+            **({} if param.get("required") else {"default": param["value"]}),
+            description=param.get("description"),
+            **param.get("schema", {}),
+        )
+        for name, param in spec["params"].items()
+    }
+    return {**spec, "params": params}
+
+
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
     spec = dict(task.get("spec", {}))
     on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None)
+    spec = build_spec(spec)
     if task.get("retry_policy"):
         spec["retry_policy"] = ExceptionRetryPolicy(rules=[])
     if "trigger_dag_run" in task:
@@ -170,7 +187,7 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
 
 def build_dag(case: dict[str, Any]) -> DAG:
     assets = {key: build_asset(entry) for key, entry in case.get("assets", {}).items()}
-    dag = DAG(case["dag_id"], **resolve_assets(case.get("spec", {}), assets))
+    dag = DAG(case["dag_id"], **build_spec(resolve_assets(case.get("spec", {}), assets)))
     loops = {loop["group"]: loop for loop in case.get("loops", [])}
     groups: dict[str, TaskGroup] = {}
     loop_groups: dict[str, LoopTaskGroup] = {}

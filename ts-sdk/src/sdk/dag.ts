@@ -38,6 +38,7 @@ import { createLoopGate } from "./loop-gate.js";
 import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
+import { checkParams, type Params } from "./params.js";
 import { getClient, type TaskFunction } from "./task.js";
 
 /** Internal: whether `value` is an object literal, not an array or a class instance. */
@@ -92,10 +93,19 @@ function kindOf(value: object): string {
   return prototype?.constructor?.name ?? "value";
 }
 
-const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(DAG_SCHEMA_FIELDS), "queue"]);
+const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(DAG_SCHEMA_FIELDS),
+  "queue",
+  "params",
+]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
-const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(TASK_SCHEMA_FIELDS), "taskId"]);
+// So is `params`, which the schema types as an object of arbitrary shape.
+const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(TASK_SCHEMA_FIELDS),
+  "taskId",
+  "params",
+]);
 
 /**
  * Dag-level options: the schedule, the tags, how many runs may be active, and
@@ -105,9 +115,10 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(TASK_SCHEMA_
  * break a call site. An unknown key is rejected, so a misspelled field is an
  * error rather than a Dag that quietly ignores it.
  *
- * `queue` is the one hand-written field: Airflow's schema has no Dag-level
+ * `queue` and `params` are hand-written: Airflow's schema has no Dag-level
  * queue, but every task of a native Dag runs on the same coordinator, so the
- * queue that routes them there belongs on the Dag rather than on each task.
+ * queue that routes them there belongs on the Dag rather than on each task,
+ * and its schema types `params` as an object of arbitrary shape.
  */
 export interface DagSpec extends GeneratedDagFields {
   /**
@@ -119,6 +130,11 @@ export interface DagSpec extends GeneratedDagFields {
    * A `queue` that is set cannot be blank.
    */
   readonly queue?: string;
+  /**
+   * Params of the Dag, by name. They fill the trigger form, and each task reads the resolved values
+   * through `getParams()`. A Dag run's `conf` is validated against them when the run is created.
+   */
+  readonly params?: Params;
 }
 
 /**
@@ -141,6 +157,11 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
    * no name to take one from.
    */
   readonly taskId?: string;
+  /**
+   * Params of this task, by name. They are added to the Dag's, and a param with the Dag's name
+   * replaces it for this task. The task reads the resolved values through `getParams()`.
+   */
+  readonly params?: Params;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -1315,6 +1336,7 @@ export class Dag {
     }
     rejectBlankQueue(spec["queue"], `Dag "${this.dagId}" task "${taskId}"`);
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
+    checkParams(`task "${taskId}" of Dag "${this.dagId}"`, spec["params"]);
     return spec as TaskSpec;
   }
 
@@ -2082,6 +2104,22 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
     }
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
+  checkParams(`Dag "${dagId}"`, value["params"]);
+  rejectRequiredParamOnSchedule(dagId, value);
+}
+
+// Python's DAG rejects a schedule when a param has no default, because a scheduled run has no conf
+// to supply one.
+function rejectRequiredParamOnSchedule(dagId: string, spec: Record<string, unknown>): void {
+  if (spec["schedule"] === undefined || spec["schedule"] === null) return;
+  const params = (spec["params"] ?? {}) as Record<string, { required?: unknown }>;
+  const required = Object.entries(params).find(([, param]) => param.required === true);
+  if (required) {
+    throw new Error(
+      `Dag "${dagId}" is not allowed to define a schedule, as param "${required[0]}" has no ` +
+        "default value; give it a value, or leave the schedule out for a Dag that is triggered",
+    );
+  }
 }
 
 function rejectBlankQueue(queue: unknown, owner: string): void {

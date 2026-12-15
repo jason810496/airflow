@@ -29,6 +29,7 @@ function makeDetails(
     startDate?: string;
     maxTries?: number;
     dagRun?: Record<string, unknown>;
+    params?: Record<string, unknown> | null;
   } = {},
 ): StartupDetails {
   return {
@@ -45,6 +46,7 @@ function makeDetails(
     start_date: overrides.startDate ?? "2026-03-04T05:06:07Z",
     ti_context: {
       max_tries: overrides.maxTries ?? 3,
+      ...(overrides.params !== undefined && { params: overrides.params }),
       dag_run: {
         dag_id: "ctx_dag",
         run_id: "manual__1",
@@ -174,6 +176,62 @@ describe("buildContext", () => {
     expect(ti.startDate.getTime()).toBeGreaterThanOrEqual(before);
     expect(warning).toHaveBeenCalledWith("Ignoring unparsable date-time in run context", {
       value: "not-a-date",
+    });
+  });
+
+  describe("params", () => {
+    it("holds the values the supervisor resolved, by name", () => {
+      const { logs } = makeLogs();
+      const { ti } = buildContext(
+        makeDetails({
+          params: {
+            region: { value: "eu", required: false, json_schema: { enum: ["us", "eu"] } },
+            days: { value: 3, required: false },
+            note: { value: null, required: false },
+            limits: { value: { max: 5 }, required: false },
+            unset: { required: false },
+          },
+        }),
+        SIGNAL,
+        logs,
+      );
+
+      expect(ti.params).toEqual({
+        region: "eu",
+        days: 3,
+        note: null,
+        limits: { max: 5 },
+        unset: null,
+      });
+    });
+
+    it("is empty for a task with no params", () => {
+      const { logs } = makeLogs();
+
+      expect(buildContext(makeDetails(), SIGNAL, logs).ti.params).toEqual({});
+      expect(buildContext(makeDetails({ params: null }), SIGNAL, logs).ti.params).toEqual({});
+    });
+
+    it("is read-only", () => {
+      const { logs } = makeLogs();
+      const { ti } = buildContext(
+        makeDetails({ params: { days: { value: 3, required: false } } }),
+        SIGNAL,
+        logs,
+      );
+
+      expect(Object.isFrozen(ti.params)).toBe(true);
+      expect(() => {
+        (ti.params as Record<string, unknown>)["days"] = 4;
+      }).toThrow(TypeError);
+    });
+
+    it("fails for a param the supervisor left required, naming it", () => {
+      const { logs } = makeLogs();
+
+      expect(() =>
+        buildContext(makeDetails({ params: { owner: { required: true } } }), SIGNAL, logs),
+      ).toThrow(/Param "owner" has no value: the supervisor did not resolve the params/);
     });
   });
 });

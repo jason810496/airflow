@@ -20,16 +20,18 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { TaskClient } from "../../src/sdk/client.js";
+import type { JsonValue } from "../../src/sdk/client-types.js";
 import {
   getClient,
   getContext,
+  getParams,
   runInTaskScope,
   type DagRun,
   type TaskContext,
   type TaskScope,
 } from "../../src/sdk/task.js";
 
-function makeScope(taskId: string): TaskScope {
+function makeScope(taskId: string, params: Record<string, JsonValue> = {}): TaskScope {
   const dagRun: DagRun = {
     dagId: "scope_dag",
     runId: "r1",
@@ -53,6 +55,7 @@ function makeScope(taskId: string): TaskScope {
       maxTries: 0,
       startDate: new Date("2026-01-01T00:00:00Z"),
       dagRun,
+      params,
       dagId: "scope_dag",
       runId: "r1",
     },
@@ -111,6 +114,19 @@ describe("the task scope", () => {
   it("throws outside a handler, naming the accessor", () => {
     expect(() => getContext()).toThrow(/^getContext\(\) is only available inside a task handler/);
     expect(() => getClient()).toThrow(/^getClient\(\) is only available inside a task handler/);
+    expect(() => getParams()).toThrow(/^getParams\(\) is only available inside a task handler/);
+  });
+
+  it("hands a handler the params of its context, typed as asked", async () => {
+    const scope = makeScope("with_params", { region: "eu", days: 3 });
+
+    const seen = await runInTaskScope(scope, async () => {
+      await Promise.resolve();
+      return { typed: getParams<{ region: string; days: number }>(), same: getParams() };
+    });
+
+    expect(seen.typed).toEqual({ region: "eu", days: 3 });
+    expect(seen.same).toBe(scope.ctx.ti.params);
   });
 
   it("throws in work started outside the handler it belongs to", async () => {

@@ -208,6 +208,124 @@ describe("serializeDag", () => {
     });
   });
 
+  describe("params", () => {
+    const PARAM = "airflow.sdk.definitions.param.Param";
+    const NOT_SET = { __type: "arg_not_set", __var: null };
+
+    it("writes the Dag's params as [name, Param] pairs with no source", () => {
+      const serialized = serializeWith({
+        params: {
+          region: { value: "us", schema: { enum: ["us", "eu"] } },
+          days: {
+            value: 7,
+            description: "Days to report",
+            schema: { type: "integer", minimum: 1 },
+          },
+          owner: { required: true, schema: { type: "string" } },
+          note: { value: null },
+          tags: { value: ["a", "b"] },
+          limits: { value: { max: 5, steps: [1, 2] } },
+        },
+      });
+
+      expect(serialized["params"]).toEqual([
+        [
+          "region",
+          {
+            __class: PARAM,
+            default: "us",
+            description: null,
+            schema: { __type: "dict", __var: { enum: ["us", "eu"] } },
+            source: null,
+          },
+        ],
+        [
+          "days",
+          {
+            __class: PARAM,
+            default: 7,
+            description: "Days to report",
+            schema: { __type: "dict", __var: { type: "integer", minimum: 1 } },
+            source: null,
+          },
+        ],
+        [
+          "owner",
+          {
+            __class: PARAM,
+            default: NOT_SET,
+            description: null,
+            schema: { __type: "dict", __var: { type: "string" } },
+            source: null,
+          },
+        ],
+        [
+          "note",
+          {
+            __class: PARAM,
+            default: null,
+            description: null,
+            schema: { __type: "dict", __var: {} },
+            source: null,
+          },
+        ],
+        ["tags", expect.objectContaining({ default: ["a", "b"] })],
+        [
+          "limits",
+          expect.objectContaining({
+            default: { __type: "dict", __var: { max: 5, steps: [1, 2] } },
+          }),
+        ],
+      ]);
+    });
+
+    it("writes an empty list for a Dag and a task with no params", () => {
+      const serialized = serializeWith({});
+
+      expect(serialized["params"]).toEqual([]);
+      expect(taskVar(serialized)).not.toHaveProperty("params");
+    });
+
+    it("gives each task the Dag's params, marked as the Dag's", () => {
+      const serialized = serializeWith({ params: { region: { value: "us" } } });
+
+      expect(taskVar(serialized)["params"]).toEqual([
+        ["region", expect.objectContaining({ default: "us", source: "dag" })],
+      ]);
+    });
+
+    it("puts a task's own params after the Dag's, and a repeated name replaces in place", () => {
+      const serialized = serializeWith(
+        { params: { region: { value: "us", schema: { enum: ["us", "eu"] } }, days: { value: 7 } } },
+        { params: { dryRun: { value: false }, region: { value: "eu" } } },
+      );
+
+      expect(taskVar(serialized)["params"]).toEqual([
+        [
+          "region",
+          {
+            __class: PARAM,
+            default: "eu",
+            description: null,
+            schema: { __type: "dict", __var: {} },
+            source: "task",
+          },
+        ],
+        ["days", expect.objectContaining({ default: 7, source: "dag" })],
+        ["dryRun", expect.objectContaining({ default: false, source: "task" })],
+      ]);
+    });
+
+    it("writes a task's params when the Dag has none", () => {
+      const serialized = serializeWith({}, { params: { limit: { required: true } } });
+
+      expect(serialized["params"]).toEqual([]);
+      expect(taskVar(serialized)["params"]).toEqual([
+        ["limit", expect.objectContaining({ default: NOT_SET, source: "task" })],
+      ]);
+    });
+  });
+
   describe("arg bindings", () => {
     it("binds an upstream reference as the xcom the API server resolves", () => {
       const dag = new Dag("d");

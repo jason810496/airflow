@@ -453,7 +453,12 @@ async function handleTask(
     return response;
   }
 
-  const ctx = buildContext(details, timeout.signal, logs);
+  let ctx: TaskContext;
+  try {
+    ctx = buildContext(details, timeout.signal, logs);
+  } catch (err) {
+    return fail(errorMessage(err), undefined, errorStack(err));
+  }
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
   const loop = details.ti_context.loop;
   const scope: TaskScope = {
@@ -693,6 +698,24 @@ function toDate(value: string | null | undefined, logs: LogChannel): Date | null
   return null;
 }
 
+/**
+ * The param values the supervisor resolved. A param still marked `required` was not resolved, which
+ * only an older supervisor leaves, so the task fails instead of running without a value it needs.
+ */
+function readParams(params: StartupDetails["ti_context"]["params"]): TaskInstance["params"] {
+  const values: Record<string, JsonValue> = {};
+  for (const [name, param] of Object.entries(params ?? {})) {
+    if (param.required) {
+      throw new Error(
+        `Param "${name}" has no value: the supervisor did not resolve the params of this task, ` +
+          "so it is older than this SDK needs",
+      );
+    }
+    values[name] = (param.value ?? null) as JsonValue;
+  }
+  return Object.freeze(values);
+}
+
 /** Internal: build the read-only context a handler reads through `getContext()`. */
 export function buildContext(
   details: StartupDetails,
@@ -723,6 +746,7 @@ export function buildContext(
     maxTries: tiContext.max_tries,
     startDate: toDate(details.start_date, logs) ?? new Date(),
     dagRun,
+    params: readParams(tiContext.params),
     get dagId() {
       return dagRun.dagId;
     },

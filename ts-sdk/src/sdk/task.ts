@@ -84,6 +84,12 @@ export interface TaskInstance<TConf = Readonly<Record<string, JsonValue>>> {
   readonly startDate: Date;
   /** The Dag run that this task instance belongs to. */
   readonly dagRun: DagRun<TConf>;
+  /**
+   * The task's params, resolved: the Dag's params with the task's own on top, then the Dag run's
+   * `conf` when `[core] dag_run_conf_overrides_params` is on. A param that is invalid, or is required
+   * and has no value, fails the task before it starts. {@link getParams} reads the same object typed.
+   */
+  readonly params: Readonly<Record<string, JsonValue>>;
   /** Shortcut for `dagRun.dagId`. */
   readonly dagId: string;
   /** Shortcut for `dagRun.runId`. */
@@ -163,7 +169,7 @@ export function runInTaskScope<T>(scope: TaskScope, fn: () => T): T {
   return scopeStorage().run(scope, fn);
 }
 
-type ScopeAccessor = "getContext" | "getClient" | "getLoop";
+type ScopeAccessor = "getContext" | "getClient" | "getLoop" | "getParams";
 
 /** Internal: the scope of the running task, or a throw naming `accessor` outside one. */
 export function getTaskScope(accessor: ScopeAccessor): TaskScope {
@@ -198,6 +204,28 @@ export function getTaskScope(accessor: ScopeAccessor): TaskScope {
  */
 export function getContext<TConf = DagRun["conf"]>(): TaskContext<TConf> {
   return getTaskScope("getContext").ctx as TaskContext<TConf>;
+}
+
+/**
+ * The resolved params of the task currently running, typed as `TParams`.
+ *
+ * It returns `getContext().ti.params`, so the type is a cast, as it is for `getContext<TConf>()`.
+ *
+ * ```ts
+ * interface ReportParams {
+ *   region: "us" | "eu";
+ *   days: number;
+ * }
+ *
+ * async function report() {
+ *   const { region, days } = getParams<ReportParams>();
+ * }
+ * ```
+ *
+ * @throws when called outside a task handler.
+ */
+export function getParams<TParams extends object = Readonly<Record<string, JsonValue>>>(): TParams {
+  return getTaskScope("getParams").ctx.ti.params as TParams;
 }
 
 /**

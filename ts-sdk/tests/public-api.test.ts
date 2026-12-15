@@ -34,6 +34,8 @@ import type {
   LoopOptions,
   LoopRef,
   Node,
+  Param,
+  Params,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -62,6 +64,7 @@ import {
   getClient,
   getContext,
   getLoop,
+  getParams,
   isTriggerRule,
   isWeightRule,
   Label,
@@ -303,6 +306,7 @@ describe("public API", () => {
       // this pins that both reach the package root and say what went wrong.
       expect(() => getContext()).toThrow(/^getContext\(\) is only available inside a task handler/);
       expect(() => getClient()).toThrow(/^getClient\(\) is only available inside a task handler/);
+      expect(() => getParams()).toThrow(/^getParams\(\) is only available inside a task handler/);
     });
 
     it("are the only way a handler reaches the runtime", () => {
@@ -317,6 +321,9 @@ describe("public API", () => {
         <TConf = Readonly<Record<string, JsonValue>>>() => TaskContext<TConf>
       >();
       expectTypeOf<typeof getClient>().toEqualTypeOf<() => TaskClient>();
+      expectTypeOf<typeof getParams>().toEqualTypeOf<
+        <TParams extends object = Readonly<Record<string, JsonValue>>>() => TParams
+      >();
       for (const name of ["TaskHandlerArgs", "runInTaskScope", "TaskScope"]) {
         expect(name in sdk).toBe(false);
       }
@@ -483,6 +490,12 @@ describe("public API", () => {
     // Dag's tasks all run on the same coordinator, so the queue that routes
     // them there belongs on the Dag.
     expectTypeOf<DagSpec["queue"]>().toEqualTypeOf<string | undefined>();
+    // `params` is hand-written too, because the schema types it as an object of arbitrary shape.
+    expectTypeOf<DagSpec["params"]>().toEqualTypeOf<Params | undefined>();
+    expectTypeOf<TaskSpec["params"]>().toEqualTypeOf<Params | undefined>();
+    expectTypeOf<Params>().toEqualTypeOf<Readonly<Record<string, Param>>>();
+    expectTypeOf<{ value: JsonValue }>().toMatchTypeOf<Param>();
+    expectTypeOf<{ required: true; schema: { type: "string" } }>().toMatchTypeOf<Param>();
     const emptyDagSpec: DagSpec = {};
     const emptyTaskSpec: TaskSpec = {};
     expect([emptyDagSpec, emptyTaskSpec]).toEqual([{}, {}]);
@@ -513,6 +526,7 @@ describe("public API", () => {
       readonly maxTries: number;
       readonly startDate: Date;
       readonly dagRun: DagRun;
+      readonly params: Readonly<Record<string, JsonValue>>;
       readonly dagId: string;
       readonly runId: string;
     }>();

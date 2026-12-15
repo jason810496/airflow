@@ -63,6 +63,9 @@
 # - asset_watchers: an asset's `watchers` lists `{name, trigger: {classpath, kwargs}}`. `classpath` names
 #   the Python class of a trigger, and `kwargs` are the arguments of its constructor. A Dag that uses
 #   watchers also requires `assets`.
+# - params: the `spec` of a Dag or a task may hold `params`, each a `value` or `required: true`, with an
+#   optional `description` and `schema` of JSON Schema keys. A task serializes the Dag's params with its
+#   own on top, and a Dag that is scheduled may not have a required one.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -560,6 +563,7 @@ dags:
     order_edges:
       - [job, report]
 
+
   # One task with a retry policy and one without. Only the task with a policy writes has_retry_policy
   # in an SDK's serialization.
   - dag_id: conformance_retry_policy
@@ -613,3 +617,25 @@ dags:
       - task_id: consume
         spec:
           inlets: [incoming]
+
+  # Params on a Dag and its tasks: a default, a description, a schema, a null default, a required
+  # param, and list and dict defaults. The first task adds a param and replaces the Dag's region, which
+  # keeps its place and takes the task's source; the second task leaves the Dag's params as they are.
+  - dag_id: conformance_params
+    requires: [params]
+    spec:
+      params:
+        region: {value: us, schema: {enum: [us, eu]}}
+        days: {value: 7, description: Days to report, schema: {type: integer, minimum: 1}}
+        owner: {required: true, schema: {type: string}}
+        note: {value: null}
+        tags: {value: [a, b]}
+        limits: {value: {max: 5, steps: [1, 2], nested: {enabled: true}}}
+    tasks:
+      - task_id: report
+        spec:
+          params:
+            dry_run: {value: false}
+            region: {value: eu}
+      - task_id: publish
+        upstream: [report]

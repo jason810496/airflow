@@ -76,6 +76,7 @@ FEATURES = frozenset(
         "trigger_dag_run",
         "literal_inputs",
         "loops",
+        "params",
         "setup_teardown",
         "retry_policy",
         "assets",

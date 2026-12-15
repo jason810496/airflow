@@ -21,7 +21,10 @@ from unittest import mock
 import pytest
 from jsonschema import FormatChecker
 
+from airflow.sdk import DAG, BaseOperator
+from airflow.serialization.definitions.notset import NOTSET
 from airflow.serialization.definitions.param import SerializedParam
+from airflow.serialization.serialized_objects import DagSerialization
 
 
 class TestSerializedParam:
@@ -74,3 +77,46 @@ class TestSerializedParam:
     def test_string_iso8601_datetime_accepted_unchanged(self, value, recwarn):
         assert SerializedParam(value, type="string", format="date-time").resolve(raises=True) == value
         assert not recwarn.list
+
+
+def _ts_sdk_param(default, schema: dict, source: str | None) -> dict:
+    return {
+        "__class": "airflow.sdk.definitions.param.Param",
+        "default": default,
+        "description": None,
+        "schema": {"__type": "dict", "__var": schema},
+        "source": source,
+    }
+
+
+def test_params_a_language_sdk_writes_keep_a_required_param_without_a_value():
+    class NoopOperator(BaseOperator):
+        def execute(self, context):
+            return None
+
+    with DAG("ts_params", schedule=None) as dag:
+        NoopOperator(task_id="t")
+    payload = DagSerialization.to_dict(dag)
+    required = {"__type": "arg_not_set", "__var": None}
+    payload["dag"]["params"] = [
+        ["region", _ts_sdk_param("us", {"enum": ["us", "eu"]}, None)],
+        ["owner", _ts_sdk_param(required, {"type": "string"}, None)],
+        ["note", _ts_sdk_param(None, {}, None)],
+    ]
+    payload["dag"]["tasks"][0]["__var"]["params"] = [
+        ["region", _ts_sdk_param("eu", {}, "task")],
+        ["owner", _ts_sdk_param(required, {"type": "string"}, "dag")],
+    ]
+
+    deserialized = DagSerialization.from_dict(payload)
+
+    assert list(deserialized.params) == ["region", "owner", "note"]
+    assert deserialized.params.get_param("owner").value is NOTSET
+    assert deserialized.params.get_param("owner").schema == {"type": "string"}
+    assert deserialized.params.get_param("note").value is None
+    assert deserialized.params.get_param("region").schema == {"enum": ["us", "eu"]}
+    task_params = deserialized.task_dict["t"].params
+    assert task_params.get_param("owner").value is NOTSET
+    assert task_params.get_param("owner").source == "dag"
+    assert task_params.get_param("region").value == "eu"
+    assert task_params.get_param("region").source == "task"

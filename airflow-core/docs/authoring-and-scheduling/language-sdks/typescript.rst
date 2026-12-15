@@ -255,6 +255,49 @@ Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
 each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
 
+.. _typescript-sdk/params:
+
+Params
+~~~~~~
+
+Declare ``params`` on the Dag, on a task, or on both. They fill the trigger form, and Airflow checks the
+``conf`` of a new Dag run against the Dag's params:
+
+.. code-block:: typescript
+
+    interface ReportParams {
+      region: "us" | "eu";
+      days: number;
+      owner: string;
+    }
+
+    const dag = new Dag("report", {
+      params: {
+        region: { value: "us", schema: { enum: ["us", "eu"] } },
+        days: { value: 7, description: "Days to report", schema: { type: "integer", minimum: 1 } },
+        owner: { required: true, schema: { type: "string" } },
+      },
+    });
+
+    dag.task(
+      "report",
+      async () => {
+        const { region, days, owner } = getParams<ReportParams>();
+      },
+      { params: { dryRun: { value: false } } },
+    );
+
+A param has a ``value``, where ``null`` is a default like any other, or ``required: true``, which means the Dag
+run's ``conf`` has to supply it. A Dag with a ``schedule`` cannot have a required param, since a scheduled run has no
+``conf``. ``schema`` takes JSON Schema keys such as ``type``, ``enum`` and ``minimum``. A task sees the Dag's params
+and its own, and a task param with the Dag's name replaces it for that task.
+
+``getParams()``, or ``getContext().ti.params``, returns the values the task starts with. The worker puts the Dag run's
+``conf`` on top when :ref:`[core] dag_run_conf_overrides_params <config:core__dag_run_conf_overrides_params>` is on,
+and checks each value against its schema. A value that fails its schema, or a required param with no value, fails the
+task before the handler runs. A ``TaskHandler`` of a Python Dag gets the params of the Dag and of its ``@task.stub``,
+under the names Python gave them.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -603,7 +646,7 @@ Writing tasks
 
 A handler is an ordinary, usually ``async``, function. It works the same in both ways of using the SDK.
 
-Two functions give it what it needs while it runs:
+Three functions give it what it needs while it runs:
 
 .. list-table::
    :header-rows: 1
@@ -615,8 +658,8 @@ Two functions give it what it needs while it runs:
      - The task's context (a ``TaskContext``), which is read-only: ``ti``, ``dagRun`` and ``signal``,
        an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
        ``ti`` (a ``TaskInstance``) holds ``taskId`` (including any task group prefix), ``mapIndex`` (``-1`` for an
-       unmapped task), ``tryNumber``, ``maxTries``, ``startDate`` (a ``Date``) and ``dagRun``. ``ti.dagId`` and
-       ``ti.runId`` are shortcuts for the same fields of ``dagRun``.
+       unmapped task), ``tryNumber``, ``maxTries``, ``startDate`` (a ``Date``), ``params`` and ``dagRun``. ``ti.dagId``
+       and ``ti.runId`` are shortcuts for the same fields of ``dagRun``.
        ``dagRun`` (a ``DagRun``, the same object as ``ti.dagRun``) holds the Dag run's ``dagId``, ``runId``,
        ``logicalDate``, ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``partitionDate`` (each a
        ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the run has no logical date),
@@ -625,6 +668,9 @@ Two functions give it what it needs while it runs:
        (each ``null`` when the run has none).
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
        ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
+   * - ``getParams<T>()``
+     - The task's resolved params, the same object as ``getContext().ti.params``, typed as ``T``. See
+       :ref:`typescript-sdk/params`.
    * - ``getClient()``
      - A ``TaskClient`` for Airflow Variables, Connections, XComs and the task state store.
 

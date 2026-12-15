@@ -123,7 +123,7 @@ export const EXCLUDED_TASK_FIELDS = {
  * unknown option.
  */
 export const UNEXPRESSIBLE_TASK_FIELDS = {
-  params: "a params object of arbitrary shape",
+  params: "an object of arbitrary shape; declared by hand in dag.ts as Params, written by serde.ts",
   executor_config: "a dict of arbitrary shape",
   template_ext: "an array; an operator's templated file extensions are its own",
   template_fields_renderers: "a dict; an operator's field renderers are its own",
@@ -189,7 +189,7 @@ export const EXCLUDED_DAG_FIELDS = {
  * it. Checked like {@link UNEXPRESSIBLE_TASK_FIELDS}.
  */
 export const UNEXPRESSIBLE_DAG_FIELDS = {
-  params: "a params object of arbitrary shape",
+  params: "an object of arbitrary shape; declared by hand in dag.ts as Params, written by serde.ts",
   timezone: "a timezone object; the schedule and the dates carry their own",
   owner_links: "a dict of owner names to links",
   allowed_run_types: "an anyOf the generator cannot narrow to one type",

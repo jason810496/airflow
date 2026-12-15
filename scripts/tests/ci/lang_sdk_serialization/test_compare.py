@@ -404,7 +404,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
         "['asset_watchers', 'assets', 'branch', 'edge_labels', 'group_options', 'literal_inputs', 'loops', "
-        "'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
+        "'params', 'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -510,6 +510,9 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
             assert "assets" in required, case["dag_id"]
         if any(asset.get("watchers") for asset in case.get("assets", {}).values()):
             assert "asset_watchers" in required, case["dag_id"]
+        specs = [case.get("spec", {}), *(task.get("spec", {}) for task in case["tasks"])]
+        if any("params" in spec for spec in specs):
+            assert "params" in required, case["dag_id"]
 
 
 def test_test_dags_declare_setup_and_teardown_roles_as_python_accepts_them():
