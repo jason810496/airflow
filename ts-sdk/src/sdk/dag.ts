@@ -29,6 +29,7 @@ import {
   type GeneratedDagFields,
   type GeneratedTaskFields,
 } from "../generated/dag-schema-fields.js";
+import { checkTaskAssets, hasAssetBrand } from "./assets.js";
 import { brand, DUPLICATE_COPY_HINT, hasBrand } from "./brand.js";
 import type { JsonCompatible, JsonValue } from "./client-types.js";
 import { buildDagGraph } from "./dag-graph.js";
@@ -103,8 +104,8 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   // place, so the recorded spec takes a copy. Freezing would not help:
   // Object.freeze does not stop setFullYear.
   if (value instanceof Date) return new Date(value.getTime());
-  // A Timetable is immutable, so it is recorded as it is.
-  if (hasTimetableBrand(value)) return value;
+  // A Timetable and an asset are immutable, so they are recorded as they are.
+  if (hasTimetableBrand(value) || hasAssetBrand(value)) return value;
   if (seen.has(value)) {
     throw new Error(`${describe()} refers back to itself, so it cannot be recorded`);
   }
@@ -1872,6 +1873,7 @@ export class Dag {
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     checkParams(`task "${taskId}" of Dag "${this.dagId}"`, spec["params"]);
     checkExecutorConfig(`task "${taskId}" of Dag "${this.dagId}"`, spec["executorConfig"]);
+    checkTaskAssets(`task "${taskId}" of Dag "${this.dagId}"`, spec);
     return spec as TaskSpec;
   }
 

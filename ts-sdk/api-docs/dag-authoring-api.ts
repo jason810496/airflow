@@ -20,6 +20,8 @@
 /** @module Authoring */
 
 export {
+  Asset,
+  AssetAlias,
   BaseOperator,
   BaseSensor,
   Bundle,
@@ -44,6 +46,15 @@ export type {
   AccessControl,
   AnyProviderOperator,
   ArgNameMap,
+  AssetAccessControl,
+  AssetAliasOptions,
+  AssetCondition,
+  AssetExpression,
+  AssetExtra,
+  AssetLike,
+  AssetOptions,
+  AssetRef,
+  AssetRefKey,
   DagSpec,
   ExecutorConfig,
   FileInfo,

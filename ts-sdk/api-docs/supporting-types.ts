@@ -22,6 +22,7 @@
 export type {
   ConnectionResult,
   GetXComOpts,
+  JsonObject,
   JsonValue,
   PreviousSuccessfulDagRun,
   SetXComOpts,

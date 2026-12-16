@@ -73,6 +73,7 @@ export function toPlainJson(value: unknown, label: string, path = ""): JsonValue
 /** A value's type as a noun phrase for an error message, such as "a Date" or "an array". */
 export function describeType(value: unknown): string {
   if (value === null) return "null";
+  if (value === undefined) return "undefined";
   if (Array.isArray(value)) return "an array";
   if (typeof value === "number" && !Number.isFinite(value)) return String(value);
   const noun =

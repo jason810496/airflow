@@ -23,6 +23,7 @@
 //
 // Re-run with: pnpm run generate:dag-schema
 
+import type { AssetLike } from "../sdk/assets.js";
 import type { Timetable } from "../sdk/timetable.js";
 
 /**
@@ -125,6 +126,10 @@ export interface GeneratedTaskFields {
   readonly emailOnRetry?: boolean;
   /** Maps to the schema key `doc_md`. */
   readonly docMd?: string;
+  /** Assets, aliases and references the task reads. */
+  readonly inlets?: readonly AssetLike[];
+  /** Assets and aliases the task produces. Airflow shows them in the Dag's dependencies. */
+  readonly outlets?: readonly AssetLike[];
   /** Fail the Dag run when this teardown fails. Only a teardown may set it. */
   readonly onFailureFailDagrun?: boolean;
   /** Maps to the schema key `max_active_tis_per_dag`. */
@@ -135,9 +140,9 @@ export interface GeneratedTaskFields {
 
 /** How a field is carried in the serialized Dag. `datetime` is fractional
  *  seconds since the epoch and `timedelta` is seconds; both are written as
- *  numbers. */
+ *  numbers. `assets` is a list of assets, aliases and references. */
 export type SchemaFieldType =
-  "string" | "number" | "boolean" | "string[]" | "datetime" | "timedelta";
+  "string" | "number" | "boolean" | "string[]" | "datetime" | "timedelta" | "assets";
 
 /** What the serializer needs to know about one authoring field. */
 export interface SchemaField {
@@ -212,6 +217,8 @@ export const TASK_SCHEMA_FIELDS = {
   emailOnFailure: { key: "email_on_failure", type: "boolean", default: true },
   emailOnRetry: { key: "email_on_retry", type: "boolean", default: true },
   docMd: { key: "doc_md", type: "string" },
+  inlets: { key: "inlets", type: "assets" },
+  outlets: { key: "outlets", type: "assets" },
   onFailureFailDagrun: { key: "on_failure_fail_dagrun", type: "boolean", default: false },
   maxActiveTisPerDag: { key: "max_active_tis_per_dag", type: "number" },
   maxActiveTisPerDagrun: { key: "max_active_tis_per_dagrun", type: "number" },

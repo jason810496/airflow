@@ -31,6 +31,7 @@ import {
   EXCLUDED_DAG_FIELDS,
   EXCLUDED_TASK_FIELDS,
   TASK_FIELD_DOCS,
+  TASK_FIELD_TYPES,
   UNEXPRESSIBLE_DAG_FIELDS,
   UNEXPRESSIBLE_TASK_FIELDS,
   renderModule,
@@ -101,6 +102,7 @@ describe("task field selection", () => {
       ...selected.map((field) => field.key),
       ...Object.keys(EXCLUDED_TASK_FIELDS),
       ...Object.keys(UNEXPRESSIBLE_TASK_FIELDS),
+      ...Object.keys(TASK_FIELD_TYPES),
       ...(operator.required ?? []),
     ]);
     const unaccounted = Object.keys(operator.properties).filter(
@@ -115,7 +117,7 @@ describe("task field selection", () => {
     ["the positionally supplied task id", "task_id"],
     ["a serializer internal", "_task_module"],
     ["a callback-derived flag", "has_on_failure_callback"],
-    ["an array", "inlets"],
+    ["an array", "template_ext"],
     ["an object ref", "executor_config"],
     ["an anyOf", "render_template_as_native_obj"],
     ["an excluded Python-only concern", "is_setup"],
@@ -154,6 +156,32 @@ describe("task field selection", () => {
     expect(UNEXPRESSIBLE_TASK_FIELDS).toHaveProperty("callback_defs");
     expect(selectTaskFields(readSchema()).map((field) => field.key)).not.toContain("callback_defs");
     expect(Object.keys(TASK_SCHEMA_FIELDS)).not.toContain("callbackDefs");
+  });
+
+  it("types inlets and outlets itself, since the schema holds a bare array", () => {
+    const operator = readSchema().definitions.operator.properties;
+    expect(operator["inlets"]).toEqual({ type: "array", default: [] });
+    expect(UNEXPRESSIBLE_TASK_FIELDS).not.toHaveProperty("inlets");
+    expect(UNEXPRESSIBLE_TASK_FIELDS).not.toHaveProperty("outlets");
+
+    const fields = selectTaskFields(readSchema());
+    for (const key of ["inlets", "outlets"]) {
+      expect(fields.find((field) => field.key === key)).toMatchObject({
+        name: key,
+        tsType: "readonly AssetLike[]",
+        schemaType: "assets",
+      });
+    }
+    expect(TASK_SCHEMA_FIELDS.inlets).toEqual({ key: "inlets", type: "assets" });
+    expect(TASK_SCHEMA_FIELDS.outlets).toEqual({ key: "outlets", type: "assets" });
+  });
+
+  it("fails when a typed entry no longer matches an eligible schema key", () => {
+    const schema = readSchema();
+    delete schema.definitions.operator.properties["inlets"];
+    expect(() => selectTaskFields(schema)).toThrowError(
+      /TASK_FIELD_TYPES entry "inlets" matches no eligible schema property/,
+    );
   });
 
   it("selects on_failure_fail_dagrun and leaves the role flags to the serializer", () => {
@@ -472,6 +500,13 @@ describe("the emitted module", () => {
     expect(unnamed).not.toContain("import type");
   });
 
+  it("imports the asset type that inlets and outlets name", () => {
+    const rendered = renderModule(selectDagFields(readSchema()), selectTaskFields(readSchema()));
+    expect(rendered).toContain('import type { AssetLike } from "../sdk/assets.js";');
+    expect(rendered).toContain("readonly inlets?: readonly AssetLike[];");
+    expect(rendered).toContain("readonly outlets?: readonly AssetLike[];");
+  });
+
   it("pins the serialization version the schema cannot express", () => {
     expect(SERIALIZATION_VERSION).toBe(3);
   });
@@ -483,7 +518,7 @@ describe("the field table", () => {
       for (const [name, field] of Object.entries(table)) {
         expect(field.key, name).toBeTruthy();
         expect(
-          ["string", "number", "boolean", "string[]", "datetime", "timedelta"],
+          ["string", "number", "boolean", "string[]", "datetime", "timedelta", "assets"],
           name,
         ).toContain(field.type);
       }

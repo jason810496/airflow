@@ -19,6 +19,7 @@
 
 import { brand, hasBrand } from "./brand.js";
 import type { JsonValue } from "./client-types.js";
+import { deepFreezeJson } from "./frozen-json.js";
 
 /**
  * What a bundle writes for a timetable other than a cron string: the import path of the Python
@@ -57,14 +58,4 @@ export function hasTimetableBrand(value: unknown): boolean {
 /** Internal: the form `timetable` takes in the Dag JSON. */
 export function timetableParseForm(timetable: Timetable): TimetableParseForm {
   return parseFormOf(timetable);
-}
-
-function deepFreezeJson<T>(value: T): T {
-  if (typeof value !== "object" || value === null) return value;
-  const copy: unknown = Array.isArray(value)
-    ? value.map((item: unknown) => deepFreezeJson(item))
-    : Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, deepFreezeJson(item as unknown)]),
-      );
-  return Object.freeze(copy) as T;
 }

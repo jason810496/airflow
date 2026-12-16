@@ -38,7 +38,8 @@
 //     itself (task_type, ui_color, ...)
 //   - "has_on_*" keys are flags derived from Python callbacks, not settable
 //   - non-scalar keys (arrays, objects, anyOf, refs other than timedelta and
-//     datetime) cannot be expressed as a scalar authoring field
+//     datetime) cannot be expressed as a scalar authoring field, unless
+//     TASK_FIELD_TYPES gives the SDK's own type for the key
 //   - EXCLUDED_TASK_FIELDS entries are Python-only concerns, documented per key
 //
 // A new scalar key added to the schema therefore shows up in the regenerated
@@ -141,10 +142,27 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
   expand_input:
     "an object; dynamic task mapping, which serde.ts writes from the task's mapping call",
   render_template_as_native_obj: "an anyOf the generator cannot narrow to one type",
-  inlets: "an array of assets, which the SDK does not model yet",
-  outlets: "an array of assets, which the SDK does not model yet",
   start_trigger_args: "an object; deferrable-operator machinery",
   callback_defs: "an object of Python callback references, which the SDK writes from the callbacks",
+};
+
+/**
+ * Task keys the schema types too loosely to map, which the SDK types itself: the `tsType` of the
+ * field and the `schemaType` that tells the serializer how to write it. Checked like
+ * {@link UNEXPRESSIBLE_TASK_FIELDS}: an entry that matches no schema key fails generation, and a
+ * key in this list is never also in that one.
+ */
+export const TASK_FIELD_TYPES = {
+  inlets: {
+    tsType: "readonly AssetLike[]",
+    schemaType: "assets",
+    doc: "Assets, aliases and references the task reads.",
+  },
+  outlets: {
+    tsType: "readonly AssetLike[]",
+    schemaType: "assets",
+    doc: "Assets and aliases the task produces. Airflow shows them in the Dag's dependencies.",
+  },
 };
 
 /**
@@ -152,6 +170,7 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
  * imports each from. A name no field uses is not imported.
  */
 export const TS_TYPE_IMPORTS = {
+  AssetLike: "../sdk/assets.js",
   Timetable: "../sdk/timetable.js",
 };
 
@@ -286,6 +305,7 @@ export function selectTaskFields(schema) {
   const required = new Set(operator.required ?? []);
   const matchedExclusions = new Set();
   const matchedUnexpressible = new Set();
+  const matchedTypes = new Set();
   const matchedDocs = new Set();
   const fields = [];
 
@@ -304,6 +324,11 @@ export function selectTaskFields(schema) {
       fields.push(field);
       continue;
     }
+    if (Object.hasOwn(TASK_FIELD_TYPES, key)) {
+      matchedTypes.add(key);
+      fields.push({ key, name: toCamelCase(key), ...TASK_FIELD_TYPES[key] });
+      continue;
+    }
     // A key the spec cannot express has to be named, so a key that changes
     // shape breaks generation instead of quietly deleting its field.
     if (Object.hasOwn(UNEXPRESSIBLE_TASK_FIELDS, key)) {
@@ -319,6 +344,7 @@ export function selectTaskFields(schema) {
   checkNoStaleEntries([
     [EXCLUDED_TASK_FIELDS, matchedExclusions, "EXCLUDED_TASK_FIELDS"],
     [UNEXPRESSIBLE_TASK_FIELDS, matchedUnexpressible, "UNEXPRESSIBLE_TASK_FIELDS"],
+    [TASK_FIELD_TYPES, matchedTypes, "TASK_FIELD_TYPES"],
     [TASK_FIELD_DOCS, matchedDocs, "TASK_FIELD_DOCS"],
   ]);
   return fields;
@@ -517,8 +543,15 @@ export function renderModule(dagFields, taskFields) {
     ),
     `/** How a field is carried in the serialized Dag. \`datetime\` is fractional
  *  seconds since the epoch and \`timedelta\` is seconds; both are written as
- *  numbers. */
-export type SchemaFieldType = "string" | "number" | "boolean" | "string[]" | "datetime" | "timedelta";
+ *  numbers. \`assets\` is a list of assets, aliases and references. */
+export type SchemaFieldType =
+  | "string"
+  | "number"
+  | "boolean"
+  | "string[]"
+  | "datetime"
+  | "timedelta"
+  | "assets";
 
 /** What the serializer needs to know about one authoring field. */
 export interface SchemaField {

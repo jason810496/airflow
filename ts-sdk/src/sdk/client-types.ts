@@ -23,6 +23,9 @@ import type { EnvelopeEncodable } from "./plain-json.js";
 export type JsonValue =
   string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
+/** A JSON object, such as the `extra` of an asset. */
+export type JsonObject = { [key: string]: JsonValue };
+
 /**
  * The part of `T` that JSON can carry, matched structurally.
  *

@@ -39,6 +39,7 @@ import {
   TASK_SCHEMA_FIELDS,
   type SchemaField,
 } from "../generated/dag-schema-fields.js";
+import { encodeTaskAssets } from "../sdk/assets.js";
 import { DUPLICATE_COPY_HINT } from "../sdk/brand.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import {
@@ -790,7 +791,9 @@ function applySchemaFields(
     // `schedule` becomes `timetable`.
     if (field.virtual || rules.omitted.has(field.key)) continue;
     const value = values[name];
+    // An empty list of assets is the schema's `[]` default, which Python's serializer omits.
     if (value === undefined || value === field.default) continue;
+    if (field.type === "assets" && Array.isArray(value) && value.length === 0) continue;
     const encoded = encodeField(field, value, `${name} for ${label}`);
     if (partialKwargs !== undefined && !MAPPED_TASK_OWN_FIELDS.has(field.key)) {
       partialKwargs[PARTIAL_KWARG_NAMES[field.key] ?? field.key] = encoded;
@@ -826,6 +829,8 @@ function encodeField(field: SchemaField, value: unknown, label: string): Seriali
         throw typeError(label, "a valid Date", value);
       }
       return serializeValue(value);
+    case "assets":
+      return encodeTaskAssets(value, label);
     case "string[]": {
       if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
         throw typeError(label, "an array of strings", value);

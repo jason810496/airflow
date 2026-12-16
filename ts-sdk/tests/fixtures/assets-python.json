@@ -1,0 +1,327 @@
+{
+  "generated_with": "encode_asset_like and BaseSerialization.serialize of the Python expression in each case",
+  "cases": [
+    {
+      "name": "asset with every option",
+      "python": "Asset(name=\"orders\", uri=\"file:///tmp/orders\", group=\"sales\", extra={\"owner\": \"ts\", \"tags\": [\"a\", 1, None]}, access_control=AssetAccessControl(producer_teams=[\"sales\"], consumer_teams=[\"finance\"], allow_global=False))",
+      "flat": {
+        "__type": "asset",
+        "name": "orders",
+        "uri": "file:///tmp/orders",
+        "group": "sales",
+        "extra": {
+          "owner": "ts",
+          "tags": ["a", 1, null]
+        },
+        "access_control": {
+          "producer_teams": ["sales"],
+          "allow_global": false,
+          "consumer_teams": ["finance"]
+        }
+      },
+      "task": {
+        "__var": {
+          "name": "orders",
+          "uri": "file:///tmp/orders",
+          "group": "sales",
+          "extra": {
+            "owner": "ts",
+            "tags": ["a", 1, null]
+          },
+          "access_control": {
+            "producer_teams": ["sales"],
+            "allow_global": false,
+            "consumer_teams": ["finance"]
+          }
+        },
+        "__type": "asset"
+      }
+    },
+    {
+      "name": "asset with the default access control",
+      "python": "Asset(name=\"orders\", uri=\"file:///tmp/orders\", access_control=AssetAccessControl())",
+      "flat": {
+        "__type": "asset",
+        "name": "orders",
+        "uri": "file:///tmp/orders",
+        "group": "asset",
+        "extra": {}
+      },
+      "task": {
+        "__var": {
+          "name": "orders",
+          "uri": "file:///tmp/orders",
+          "group": "asset",
+          "extra": {}
+        },
+        "__type": "asset"
+      }
+    },
+    {
+      "name": "asset that only turns allow_global off",
+      "python": "Asset(name=\"orders\", uri=\"file:///tmp/orders\", access_control=AssetAccessControl(allow_global=False))",
+      "flat": {
+        "__type": "asset",
+        "name": "orders",
+        "uri": "file:///tmp/orders",
+        "group": "asset",
+        "extra": {},
+        "access_control": {
+          "producer_teams": [],
+          "allow_global": false
+        }
+      },
+      "task": {
+        "__var": {
+          "name": "orders",
+          "uri": "file:///tmp/orders",
+          "group": "asset",
+          "extra": {},
+          "access_control": {
+            "producer_teams": [],
+            "allow_global": false
+          }
+        },
+        "__type": "asset"
+      }
+    },
+    {
+      "name": "asset with consumer teams only",
+      "python": "Asset(name=\"orders\", uri=\"file:///tmp/orders\", access_control=AssetAccessControl(consumer_teams=[\"finance\"]))",
+      "flat": {
+        "__type": "asset",
+        "name": "orders",
+        "uri": "file:///tmp/orders",
+        "group": "asset",
+        "extra": {},
+        "access_control": {
+          "producer_teams": [],
+          "allow_global": true,
+          "consumer_teams": ["finance"]
+        }
+      },
+      "task": {
+        "__var": {
+          "name": "orders",
+          "uri": "file:///tmp/orders",
+          "group": "asset",
+          "extra": {},
+          "access_control": {
+            "producer_teams": [],
+            "allow_global": true,
+            "consumer_teams": ["finance"]
+          }
+        },
+        "__type": "asset"
+      }
+    },
+    {
+      "name": "asset with a name only",
+      "python": "Asset(name=\"orders\")",
+      "flat": {
+        "__type": "asset",
+        "name": "orders",
+        "uri": "orders",
+        "group": "asset",
+        "extra": {}
+      },
+      "task": {
+        "__var": {
+          "name": "orders",
+          "uri": "orders",
+          "group": "asset",
+          "extra": {}
+        },
+        "__type": "asset"
+      }
+    },
+    {
+      "name": "asset with a URI only",
+      "python": "Asset(uri=\"file:///tmp/orders\")",
+      "flat": {
+        "__type": "asset",
+        "name": "file:///tmp/orders",
+        "uri": "file:///tmp/orders",
+        "group": "asset",
+        "extra": {}
+      },
+      "task": {
+        "__var": {
+          "name": "file:///tmp/orders",
+          "uri": "file:///tmp/orders",
+          "group": "asset",
+          "extra": {}
+        },
+        "__type": "asset"
+      }
+    },
+    {
+      "name": "asset reference by name",
+      "python": "Asset.ref(name=\"orders\")",
+      "flat": {
+        "__type": "asset_ref",
+        "name": "orders"
+      },
+      "task": {
+        "__var": {
+          "name": "orders"
+        },
+        "__type": "asset_ref"
+      }
+    },
+    {
+      "name": "asset reference by URI",
+      "python": "Asset.ref(uri=\"file:///tmp/orders\")",
+      "flat": {
+        "__type": "asset_ref",
+        "uri": "file:///tmp/orders"
+      },
+      "task": {
+        "__var": {
+          "uri": "file:///tmp/orders"
+        },
+        "__type": "asset_ref"
+      }
+    },
+    {
+      "name": "alias",
+      "python": "AssetAlias(\"daily_exports\")",
+      "flat": {
+        "__type": "asset_alias",
+        "name": "daily_exports",
+        "group": "asset"
+      },
+      "task": {
+        "__var": {
+          "name": "daily_exports",
+          "group": "asset"
+        },
+        "__type": "asset_alias"
+      }
+    },
+    {
+      "name": "alias with a group",
+      "python": "AssetAlias(\"daily_exports\", group=\"sales\")",
+      "flat": {
+        "__type": "asset_alias",
+        "name": "daily_exports",
+        "group": "sales"
+      },
+      "task": {
+        "__var": {
+          "name": "daily_exports",
+          "group": "sales"
+        },
+        "__type": "asset_alias"
+      }
+    },
+    {
+      "name": "and condition",
+      "python": "AssetAll(orders, customers, alias)",
+      "flat": {
+        "__type": "asset_all",
+        "objects": [
+          {
+            "__type": "asset",
+            "name": "orders",
+            "uri": "file:///tmp/orders",
+            "group": "sales",
+            "extra": {
+              "owner": "ts",
+              "tags": ["a", 1, null]
+            },
+            "access_control": {
+              "producer_teams": ["sales"],
+              "allow_global": false,
+              "consumer_teams": ["finance"]
+            }
+          },
+          {
+            "__type": "asset",
+            "name": "customers",
+            "uri": "file:///tmp/customers",
+            "group": "asset",
+            "extra": {}
+          },
+          {
+            "__type": "asset_alias",
+            "name": "daily_exports",
+            "group": "sales"
+          }
+        ]
+      }
+    },
+    {
+      "name": "or condition",
+      "python": "AssetAny(orders, customers)",
+      "flat": {
+        "__type": "asset_any",
+        "objects": [
+          {
+            "__type": "asset",
+            "name": "orders",
+            "uri": "file:///tmp/orders",
+            "group": "sales",
+            "extra": {
+              "owner": "ts",
+              "tags": ["a", 1, null]
+            },
+            "access_control": {
+              "producer_teams": ["sales"],
+              "allow_global": false,
+              "consumer_teams": ["finance"]
+            }
+          },
+          {
+            "__type": "asset",
+            "name": "customers",
+            "uri": "file:///tmp/customers",
+            "group": "asset",
+            "extra": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "nested condition",
+      "python": "AssetAny(orders, AssetAll(customers, alias))",
+      "flat": {
+        "__type": "asset_any",
+        "objects": [
+          {
+            "__type": "asset",
+            "name": "orders",
+            "uri": "file:///tmp/orders",
+            "group": "sales",
+            "extra": {
+              "owner": "ts",
+              "tags": ["a", 1, null]
+            },
+            "access_control": {
+              "producer_teams": ["sales"],
+              "allow_global": false,
+              "consumer_teams": ["finance"]
+            }
+          },
+          {
+            "__type": "asset_all",
+            "objects": [
+              {
+                "__type": "asset",
+                "name": "customers",
+                "uri": "file:///tmp/customers",
+                "group": "asset",
+                "extra": {}
+              },
+              {
+                "__type": "asset_alias",
+                "name": "daily_exports",
+                "group": "sales"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

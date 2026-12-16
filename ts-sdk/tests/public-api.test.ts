@@ -25,6 +25,10 @@ import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   AccessControl,
   ArgNameMap,
+  AssetCondition,
+  AssetExpression,
+  AssetLike,
+  AssetRef,
   ConnectionResult,
   DagRun,
   DagRunType,
@@ -84,6 +88,8 @@ import type {
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
 import {
+  Asset,
+  AssetAlias,
   BaseOperator,
   BaseSensor,
   Bundle,
@@ -630,6 +636,38 @@ describe("public API", () => {
     // @ts-expect-error a number is neither a cron string nor a Timetable.
     new Dag("number_schedule", { schedule: 5 });
     expect(new Dag("string_schedule", { schedule: "0 3 * * *" }).spec.schedule).toBe("0 3 * * *");
+  });
+
+  it("exports the asset classes, and leaves the schedule builders to the schedules subpath", async () => {
+    const orders = new Asset({ name: "orders" });
+    const exports = new AssetAlias({ name: "exports" });
+    const raw = Asset.ref({ uri: "s3://lake/raw" });
+
+    expectTypeOf(raw).toEqualTypeOf<AssetRef>();
+    expectTypeOf(orders.and(exports, raw)).toEqualTypeOf<AssetCondition>();
+    expectTypeOf(Asset.any(orders, orders.and(raw))).toEqualTypeOf<AssetCondition>();
+    expectTypeOf<AssetLike>().toEqualTypeOf<Asset | AssetRef | AssetAlias>();
+    expectTypeOf<AssetExpression>().toEqualTypeOf<AssetLike | AssetCondition>();
+    expectTypeOf<TaskSpec["inlets"]>().toEqualTypeOf<readonly AssetLike[] | undefined>();
+    expectTypeOf<TaskSpec["outlets"]>().toEqualTypeOf<readonly AssetLike[] | undefined>();
+    // A reference and a condition are made from an asset, so they have no constructor to import.
+    expectTypeOf<typeof sdk>().not.toHaveProperty("AssetRef");
+    expectTypeOf<typeof sdk>().not.toHaveProperty("AssetCondition");
+    expectTypeOf<typeof sdk>().not.toHaveProperty("BaseAsset");
+
+    const dag = new Dag("asset_surface");
+    const outletCondition = () =>
+      // @ts-expect-error a condition is something to schedule on, not an outlet.
+      dag.task("conditional", async () => undefined, { outlets: [orders.and(raw)] });
+    expect(outletCondition).toThrow("is a condition");
+    dag.task("producer", async () => undefined, { inlets: [raw], outlets: [orders, exports] });
+
+    const schedules = await import("../src/sdk/schedules.js");
+    expect(Object.keys(schedules)).toEqual(["asset"]);
+    expect(new Dag("asset_schedule", { schedule: schedules.asset(orders) }).dagId).toBe(
+      "asset_schedule",
+    );
+    expect("asset" in sdk).toBe(false);
   });
 
   it("exports public error classes", () => {

@@ -34,6 +34,10 @@
       "types": "./dist/coordinator/index.d.ts",
       "default": "./dist/coordinator/index.js"
     },
+    "./schedules": {
+      "types": "./dist/sdk/schedules.d.ts",
+      "default": "./dist/sdk/schedules.js"
+    },
     "./hitl": {
       "types": "./dist/hitl/index.d.ts",
       "default": "./dist/hitl/index.js"
