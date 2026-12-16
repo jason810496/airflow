@@ -19,6 +19,7 @@
 
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { Asset, AssetAlias, type AssetLike } from "../../src/sdk/assets.js";
+import type { AssetStateTarget } from "../../src/coordinator/assets.js";
 import type { InletTarget } from "../../src/sdk/inlet-events.js";
 import { ConnectionNotFoundError } from "../../src/sdk/client.js";
 import { NEVER_EXPIRE } from "../../src/sdk/client-types.js";
@@ -954,6 +955,207 @@ describe("taskStateStore.get", () => {
   });
 });
 
+describe("assetStateStore", () => {
+  const ORDERS = new Asset({ name: "orders", uri: "file:///orders" });
+  const RAW = Asset.ref({ uri: "file:///raw" });
+  const EXPORTS = new AssetAlias({ name: "daily_exports" });
+
+  const BY_NAME: AssetStateTarget = { kind: "name", name: "orders" };
+  const BY_URI: AssetStateTarget = { kind: "uri", uri: "file:///raw" };
+
+  /** Resolves `ORDERS` by name and `RAW` by URI, as the task's assets do, and throws for any other. */
+  function stateOf() {
+    return {
+      inletTarget: vi.fn(),
+      stateStoreTarget: vi.fn((asset: AssetLike): AssetStateTarget => {
+        if (asset === ORDERS) return BY_NAME;
+        if (asset === RAW) return BY_URI;
+        throw new Error("neither an inlet nor an outlet of this task");
+      }),
+    };
+  }
+
+  /** Answers each request with `reply`, and keeps the requests with the options they were sent with. */
+  function asking(reply: { body: unknown; error?: unknown }) {
+    const requests: { body: Record<string, unknown>; opts: unknown }[] = [];
+    const comm = {
+      request: async (body: Record<string, unknown>, opts?: unknown) => {
+        requests.push({ body, opts });
+        return reply;
+      },
+    } as unknown as CommChannel;
+    const assets = stateOf();
+    const client = createCoordinatorClient(comm, FAKE_CTX, FAKE_TI_ID, null, { assets });
+    return { client, requests, assets };
+  }
+
+  const OK = { body: { type: "OKResponse", ok: true } };
+  // The supervisor may run the state store backend in its sidecar, so the runtime waits for it.
+  const SIDECAR_WAIT = { timeoutMs: 150_000 };
+
+  it.each([
+    ["an asset", ORDERS, { name: "orders" }, "ByName"],
+    ["a reference by URI", RAW, { uri: "file:///raw" }, "ByUri"],
+  ])("addresses %s as the task's assets say", async (_what, asset, address, suffix) => {
+    const { client, requests, assets } = asking({
+      body: { type: "AssetStateStoreResult", value: "w1" },
+    });
+    const store = client.assetStateStore(asset);
+    expect(assets.stateStoreTarget).toHaveBeenCalledExactlyOnceWith(asset);
+
+    await expect(store.get<string>("watermark")).resolves.toBe("w1");
+
+    expect(requests).toEqual([
+      {
+        body: { type: `GetAssetStateStore${suffix}`, ...address, key: "watermark" },
+        opts: SIDECAR_WAIT,
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "set",
+      ORDERS,
+      (store: ReturnType<TaskClient["assetStateStore"]>) => store.set("k", { n: 1 }),
+      { type: "SetAssetStateStoreByName", name: "orders", key: "k", value: { n: 1 } },
+    ],
+    [
+      "set by URI",
+      RAW,
+      (store: ReturnType<TaskClient["assetStateStore"]>) => store.set("k", "v"),
+      { type: "SetAssetStateStoreByUri", uri: "file:///raw", key: "k", value: "v" },
+    ],
+    [
+      "delete",
+      ORDERS,
+      (store: ReturnType<TaskClient["assetStateStore"]>) => store.delete("k"),
+      { type: "DeleteAssetStateStoreByName", name: "orders", key: "k" },
+    ],
+    [
+      "delete by URI",
+      RAW,
+      (store: ReturnType<TaskClient["assetStateStore"]>) => store.delete("k"),
+      { type: "DeleteAssetStateStoreByUri", uri: "file:///raw", key: "k" },
+    ],
+    [
+      "clear",
+      ORDERS,
+      (store: ReturnType<TaskClient["assetStateStore"]>) => store.clear(),
+      { type: "ClearAssetStateStoreByName", name: "orders" },
+    ],
+    [
+      "clear by URI",
+      RAW,
+      (store: ReturnType<TaskClient["assetStateStore"]>) => store.clear(),
+      { type: "ClearAssetStateStoreByUri", uri: "file:///raw" },
+    ],
+  ])("sends %s and resolves on the OKResponse", async (_op, asset, call, body) => {
+    const { client, requests } = asking(OK);
+
+    await expect(call(client.assetStateStore(asset))).resolves.toBeUndefined();
+
+    expect(requests).toEqual([{ body, opts: SIDECAR_WAIT }]);
+  });
+
+  it("returns null for the exact ASSET_STORE_NOT_FOUND code", async () => {
+    const { client } = asking({ body: { type: "ErrorResponse", error: "ASSET_STORE_NOT_FOUND" } });
+
+    expect(await client.assetStateStore(ORDERS).get("k")).toBeNull();
+  });
+
+  it("returns null for a stored null", async () => {
+    const { client } = asking({ body: { type: "AssetStateStoreResult", value: null } });
+
+    expect(await client.assetStateStore(ORDERS).get("k")).toBeNull();
+  });
+
+  it.each([
+    ["TASK_STORE_NOT_FOUND", { body: { type: "ErrorResponse", error: "TASK_STORE_NOT_FOUND" } }],
+    ["ASSET_NOT_FOUND", { body: { type: "ErrorResponse", error: "ASSET_NOT_FOUND" } }],
+    [
+      "API_SERVER_ERROR",
+      { body: null, error: { error: "API_SERVER_ERROR", detail: { status_code: 404 } } },
+    ],
+  ])("rejects get for %s, which is not an absent key", async (code, reply) => {
+    const { client } = asking(reply);
+
+    await expect(client.assetStateStore(ORDERS).get("k")).rejects.toThrow(
+      `GetAssetStateStoreByName failed: ${code}`,
+    );
+  });
+
+  it.each([
+    ["Set", (store: ReturnType<TaskClient["assetStateStore"]>) => store.set("k", 1)],
+    ["Delete", (store: ReturnType<TaskClient["assetStateStore"]>) => store.delete("k")],
+    ["Clear", (store: ReturnType<TaskClient["assetStateStore"]>) => store.clear()],
+  ])("rejects %s on an error, an absent key included", async (verb, call) => {
+    const { client } = asking({
+      body: { type: "ErrorResponse", error: "ASSET_STORE_NOT_FOUND" },
+    });
+
+    await expect(call(client.assetStateStore(ORDERS))).rejects.toThrow(
+      `${verb}AssetStateStoreByName failed: ASSET_STORE_NOT_FOUND`,
+    );
+  });
+
+  it("rejects a reply of another type", async () => {
+    const { client } = asking({ body: { type: "TaskStateStoreResult", value: 1 } });
+
+    await expect(client.assetStateStore(ORDERS).get("k")).rejects.toThrow(
+      'unexpected response type "TaskStateStoreResult"',
+    );
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+  ])("rejects set of %s without sending a request", async (_name, value) => {
+    const { client, requests } = asking(OK);
+
+    await expect(
+      client.assetStateStore(ORDERS).set("k", value as unknown as string),
+    ).rejects.toThrow("asset state store value must not be null, NaN, or Infinity");
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ["get", (store: ReturnType<TaskClient["assetStateStore"]>, key: string) => store.get(key)],
+    ["set", (store: ReturnType<TaskClient["assetStateStore"]>, key: string) => store.set(key, 1)],
+    [
+      "delete",
+      (store: ReturnType<TaskClient["assetStateStore"]>, key: string) => store.delete(key),
+    ],
+  ])("rejects %s of a key that is empty or not a string, without a request", async (_op, call) => {
+    const { client, requests } = asking(OK);
+    const store = client.assetStateStore(ORDERS);
+
+    await expect(call(store, "")).rejects.toThrow(RangeError);
+    await expect(call(store, 7 as unknown as string)).rejects.toThrow(TypeError);
+    expect(requests).toEqual([]);
+  });
+
+  it("throws at once for an asset the task's assets reject, and sends nothing", () => {
+    const { client, requests } = asking(OK);
+
+    expect(() =>
+      client.assetStateStore(new Asset({ name: "other", uri: "file:///other" })),
+    ).toThrow("neither an inlet nor an outlet of this task");
+    expect(() => client.assetStateStore(EXPORTS as unknown as Asset)).toThrow(
+      "neither an inlet nor an outlet of this task",
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it("throws when the client was given no task assets", () => {
+    expect(() => client([]).assetStateStore(ORDERS)).toThrow(
+      "No asset is an inlet or an outlet of this task",
+    );
+  });
+});
+
 describe("getVariable does not read TASK_STORE_NOT_FOUND as absence", () => {
   it("rejects for TASK_STORE_NOT_FOUND, which is not in its absence policy", async () => {
     const c = client([{ body: { type: "ErrorResponse", error: "TASK_STORE_NOT_FOUND" } }]);
@@ -1570,6 +1772,9 @@ describe("the asset event requests", () => {
           const found = known.find(([candidate]) => candidate === asset);
           if (found === undefined) throw new Error("orders is not an inlet of this task");
           return found[1];
+        }),
+        stateStoreTarget: vi.fn((): AssetStateTarget => {
+          throw new Error("stateStoreTarget is not under test here");
         }),
       };
     }

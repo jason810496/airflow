@@ -57,6 +57,7 @@ export type {
   AssetOptions,
   AssetRef,
   AssetRefKey,
+  AssetStateStore,
   AssetWatcherOptions,
   DagSpec,
   ExecutorConfig,

@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import type { AssetLike } from "./assets.js";
+import type { Asset, AssetLike, AssetRef } from "./assets.js";
 import type {
   ConnectionResult,
   GetXComOpts,
@@ -178,6 +178,22 @@ export interface TaskClient {
   readonly taskStateStore: TaskStateStore;
 
   /**
+   * Key/value state kept for an asset, shared by every task that reads or writes it.
+   *
+   * ```ts
+   * const store = getClient().assetStateStore(orders);
+   * const watermark = await store.get<string>("watermark");
+   * ```
+   *
+   * See {@link AssetStateStore}.
+   *
+   * @throws when `asset` is an alias, or is not among the task's `inlets` or `outlets`. An asset
+   * is found by its name, and a reference by URI by that URI. An asset that only an inlet alias
+   * resolves to is not found.
+   */
+  assetStateStore(asset: Asset | AssetRef): AssetStateStore;
+
+  /**
    * Look up an Airflow Connection by ID.
    *
    * Returns `null` when the connection does not exist. Throws on any other
@@ -259,6 +275,51 @@ export interface TaskStateStore {
   delete(key: string): Promise<void>;
 
   /** Delete every key stored for this task instance. */
+  clear(): Promise<void>;
+}
+
+/**
+ * Key/value state kept for one asset, whichever task or Dag run writes it, so one run can leave a
+ * watermark for the next.
+ *
+ * Reach it through {@link TaskClient.assetStateStore}. A value has no retention: it stays until
+ * it is deleted. Airflow keeps it in the metadata database, or hands it to the deployment's
+ * `[workers] state_store_backend` when one is set.
+ */
+export interface AssetStateStore {
+  /**
+   * Look up a value.
+   *
+   * Returns `null` when the key is missing. Throws on any other error.
+   *
+   * The generic `T` lets callers narrow the return type when the shape is
+   * known.
+   *
+   * @throws `TypeError` when `key` is not a string.
+   * @throws `RangeError` when `key` is empty.
+   */
+  get<T = unknown>(key: string): Promise<T | null>;
+
+  /**
+   * Store a value, replacing any existing value for the key.
+   *
+   * @throws `TypeError` when `key` is not a string, or `value` is null,
+   * undefined, NaN, or Infinity.
+   * @throws `RangeError` when `key` is empty.
+   * @throws `TypeError` when `value` holds something JSON cannot carry, such as a
+   * `Date` or a `Buffer`.
+   */
+  set<T>(key: string, value: NonNullable<JsonValue | JsonCompatible<T>>): Promise<void>;
+
+  /**
+   * Delete a key. Resolves when the key does not exist.
+   *
+   * @throws `TypeError` when `key` is not a string.
+   * @throws `RangeError` when `key` is empty.
+   */
+  delete(key: string): Promise<void>;
+
+  /** Delete every key stored for this asset. */
   clear(): Promise<void>;
 }
 

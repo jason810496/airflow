@@ -31,6 +31,7 @@ import type {
   AssetExtra,
   AssetLike,
   AssetRef,
+  AssetStateStore,
   ConnectionResult,
   DagRun,
   DagRunType,
@@ -1190,6 +1191,26 @@ describe("public API", () => {
     >();
     expectTypeOf<TaskStateStore["delete"]>().toEqualTypeOf<(key: string) => Promise<void>>();
     expectTypeOf<TaskStateStore["clear"]>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<TaskClient["assetStateStore"]>().toEqualTypeOf<
+      (asset: Asset | AssetRef) => AssetStateStore
+    >();
+    expectTypeOf<AssetStateStore["get"]>().toEqualTypeOf<
+      <T = unknown>(key: string) => Promise<T | null>
+    >();
+    expectTypeOf<AssetStateStore["set"]>().toEqualTypeOf<
+      <T>(key: string, value: NonNullable<JsonValue | JsonCompatible<T>>) => Promise<void>
+    >();
+    expectTypeOf<AssetStateStore["delete"]>().toEqualTypeOf<(key: string) => Promise<void>>();
+    expectTypeOf<AssetStateStore["clear"]>().toEqualTypeOf<() => Promise<void>>();
+  });
+
+  it("takes an asset or a reference for the asset state store, and not an alias", () => {
+    function acceptsStateStoreAsset(_asset: Asset | AssetRef): void {}
+
+    acceptsStateStoreAsset(new Asset({ name: "orders" }));
+    acceptsStateStoreAsset(Asset.ref({ uri: "s3://lake/raw" }));
+    // @ts-expect-error an alias stands for assets that are named when the task runs
+    acceptsStateStoreAsset(new AssetAlias({ name: "daily_exports" }));
   });
 
   it("rejects wire-format names and non-JSON XCom values", () => {

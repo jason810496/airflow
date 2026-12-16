@@ -25,7 +25,8 @@
 //     prepare():  normalize the declared URIs (only when the run context has none), look up the
 //                 asset of each reference, then ask Airflow whether an asset is inactive
 //     handler:    outletEvents() records events on the accessors, inletEvents() asks for the events
-//                 of an inlet, and triggeringAssetEvents() reads the events that caused the Dag run
+//                 of an inlet, triggeringAssetEvents() reads the events that caused the Dag run, and
+//                 assetStateStore() names the asset a state call is for
 //     report():   task_outlets and outlet_events of the SucceedTask
 
 import { readWireTimestamp, type CoordinatorClient } from "./client.js";
@@ -46,6 +47,10 @@ export type AssetRequests = Pick<
   CoordinatorClient,
   "normalizeAssetUris" | "getAssetByName" | "getAssetByUri" | "validateInletsAndOutlets"
 >;
+
+/** How an asset state call addresses an asset: by name, or by URI for a reference by URI. */
+export type AssetStateTarget =
+  { readonly kind: "name"; readonly name: string } | { readonly kind: "uri"; readonly uri: string };
 
 /** An asset of a task as `AssetProfile` lists it: a concrete asset, a reference or an alias. */
 type Profile =
@@ -195,6 +200,36 @@ export class TaskAssetsState {
       if (inlet !== undefined) return { kind: "asset", name: inlet.name, uri: inlet.uri };
     }
     throw new Error(`${label(wanted)} is not an inlet of this task`);
+  }
+
+  /**
+   * What an `assetStateStore()` call for `asset` addresses the asset by, as Python's
+   * `asset_state_store` does: an asset or a reference by name by its name, a reference by URI by
+   * the URI it was declared with. Throws for an alias, and for an asset that is neither an inlet
+   * nor an outlet of the task.
+   */
+  stateStoreTarget(asset: AssetLike): AssetStateTarget {
+    const wanted = readLike(asset, "The argument of assetStateStore()").profile;
+    if (wanted.type === "AssetAlias") {
+      throw new TypeError("assetStateStore() takes an asset or an asset reference, not an alias");
+    }
+    const declared = [...this.#inlets, ...this.#outlets];
+    if (wanted.type === "AssetUriRef") {
+      if (
+        declared.some((profile) => profile.type === "AssetUriRef" && profile.uri === wanted.uri)
+      ) {
+        return { kind: "uri", uri: wanted.uri };
+      }
+    } else if (
+      declared.some(
+        (profile) =>
+          (profile.type === "Asset" || profile.type === "AssetNameRef") &&
+          profile.name === wanted.name,
+      )
+    ) {
+      return { kind: "name", name: wanted.name };
+    }
+    throw new Error(`${label(wanted)} is neither an inlet nor an outlet of this task`);
   }
 
   /**

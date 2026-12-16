@@ -20,8 +20,9 @@
 import type { CommChannel } from "./comm-channel.js";
 import type { LogChannel } from "./log-channel.js";
 import type { TaskContext } from "../sdk/task.js";
-import type { TaskClient, TaskStateStore } from "../sdk/client.js";
-import type { AssetLike } from "../sdk/assets.js";
+import type { AssetStateStore, TaskClient, TaskStateStore } from "../sdk/client.js";
+import type { Asset, AssetLike, AssetRef } from "../sdk/assets.js";
+import type { AssetStateTarget } from "./assets.js";
 import type {
   AssetEvent,
   ConnectionResult,
@@ -322,11 +323,15 @@ const TASK_STATE_STORE_ABSENT_POLICY: AbsentRowPolicy = {
   codes: ["TASK_STORE_NOT_FOUND"],
   apiServer404: false,
 };
+const ASSET_STATE_STORE_ABSENT_POLICY: AbsentRowPolicy = {
+  codes: ["ASSET_STORE_NOT_FOUND"],
+  apiServer404: false,
+};
 const ASSET_ABSENT_POLICY: AbsentRowPolicy = { codes: ["ASSET_NOT_FOUND"], apiServer404: true };
 
 // The supervisor gives its sidecar 60 s to run a call, after up to 60 s for a new sidecar process to
 // start, and answers a failure when that passes, so the runtime waits longer to hear it rather than
-// give up first.
+// give up first. An asset state call may run the `[workers] state_store_backend` in the sidecar.
 const SIDECAR_CALL_TIMEOUT_MS = 150_000;
 
 // A language SDK runtime cannot read Airflow config, so the coordinator passes
@@ -342,6 +347,16 @@ function assertKey(key: string, label: string): void {
   }
   if (key === "") {
     throw new RangeError(`${label} must not be empty`);
+  }
+}
+
+function assertStateValue(value: unknown, label: string): void {
+  if (
+    value === null ||
+    value === undefined ||
+    (typeof value === "number" && !Number.isFinite(value))
+  ) {
+    throw new TypeError(`${label} value must not be null, NaN, or Infinity`);
   }
 }
 
@@ -415,8 +430,14 @@ export interface CoordinatorClientOptions {
    * sent when it started the task, so it holds for a stub TaskHandler, which has no Dag of its own.
    */
   readonly returnsDagResult?: boolean;
-  /** Tells which asset or alias an `inletEvents()` call is for. Without it, no asset is an inlet. */
-  readonly assets?: { inletTarget(asset: AssetLike): InletTarget };
+  /**
+   * Tells which asset or alias an `inletEvents()` or `assetStateStore()` call is for. Without it,
+   * no asset is an inlet or an outlet.
+   */
+  readonly assets?: {
+    inletTarget(asset: AssetLike): InletTarget;
+    stateStoreTarget(asset: AssetLike): AssetStateTarget;
+  };
 }
 
 export function createCoordinatorClient(
@@ -502,13 +523,7 @@ export function createCoordinatorClient(
       opts: TaskStateStoreSetOpts = {},
     ): Promise<void> {
       assertKey(key, "task state store key");
-      if (
-        value === null ||
-        value === undefined ||
-        (typeof value === "number" && !Number.isFinite(value))
-      ) {
-        throw new TypeError("task state store value must not be null, NaN, or Infinity");
-      }
+      assertStateValue(value, "task state store");
       const msg: SetTaskStateStore = {
         type: "SetTaskStateStore",
         ti_id: tiId,
@@ -530,6 +545,55 @@ export function createCoordinatorClient(
       await rpc("ClearTaskStateStore", "OKResponse", msg, () => undefined, "throw");
     },
   };
+
+  function assetStateStore(asset: Asset | AssetRef): AssetStateStore {
+    if (assets === undefined) {
+      throw new Error(
+        "No asset is an inlet or an outlet of this task: the client was given no task assets",
+      );
+    }
+    const target = assets.stateStoreTarget(asset);
+    const by = target.kind === "name" ? { name: target.name } : { uri: target.uri };
+    const suffix = target.kind === "name" ? "ByName" : "ByUri";
+    const call = <T>(
+      verb: "Get" | "Set" | "Delete" | "Clear",
+      fields: Record<string, unknown>,
+      expectedType: string,
+      extract: (body: Record<string, unknown> | null) => T,
+      absent: AbsentRowPolicy,
+    ) => {
+      const type = `${verb}AssetStateStore${suffix}`;
+      const msg = { type, ...by, ...fields };
+      return rpc(type, expectedType, msg, extract, absent, undefined, SIDECAR_CALL_TIMEOUT_MS);
+    };
+    return {
+      async get<T = unknown>(key: string): Promise<T | null> {
+        assertKey(key, "asset state store key");
+        return call(
+          "Get",
+          { key },
+          "AssetStateStoreResult",
+          (body) => body!.value as T,
+          ASSET_STATE_STORE_ABSENT_POLICY,
+        );
+      },
+
+      async set<T>(key: string, value: NonNullable<JsonValue | JsonCompatible<T>>): Promise<void> {
+        assertKey(key, "asset state store key");
+        assertStateValue(value, "asset state store");
+        await call("Set", { key, value }, "OKResponse", () => undefined, "throw");
+      },
+
+      async delete(key: string): Promise<void> {
+        assertKey(key, "asset state store key");
+        await call("Delete", { key }, "OKResponse", () => undefined, "throw");
+      },
+
+      async clear(): Promise<void> {
+        await call("Clear", {}, "OKResponse", () => undefined, "throw");
+      },
+    };
+  }
 
   const client: CoordinatorClient = {
     // ---- Variables ----
@@ -829,6 +893,11 @@ export function createCoordinatorClient(
     // ---- Task state store ----
 
     taskStateStore,
+
+    // ---- Asset state store ----
+
+    assetStateStore,
+
     // ---- Human-in-the-loop ----
 
     async createHITLDetail(msg: Omit<CreateHITLDetailPayload, "type">): Promise<void> {

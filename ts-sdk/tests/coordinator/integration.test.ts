@@ -5405,6 +5405,138 @@ describe("coordinator runtime integration", () => {
       });
     });
 
+    describe("asset state store", () => {
+      /** A supervisor that keeps asset state in memory, addressing an asset as `name:x` or `uri:y`. */
+      function storing(): Responder {
+        const values = new Map<string, unknown>();
+        const scope = (body: Record<string, unknown>) =>
+          body["name"] !== undefined ? `name:${body["name"]}` : `uri:${body["uri"]}`;
+        return (msgType, body) => {
+          const verb = /^(Get|Set|Delete|Clear)AssetStateStoreBy(Name|Uri)$/.exec(msgType)?.[1];
+          switch (verb) {
+            case "Get": {
+              const key = `${scope(body)}/${body["key"]}`;
+              return values.has(key)
+                ? { body: { type: "AssetStateStoreResult", value: values.get(key) } }
+                : { body: { type: "ErrorResponse", error: "ASSET_STORE_NOT_FOUND" } };
+            }
+            case "Set":
+              values.set(`${scope(body)}/${body["key"]}`, body["value"]);
+              return { body: { type: "OKResponse", ok: true } };
+            case "Delete":
+              values.delete(`${scope(body)}/${body["key"]}`);
+              return { body: { type: "OKResponse", ok: true } };
+            case "Clear":
+              for (const key of [...values.keys()]) {
+                if (key.startsWith(`${scope(body)}/`)) values.delete(key);
+              }
+              return { body: { type: "OKResponse", ok: true } };
+            default:
+              return answers()(msgType, body);
+          }
+        };
+      }
+
+      it("keeps a value per asset through set, get, delete and clear", async () => {
+        testDag.task(
+          async () => {
+            const store = getClient().assetStateStore(ORDERS);
+            await store.set("watermark", "w1");
+            const got = await store.get<string>("watermark");
+            await store.delete("watermark");
+            const gone = await store.get("watermark");
+            await store.set("a", { x: 1 });
+            await store.clear();
+            return { got, gone, cleared: await store.get("a") };
+          },
+          { taskId: "stateful", outlets: [ORDERS] },
+        )();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("stateful", "test_dag", "r1", {
+            task_assets: { outlets: [ORDERS_PROFILE] },
+          }),
+          storing(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(requestsOf(result, "SetXCom").map((body) => body["value"])).toEqual([
+          { got: "w1", gone: null, cleared: null },
+        ]);
+        expect(
+          result.runtimeRequests
+            .filter((request) => /AssetStateStore/.test(request.type))
+            .map(({ type, body }) => [type, body["name"], body["key"]]),
+        ).toEqual([
+          ["SetAssetStateStoreByName", "orders", "watermark"],
+          ["GetAssetStateStoreByName", "orders", "watermark"],
+          ["DeleteAssetStateStoreByName", "orders", "watermark"],
+          ["GetAssetStateStoreByName", "orders", "watermark"],
+          ["SetAssetStateStoreByName", "orders", "a"],
+          ["ClearAssetStateStoreByName", "orders", undefined],
+          ["GetAssetStateStoreByName", "orders", "a"],
+        ]);
+      });
+
+      it("addresses a reference by URI, and a stub TaskHandler, with the assets of its run context", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "stateful_stub", async () => {
+            const store = getClient().assetStateStore(Asset.ref({ uri: "file:///data/raw" }));
+            await store.set("k", 1);
+            return store.get("k");
+          }),
+        );
+
+        const supervisor = storing();
+        const result = await driveSupervisor(
+          makeStartupDetails("stateful_stub", "py_dag", "r1", {
+            task_assets: { inlets: [{ uri: "file:///data/raw", type: "AssetUriRef" }] },
+          }),
+          (msgType, body) =>
+            msgType === "GetAssetByUri"
+              ? {
+                  body: {
+                    type: "AssetResult",
+                    name: "raw",
+                    uri: "file:///data/raw",
+                    group: "asset",
+                  },
+                }
+              : supervisor(msgType, body),
+        );
+
+        expect(requestsOf(result, "SetAssetStateStoreByUri")).toEqual([
+          { type: "SetAssetStateStoreByUri", uri: "file:///data/raw", key: "k", value: 1 },
+        ]);
+        expect(requestsOf(result, "SetXCom").map((body) => body["value"])).toEqual([1]);
+      });
+
+      it("fails the task when its handler asks for the state of an asset it does not declare", async () => {
+        testDag.task(
+          async () => {
+            getClient().assetStateStore(CUSTOMERS);
+          },
+          { taskId: "stateful", inlets: [ORDERS] },
+        )();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("stateful", "test_dag", "r1", {
+            task_assets: { inlets: [ORDERS_PROFILE] },
+          }),
+          storing(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(
+          result.logRecords.some((r) =>
+            JSON.stringify(r).includes(
+              'The asset \\"customers\\" is neither an inlet nor an outlet of this task',
+            ),
+          ),
+        ).toBe(true);
+      });
+    });
+
     it("sends the outlets for each instance of a mapped task", async () => {
       bundle.register(
         new TaskHandler("py_dag", "fan", async ({ n }: { n: number }) => {

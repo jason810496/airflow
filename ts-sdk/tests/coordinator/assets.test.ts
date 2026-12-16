@@ -732,6 +732,121 @@ describe("inletTarget", () => {
   });
 });
 
+describe("stateStoreTarget", () => {
+  function stateOf(task: { inlets?: AssetProfile[]; outlets?: AssetProfile[] }) {
+    return createTaskAssets(detailsWith(task));
+  }
+
+  it.each([
+    ["an inlet", { inlets: [profile("orders", "file:///data/orders")] }],
+    ["an outlet", { outlets: [profile("orders", "file:///data/orders")] }],
+    ["an inlet reference by name", { inlets: [{ name: "orders", type: "AssetNameRef" as const }] }],
+    [
+      "an outlet reference by name",
+      { outlets: [{ name: "orders", type: "AssetNameRef" as const }] },
+    ],
+  ])("names %s by its name", (_what, task) => {
+    const state = stateOf(task);
+
+    expect(state.stateStoreTarget(ORDERS)).toEqual({ kind: "name", name: "orders" });
+    expect(state.stateStoreTarget(Asset.ref({ name: "orders" }))).toEqual({
+      kind: "name",
+      name: "orders",
+    });
+  });
+
+  it("names an asset by its name whatever URI the author wrote", () => {
+    const state = stateOf({ inlets: [profile("customers", "file:///data/customers")] });
+
+    expect(
+      state.stateStoreTarget(new Asset({ name: "customers", uri: "FILE:///data/Customers/" })),
+    ).toEqual({ kind: "name", name: "customers" });
+  });
+
+  it.each([
+    ["an inlet", { inlets: [{ uri: "file:///data/raw", type: "AssetUriRef" as const }] }],
+    ["an outlet", { outlets: [{ uri: "file:///data/raw", type: "AssetUriRef" as const }] }],
+  ])("names a reference by URI by the URI it was declared with, for %s", (_what, task) => {
+    expect(stateOf(task).stateStoreTarget(Asset.ref({ uri: "file:///data/raw" }))).toEqual({
+      kind: "uri",
+      uri: "file:///data/raw",
+    });
+  });
+
+  it("finds an inlet and an outlet that are the same asset", () => {
+    const state = stateOf({
+      inlets: [profile("orders", "file:///data/orders")],
+      outlets: [profile("orders", "file:///data/orders")],
+    });
+
+    expect(state.stateStoreTarget(ORDERS)).toEqual({ kind: "name", name: "orders" });
+  });
+
+  it.each([
+    ["an asset that is neither", CUSTOMERS, 'The asset "customers" is neither an inlet'],
+    [
+      "a reference by name to one that is neither",
+      Asset.ref({ name: "raw" }),
+      'The reference to the asset named "raw" is neither an inlet',
+    ],
+    [
+      "a reference by URI to one that is neither",
+      Asset.ref({ uri: "file:///data/other" }),
+      "is neither an inlet nor an outlet of this task",
+    ],
+    [
+      "a reference by URI to an asset that is declared by name",
+      Asset.ref({ uri: "file:///data/orders" }),
+      "is neither an inlet nor an outlet of this task",
+    ],
+    [
+      "an asset that is declared by URI reference",
+      new Asset({ name: "raw", uri: "file:///data/raw" }),
+      'The asset "raw" is neither an inlet',
+    ],
+  ])("throws for %s", (_what, wanted, message) => {
+    const state = stateOf({
+      inlets: [profile("orders", "file:///data/orders")],
+      outlets: [{ uri: "file:///data/raw", type: "AssetUriRef" }],
+    });
+
+    expect(() => state.stateStoreTarget(wanted)).toThrow(message);
+  });
+
+  it("rejects an alias, even one the task declares", () => {
+    const state = stateOf({
+      inlets: [{ name: "daily_exports", type: "AssetAlias" }],
+      outlets: [{ name: "daily_exports", type: "AssetAlias" }],
+    });
+
+    expect(() => state.stateStoreTarget(EXPORTS)).toThrow(TypeError);
+    expect(() => state.stateStoreTarget(EXPORTS)).toThrow("not an alias");
+  });
+
+  it("does not take a condition or something that is not an asset", () => {
+    const state = stateOf({ inlets: [profile("orders", "file:///data/orders")] });
+
+    expect(() => state.stateStoreTarget(ORDERS.and(CUSTOMERS) as unknown as Asset)).toThrow(
+      "not a condition",
+    );
+    expect(() => state.stateStoreTarget({} as Asset)).toThrow("must be an asset");
+  });
+
+  it("matches the declared assets of a Dag definition whose run context has no task_assets", () => {
+    const state = createTaskAssets(detailsWith(), {
+      inlets: [new Asset({ name: "orders", uri: "FILE:///data/Orders/" })],
+      outlets: [Asset.ref({ uri: "file:///data/raw" })],
+      schedule: "@daily",
+    });
+
+    expect(state.stateStoreTarget(ORDERS)).toEqual({ kind: "name", name: "orders" });
+    expect(state.stateStoreTarget(Asset.ref({ uri: "file:///data/raw" }))).toEqual({
+      kind: "uri",
+      uri: "file:///data/raw",
+    });
+  });
+});
+
 describe("triggeringAssetEvents", () => {
   function consumed(
     name: string,

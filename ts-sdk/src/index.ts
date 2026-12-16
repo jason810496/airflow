@@ -103,7 +103,7 @@ export type {
   StorageEnv,
   StorageErrorCode,
 } from "./sdk/storage.js";
-export type { TaskClient, TaskStateStore } from "./sdk/client.js";
+export type { AssetStateStore, TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
   AssetEvent,
   ConnectionResult,
