@@ -1036,10 +1036,6 @@ class DagFileProcessorManager(LoggingMixin):
         *,
         prepared_bundles: dict[str, BaseDagBundle | None],
     ) -> None:
-        if get_claiming_importer(request.filepath, request.bundle_name) is not None:
-            self._log_dropped_lang_sdk_callback(request)
-            self.work_source.callback_discarded(request)
-            return
         if not self.work_source.is_callback_preparation_ready(request):
             return
         # The request itself can carry user-supplied run conf, so only its identifiers are logged.
@@ -1071,14 +1067,6 @@ class DagFileProcessorManager(LoggingMixin):
         self._add_files_to_queue([file_info], mode="front")
         team_name = self._get_team_name(file_info.bundle_name)
         stats.incr("dag_processing.other_callback_count", tags=prune_dict({"team_name": team_name}))
-
-    def _log_dropped_lang_sdk_callback(self, request: CallbackRequest) -> None:
-        self.log.warning(
-            "Dropping %s for %s (%s): Lang-SDK runtimes do not run callbacks",
-            type(request).__name__,
-            request.filepath,
-            get_callback_target(request),
-        )
 
     @provide_session
     def get_bundle_state(self, bundle_name: str, *, session: Session = NEW_SESSION) -> BundleState | None:
@@ -2508,7 +2496,11 @@ class DagFileProcessorManager(LoggingMixin):
         logger, logger_filehandle = self._get_logger_for_dag_file(dag_file)
         subprocess_logs_to_stdout = conf.get("logging", "dag_processor_log_target") == "stdout"
 
-        if get_claiming_importer(dag_file.absolute_path, dag_file.bundle_name) is not None:
+        # A file's callbacks run in a Python child, which loads the Dag from the file's runtime.
+        if (
+            not callback_to_execute_for_file
+            and get_claiming_importer(dag_file.absolute_path, dag_file.bundle_name) is not None
+        ):
             return LangSDKDagFileProcessorProcess.start(
                 id=process_id,
                 path=dag_file.absolute_path,

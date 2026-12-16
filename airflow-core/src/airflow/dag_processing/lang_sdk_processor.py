@@ -22,6 +22,7 @@ import functools
 import os
 import selectors
 import signal
+import sys
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -281,6 +282,9 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         reports it.
         """
         processor_timeout = conf.getfloat("dag_processor", "dag_file_processor_timeout")
+        # When a supervised child calls this, the parse child replaces the standard streams it inherits.
+        # Closing the old ones would close the descriptors it has just set up, so this frame keeps them.
+        inherited_streams = (sys.stdin, sys.stdout, sys.stderr)
         with selectors.DefaultSelector() as selector:
             proc = cls.start(
                 id=uuid7(),
@@ -308,6 +312,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 raise
             finally:
                 proc.close()
+                del inherited_streams
         return cast("DagFileParsingResult", proc.parsing_result)
 
     def _accept_connection(self, listener: socket, *, channel: _Channel) -> bool:

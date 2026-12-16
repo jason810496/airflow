@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from socket import SHUT_RDWR, socket, socketpair
 from typing import TYPE_CHECKING, Any, BinaryIO
-from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, call, create_autospec, patch
 
 import httpx2
 import pytest
@@ -1710,10 +1710,11 @@ class TestExecuteDagCallbacks:
         with pytest.raises(ValueError, match="DAG 'missing_dag' not found in DagBag"):
             _execute_dag_callbacks(dagbag, request, log)
 
-    def test_execute_dag_callbacks_native_dag(self, tmp_path):
+    @patch("airflow.dag_processing.processor.execute_dag_callbacks", autospec=True)
+    def test_execute_dag_callbacks_native_dag(self, mock_execute, tmp_path):
         dagbag = DagBag(dag_folder=tmp_path)
-        native_dag = DAG("native_dag", schedule=None)
-        dagbag.dags["native_dag"] = DagSerialization.from_dict(DagSerialization.to_dict(native_dag))
+        native_dag = DagSerialization.from_dict(DagSerialization.to_dict(DAG("native_dag", schedule=None)))
+        dagbag.dags["native_dag"] = native_dag
         request = DagCallbackRequest(
             filepath="dags.native",
             dag_id="native_dag",
@@ -1722,9 +1723,14 @@ class TestExecuteDagCallbacks:
             bundle_version=None,
             is_failure_callback=True,
         )
+        log = structlog.get_logger()
+        before_execute = create_autospec(lambda: None)
 
-        with pytest.raises(ValueError, match="DAG 'native_dag' is a native Lang-SDK Dag"):
-            _execute_dag_callbacks(dagbag, request, structlog.get_logger())
+        _execute_dag_callbacks(dagbag, request, log, team_name="eu", before_execute=before_execute)
+
+        mock_execute.assert_called_once_with(
+            native_dag, request, log, team_name="eu", before_execute=before_execute
+        )
 
     @pytest.mark.parametrize(
         ("xcom_operation", "expected_message_type", "expected_message", "mock_response"),
@@ -1944,6 +1950,58 @@ class TestExecuteDagCallbacks:
 
 class TestExecuteTaskCallbacks:
     """Test the _execute_task_callbacks function"""
+
+    @staticmethod
+    def _native_bag(tmp_path) -> DagBag:
+        dagbag = DagBag(dag_folder=tmp_path)
+        with DAG("native_dag", schedule=None) as dag:
+            BaseOperator(task_id="extract")
+        dagbag.dags["native_dag"] = DagSerialization.from_dict(DagSerialization.to_dict(dag))
+        return dagbag
+
+    @staticmethod
+    def _native_request(task_callback_type) -> TaskCallbackRequest:
+        return TaskCallbackRequest(
+            filepath="dags.native",
+            ti=TIDataModel(
+                id=uuid.uuid4(),
+                dag_id="native_dag",
+                task_id="extract",
+                run_id="test_run",
+                try_number=1,
+                dag_version_id=uuid.uuid4(),
+            ),
+            bundle_name="testing",
+            bundle_version=None,
+            task_callback_type=task_callback_type,
+        )
+
+    @patch("airflow.dag_processing.processor.execute_task_callbacks", autospec=True)
+    def test_execute_task_callbacks_native_dag(self, mock_execute, tmp_path):
+        dagbag = self._native_bag(tmp_path)
+        request = self._native_request(TaskInstanceState.UP_FOR_RETRY)
+        log = structlog.get_logger()
+        before_execute = create_autospec(lambda: None)
+
+        _execute_task_callbacks(dagbag, request, log, before_execute=before_execute)
+
+        mock_execute.assert_called_once_with(
+            dagbag.dags["native_dag"],
+            dagbag.dags["native_dag"].get_task("extract"),
+            request,
+            log,
+            before_execute=before_execute,
+        )
+
+    @patch("airflow.dag_processing.processor.execute_task_callbacks", autospec=True)
+    def test_execute_task_callbacks_native_dag_skips_a_success_request(self, mock_execute, tmp_path):
+        _execute_task_callbacks(
+            self._native_bag(tmp_path),
+            self._native_request(TaskInstanceState.SUCCESS),
+            structlog.get_logger(),
+        )
+
+        mock_execute.assert_not_called()
 
     def test_execute_task_callbacks_failure_callback(self, spy_agency):
         """Test _execute_task_callbacks executes failure callbacks"""

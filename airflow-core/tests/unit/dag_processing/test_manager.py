@@ -2044,7 +2044,7 @@ class TestDagFileProcessorManager:
         assert not manager._callback_to_execute
 
     @pytest.mark.parametrize(
-        ("request_", "expected"),
+        "request_",
         [
             pytest.param(
                 DagCallbackRequest(
@@ -2054,8 +2054,6 @@ class TestDagFileProcessorManager:
                     bundle_name="testing",
                     bundle_version="v1",
                 ),
-                "Dropping DagCallbackRequest for dags.native (dag_id=native_dag run_id=run): "
-                "Lang-SDK runtimes do not run callbacks",
                 id="dag",
             ),
             pytest.param(
@@ -2072,27 +2070,52 @@ class TestDagFileProcessorManager:
                     bundle_name="testing",
                     bundle_version="v1",
                 ),
-                "Dropping TaskCallbackRequest for dags.native (dag_id=native_dag run_id=run "
-                "task_id=extract): Lang-SDK runtimes do not run callbacks",
                 id="task",
             ),
         ],
     )
     @mock.patch.object(DagFileProcessorManager, "prepare_callback_bundle", autospec=True)
-    def test_a_callback_for_a_coordinator_file_is_dropped(
-        self, mock_prepare_callback_bundle, request_, expected, caplog
+    def test_a_callback_for_a_coordinator_file_is_queued_for_its_file(
+        self, mock_prepare_callback_bundle, request_, tmp_path
     ):
-        with (
-            fake_coordinator(),
-            caplog.at_level(logging.WARNING, logger="airflow.dag_processing.manager"),
-        ):
+        mock_prepare_callback_bundle.return_value = _make_bundle(tmp_path)
+
+        with fake_coordinator():
             manager = DagFileProcessorManager(max_runs=1)
             manager._add_callbacks_to_queue([request_])
 
-        mock_prepare_callback_bundle.assert_not_called()
-        assert not manager._callback_to_execute
-        assert not manager._file_queue
-        assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [expected]
+        [(file, queued)] = manager._callback_to_execute.items()
+        assert (file.rel_path, queued) == (Path("dags.native"), [request_])
+        assert list(manager._file_queue) == [file]
+
+    @mock.patch.object(LangSDKDagFileProcessorProcess, "start", autospec=True)
+    @mock.patch.object(DagFileProcessorProcess, "start", autospec=True)
+    @mock.patch.object(DagFileProcessorManager, "_get_logger_for_dag_file", autospec=True)
+    def test_create_process_runs_the_callbacks_of_a_coordinator_file_in_a_python_child(
+        self, mock_get_logger, mock_start, mock_lang_sdk_start, tmp_path
+    ):
+        mock_get_logger.return_value = (
+            MagicMock(spec=structlog.stdlib.BoundLogger),
+            mock.mock_open()(),
+        )
+        dag_file = DagFileInfo(bundle_name="testing", rel_path=Path("dags.native"), bundle_path=tmp_path)
+        callback = DagCallbackRequest(
+            filepath="dags.native",
+            dag_id="native_dag",
+            run_id="run",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+
+        with fake_coordinator():
+            manager = DagFileProcessorManager(max_runs=1)
+            manager._callback_to_execute[dag_file] = [callback]
+            manager._create_process(dag_file, source=DagParseSource(), team_name=None)
+
+        mock_lang_sdk_start.assert_not_called()
+        mock_start.assert_called_once()
+        assert mock_start.call_args.kwargs["callbacks"] == [callback]
+        assert mock_start.call_args.kwargs["path"] == tmp_path / "dags.native"
 
     @mock.patch.object(DagFileProcessorManager, "prepare_callback_bundle", autospec=True, return_value=None)
     def test_a_queued_callback_is_logged_by_its_identifiers(self, mock_prepare_callback_bundle, caplog):
@@ -7889,11 +7912,10 @@ def test_callback_constructor_outage_allows_other_work_until_retry_expires(
     client.acknowledge_work.assert_not_called()
 
 
-@pytest.mark.parametrize("outcome", ["queued", "expired", "unsupported"])
+@pytest.mark.parametrize("outcome", ["queued", "expired"])
 @mock.patch("airflow.dag_processing.api_requested_work.time", autospec=True)
-@mock.patch("airflow.dag_processing.manager.get_claiming_importer", autospec=True)
 @mock.patch.object(DagFileProcessorManager, "prepare_callback_bundle", autospec=True)
-def test_equal_claimed_callbacks_are_removed_by_identity(prepare, importer, clock, outcome):
+def test_equal_claimed_callbacks_are_removed_by_identity(prepare, clock, outcome):
     client = mock.create_autospec(DagProcessorAPIClient, instance=True)
     manager = create_manager(max_runs=1, api_client=client)
     first = DagCallbackRequest(
@@ -7908,7 +7930,6 @@ def test_equal_claimed_callbacks_are_removed_by_identity(prepare, importer, cloc
         id(second): DeferredCallback(expires_at=0),
     }
     clock.monotonic.return_value = 0
-    importer.return_value = object() if outcome == "unsupported" else None
     prepare.return_value = None if outcome == "expired" else _make_bundle(TEST_DAGS_FOLDER)
 
     manager._add_callbacks_to_queue([second])
@@ -7923,9 +7944,7 @@ def test_equal_claimed_callbacks_are_removed_by_identity(prepare, importer, cloc
         assert not get_api_work_source(manager)._pending_work_acks
     else:
         assert id(second) not in get_api_work_source(manager)._callback_claims
-        assert get_api_work_source(manager)._pending_work_acks == (
-            [] if outcome == "expired" else [("callbacks", work[1])]
-        )
+        assert get_api_work_source(manager)._pending_work_acks == []
 
 
 @mock.patch("airflow.dag_processing.api_requested_work.time", autospec=True)
