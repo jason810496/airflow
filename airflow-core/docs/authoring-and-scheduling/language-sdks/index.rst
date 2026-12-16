@@ -448,6 +448,22 @@ Install each part where it runs:
 
 The compatibility matrix below shows which SDKs support provider operators.
 
+.. _language-sdks/assets:
+
+Assets
+------
+
+A task can list assets, asset aliases and asset references as ``inlets`` and ``outlets``, as a Python task does. In a
+Python Dag with stub TaskHandlers they are those of the ``@task.stub``, and the handler names them by name or by URI.
+A Dag definition declares assets in the SDK's language, and can schedule on them, with a timetable or a partition mapper
+that Airflow or a plugin provides.
+
+An SDK sends each asset URI as written. Airflow normalizes it when it parses the Dag, with the handler of the URI
+scheme, so an asset has the same name and URI whichever language declares it. A task that succeeds emits an event for
+each outlet. An SDK can also let the task set the extra of an event, add partition keys or alias events, read the
+events of an inlet or the events that caused the run, and use the asset state store. The compatibility matrix below
+shows which SDKs support each.
+
 .. _language-sdks/retry-policies:
 
 Retry policies
@@ -621,7 +637,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``timetable`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``task-args`` (MUST †)
      - ✓ 1.0.0
      - ✓ 1.0.0
@@ -689,11 +705,11 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``asset-definition`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``asset-scheduling`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``mapped-task-groups`` (MAY †)
      - ✗
      - ✗
@@ -717,7 +733,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``asset-inlets-outlets`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``task-callbacks`` (MAY †)
      - ✗
      - ✗
@@ -762,7 +778,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``asset-inlets-outlets`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``task-callbacks`` (MAY)
      - ✗
      - ✗
@@ -827,15 +843,15 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``asset-state-store`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``asset-event-emit`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``asset-event-read`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``object-store`` (MAY)
      - ✗
      - ✗

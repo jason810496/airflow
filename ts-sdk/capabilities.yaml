@@ -106,14 +106,20 @@ capabilities:
     sdk_version: "1.0.0"
     note: "taskStateStore.get / set / delete / clear"
   asset-state-store:
-    supported: false
-    note: "no task-facing asset state-store API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "getClient().assetStateStore(asset)"
   asset-event-emit:
-    supported: false
-    note: "runtime does not emit asset events yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "getContext().outletEvents(asset)"
   asset-event-read:
-    supported: false
-    note: "no task-facing asset-event API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "getClient().inletEvents(asset) and getContext().triggeringAssetEvents(asset)"
   object-store:
     supported: true
     since: "3.5.0"
@@ -133,8 +139,10 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
   timetable:
-    supported: false
-    note: "a schedule is a cron expression or preset only"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "cron expression, preset, schedules builders, and timetableRef for a plugin timetable"
   task-args:
     supported: true
     since: "3.4.0"
@@ -219,9 +227,15 @@ capabilities:
     supported: false
     note: 'no local Dag runner yet; the "airflow dags test" command does not take a TypeScript Dag'
   asset-definition:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Asset, AssetAlias, Asset.ref and AssetWatcher"
   asset-scheduling:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "schedules.asset, assetOrTime, assetAndTime and partitionedAsset"
   mapped-task-groups:
     supported: false
     note: "dag.taskGroup takes no inputs to expand over"
@@ -255,10 +269,15 @@ capabilities:
       note: "each instance gets the arguments Airflow resolved for its map index"
   asset-inlets-outlets:
     dag-definition:
-      supported: false
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "inlets and outlets of dag.task"
     stub-task-handler:
-      supported: false
-      note: "runtime does not report task outlets yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "the inlets and outlets of the @task.stub"
   task-callbacks:
     dag-definition:
       supported: false

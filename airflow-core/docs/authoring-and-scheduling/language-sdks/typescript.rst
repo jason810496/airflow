@@ -269,6 +269,10 @@ The builders are ``cron``, ``cronDataInterval``, ``multipleCron``, ``cronPartiti
 the Airflow timetable of the same name and takes its options by their Python names in camel case. Durations are
 seconds. ``events`` takes ``Date`` values or ISO 8601 strings with an offset, and sorts them.
 
+``asset``, ``assetOrTime``, ``assetAndTime`` and ``partitionedAsset`` schedule a Dag on assets (see
+:ref:`typescript-sdk/assets`). ``timetableRef`` from ``@apache-airflow/ts-sdk/python`` names a timetable that a plugin
+registers (see :ref:`typescript-sdk/assets-plugins`).
+
 Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
 each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
@@ -879,6 +883,8 @@ Python Dags and declare Dags of its own. A task left out of the bundle is marked
 Nothing connects to Airflow until ``bundle.serve()``, so a unit test can build a bundle and call a handler
 through ``bundle.getTaskHandler(dagId, taskId)`` without running Airflow.
 
+A stub task can list assets as ``inlets`` and ``outlets``. See :ref:`typescript-sdk/assets-stub`.
+
 TaskFlow arguments
 ~~~~~~~~~~~~~~~~~~
 
@@ -995,14 +1001,16 @@ Three functions give it what it needs while it runs:
        ``clearNumber`` (``0`` for a run that was never cleared), ``partitionKey``, ``triggeringUserName`` and ``note``
        (each ``null`` when the run has none). ``note`` is the Dag run's note as the task started, so it does not show a
        note set afterwards.
+       ``outletEvents(asset)`` and ``triggeringAssetEvents(asset)`` record and read asset events (see
+       :ref:`typescript-sdk/assets`).
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
        ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
    * - ``getParams<T>()``
      - The task's resolved params, the same object as ``getContext().ti.params``, typed as ``T``. See
        :ref:`typescript-sdk/params`.
    * - ``getClient()``
-     - A ``TaskClient`` for Airflow Variables, Connections, XComs, the previous successful Dag run, the Dag run note and
-       the task state store.
+     - A ``TaskClient`` for Airflow Variables, Connections, XComs, the previous successful Dag run, the Dag run note,
+       the task state store, and the events and state store of an asset.
 
 Both work anywhere inside the handler's call, including helper functions and code after an ``await``, and
 throw outside it. Await everything the handler starts: work still running after the handler returns runs
@@ -1068,6 +1076,12 @@ The ``TaskClient``
    * - ``taskStateStore``
      - This task instance's key/value store, with ``get<T>(key)``, ``set(key, value, { retention? })``,
        ``delete(key)`` and ``clear()``. See :ref:`typescript-sdk/task-state-store`.
+   * - ``inletEvents(asset)``
+     - The asset events of an inlet, read with ``query()``, ``first()`` and ``last()``. See
+       :ref:`typescript-sdk/assets-read`.
+   * - ``assetStateStore(asset)``
+     - The key/value store of an asset, with ``get<T>(key)``, ``set(key, value)``, ``delete(key)`` and ``clear()``.
+       See :ref:`typescript-sdk/assets-state`.
 
 .. note::
 
@@ -1643,6 +1657,303 @@ Run ``airflow-ts-provider-spec`` in the package directory to write ``operator-sp
 with its arguments. Publish the file with the package. The Python wrapper and the bindings for other SDKs are
 generated from it. A provider adds no connection type, because connection types and their forms stay in Python.
 
+.. _typescript-sdk/assets:
+
+Assets
+------
+
+An asset names data that tasks produce and that Dags schedule on. A Dag definition declares assets, lists them on its
+tasks and schedules on them. A task emits and reads asset events in either way of using the SDK. See
+:doc:`/authoring-and-scheduling/assets` for the concepts.
+
+Declaring assets
+~~~~~~~~~~~~~~~~
+
+.. code-block:: typescript
+
+    import { Asset, AssetAlias, Dag } from "@apache-airflow/ts-sdk";
+
+    const orders = new Asset({ name: "orders", uri: "s3://lake/orders", group: "sales" });
+    const customers = Asset.ref({ name: "customers" });
+    const dailyExports = new AssetAlias({ name: "daily_exports" });
+
+    const dag = new Dag("orders_etl", { schedule: "@daily", queue: "typescript" });
+    dag.task("load", loadOrders, { outlets: [orders] })();
+    dag.task("report", buildReport, { inlets: [orders, customers] })();
+
+``new Asset`` takes a ``name`` or a ``uri``, and the one you leave out is the other. ``group``, ``extra``, ``watchers``
+and ``accessControl`` are optional. ``accessControl`` names the teams that may produce and consume the asset, and
+Airflow reads it only when Multi-Team mode is on. ``Asset.ref({ name })`` and ``Asset.ref({ uri })`` point at an asset
+that another Dag defines. ``AssetAlias`` stands for assets that a task names while it runs. ``inlets`` and ``outlets``
+take assets, references and aliases, and no conditions.
+
+The SDK sends each URI as you wrote it. Airflow normalizes it when it parses the Dag, so Dags in any language that name
+the same data get the same asset. The SDK refuses what needs no Python to refuse, such as an empty name or the reserved
+``airflow`` URI scheme.
+
+A task fails before its handler runs when an asset it lists is inactive, for example because another Dag declares the
+same name with a different URI, or when an inlet reference points at no asset.
+
+Scheduling on assets
+~~~~~~~~~~~~~~~~~~~~
+
+``schedules.asset`` runs a Dag when its asset condition is met. Combine assets with ``and`` and ``or``, or with
+``Asset.all`` and ``Asset.any``:
+
+.. code-block:: typescript
+
+    import * as schedules from "@apache-airflow/ts-sdk/schedules";
+
+    new Dag("orders_report", { schedule: schedules.asset(orders) });
+    new Dag("orders_and_customers", { schedule: schedules.asset(orders.and(customers)) });
+    new Dag("any_feed", { schedule: schedules.asset(Asset.any(orders, Asset.all(customers, dailyExports))) });
+
+``batchAssetEvents`` says whether one run consumes every event that has queued. Left out, it follows
+:ref:`[scheduler] batch_asset_events <config:scheduler__batch_asset_events>`. A condition that combines assets with
+``and`` always batches, so ``false`` is an error there.
+
+``schedules.assetOrTime(condition, timetable)`` also runs the Dag at the times of a timetable, and
+``schedules.assetAndTime(condition, timetable)`` runs it at those times once the condition is met:
+
+.. code-block:: typescript
+
+    new Dag("orders_nightly", {
+      schedule: schedules.assetOrTime(orders, schedules.cron("0 3 * * *", "UTC")),
+    });
+
+.. _typescript-sdk/assets-emit:
+
+Emitting events
+~~~~~~~~~~~~~~~
+
+A task that succeeds emits one event for each asset outlet. ``getContext().outletEvents(asset)`` sets what goes into
+those events:
+
+.. code-block:: typescript
+
+    import { getContext } from "@apache-airflow/ts-sdk";
+
+    dag.task(
+      "load",
+      async () => {
+        const ctx = getContext();
+        ctx.outletEvents(orders).setExtra({ rows: 42 });
+        ctx.outletEvents(orders).addPartitions(["2026-12-01"]);
+        await ctx
+          .outletEvents(dailyExports)
+          .add(new Asset({ name: "orders_2026_12", uri: "s3://lake/orders/2026-12" }), { rows: 7 });
+      },
+      { outlets: [orders, dailyExports] },
+    )();
+
+* ``setExtra(extra)`` sets the ``extra`` of the event, a JSON object, and replaces one set before.
+* ``addPartitions(keys)`` emits one event for each partition key in place of the one for the Dag run's partition. A key
+  is a string of 1 to 250 characters that is not blank. It throws on an alias.
+* ``add(asset, extra?)`` on an alias emits an event for that asset, and Airflow creates the asset when it does not
+  exist. Await it before the handler returns. It throws on an outlet that is not an alias.
+
+``outletEvents`` throws for an asset that is not an outlet of the task, and for a reference that points at no asset.
+The events go out with the task's success, so a failed task emits none.
+
+.. _typescript-sdk/assets-read:
+
+Reading events
+~~~~~~~~~~~~~~
+
+``getContext().triggeringAssetEvents(asset)`` lists the events that caused the Dag run, for an asset, a reference or an
+alias. It reads the run context, so it returns at once and gives ``[]`` for an asset with no events.
+``getClient().inletEvents(asset)`` reads the events of an inlet, whatever caused the run, with ``query``, ``first`` and
+``last``:
+
+.. code-block:: typescript
+
+    import { getClient, getContext } from "@apache-airflow/ts-sdk";
+
+    export async function readOrderEvents() {
+      const caused = getContext().triggeringAssetEvents(orders);
+
+      const events = getClient().inletEvents(orders);
+      const recent = await events.query({ ascending: false, limit: 5 });
+      const oldest = await events.first({ partitionKey: "2026-12-01" });
+      const latest = await events.last({ extra: { source: "api" } });
+      return { caused: caused.length, recent: recent.length, oldest: oldest?.id, latest: latest?.id };
+    }
+
+Every filter is optional, and an event has to match all that are set:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Filter
+     - Matches
+   * - ``after``, ``before``
+     - Events at or after, or at or before, a time. Pass a ``Date`` or an ISO 8601 string with an offset.
+   * - ``partitionKey``
+     - Events with exactly this partition key.
+   * - ``partitionKeyPattern``
+     - Events whose partition key matches a regular expression. Airflow refuses it unless
+       :ref:`[api] regexp_query_timeout <config:api__regexp_query_timeout>` is a positive number of seconds.
+   * - ``extra``
+     - Events whose ``extra`` holds each of these keys with exactly this string. A value that is a number or another
+       non-string never matches.
+   * - ``ascending``, ``limit``
+     - Oldest first unless ``ascending`` is ``false``, and at most ``limit`` events. ``query`` only.
+
+``first`` and ``last`` return the oldest and the newest match, or ``null``. ``inletEvents`` throws for an asset that is
+not an inlet of the task, before it sends a request.
+
+An event has ``id``, ``timestamp``, ``extra``, ``asset``, ``sourceDagId``, ``sourceTaskId``, ``sourceRunId``,
+``sourceMapIndex`` and ``partitionKey``. An event from ``triggeringAssetEvents`` has no ``id`` and adds
+``sourceAliases``, the aliases it came through.
+
+.. _typescript-sdk/assets-state:
+
+The asset state store
+~~~~~~~~~~~~~~~~~~~~~
+
+The asset state store keeps key/value state for an asset, shared by every task and Dag run that uses it, so one run can
+leave a watermark for the next. See :doc:`/core-concepts/asset-state-store` for the concept:
+
+.. code-block:: typescript
+
+    export async function loadNewOrders() {
+      const store = getClient().assetStateStore(orders);
+      const since = (await store.get<string>("watermark")) ?? "1970-01-01";
+      const newest = await loadOrdersSince(since);
+      await store.set("watermark", newest);
+    }
+
+It has ``get<T>(key)``, ``set(key, value)``, ``delete(key)`` and ``clear()``. A key is a non-empty string, and a value
+is JSON and never ``null``, as in the task state store. A value stays until it is deleted. ``get`` returns ``null`` for
+a missing key.
+
+``assetStateStore`` takes an asset or a reference that is an inlet or an outlet of the task. It throws for an alias and
+for any other asset, before it sends a request. An asset or a reference by name is addressed by name, and a reference
+by URI by that URI. Unlike the task state store, it goes through
+:ref:`[workers] state_store_backend <config:workers__state_store_backend>` when one is set.
+
+Partitioned assets
+~~~~~~~~~~~~~~~~~~
+
+``schedules.partitionedAsset`` runs a Dag for each partition key of its assets, as in :ref:`asset-partitions`. The
+builders of ``@apache-airflow/ts-sdk/mappers`` say how the key of an upstream event becomes the key of the Dag run:
+
+.. code-block:: typescript
+
+    import * as mappers from "@apache-airflow/ts-sdk/mappers";
+
+    const hourly = new Asset({ name: "hourly", uri: "s3://lake/hourly" });
+
+    new Dag("daily_report", {
+      schedule: schedules.partitionedAsset(hourly, {
+        defaultMapper: mappers.startOfDay({ inputFormat: "%Y-%m-%dT%H", outputFormat: "%Y-%m-%d" }),
+      }),
+    });
+
+A producer adds keys such as ``2026-12-01T10`` with ``addPartitions``, and the run reads its key from
+``getContext().dagRun.partitionKey``. An event with a partition key runs only Dags scheduled with ``partitionedAsset``,
+and these Dags ignore an event with none. Two events that map to one key, such as two hours of one day, make two runs,
+unless a ``rollup`` collects them.
+
+``defaultMapper`` maps the key of an asset with no mapper of its own, and is ``identity()`` when left out. ``mappers``
+gives a mapper for each asset as ``[asset, mapper]`` pairs, and an alias takes none.
+
+The builders are:
+
+* ``identity``, ``fixedKey`` and ``allowedKey`` for text keys.
+* ``startOfHour``, ``startOfDay``, ``startOfWeek``, ``startOfMonth``, ``startOfQuarter`` and ``startOfYear`` for date
+  keys. They take ``inputFormat``, ``outputFormat`` and ``timezone``.
+* ``chain`` and ``product`` to combine mappers.
+* ``rollup`` and ``fanOut`` for periods. A ``rollup`` runs the Dag once for the upstream keys of a period, as a
+  ``window`` lists them, when its ``waitPolicy`` is met. A ``fanOut`` runs it once for each member of the window.
+* ``hourWindow``, ``dayWindow``, ``weekWindow``, ``monthWindow``, ``quarterWindow``, ``yearWindow`` and
+  ``segmentWindow`` for windows, and ``waitForAll`` and ``minimumCount`` for wait policies.
+
+The SDK refuses the pairings that Airflow refuses, such as a date window around a text mapper, or
+``batchAssetEvents: false`` around a rollup, when it builds the Dag.
+
+.. _typescript-sdk/assets-plugins:
+
+References to Python classes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``@apache-airflow/ts-sdk/python`` names Python classes that a bundle cannot import. Each takes the import path of the
+class and the arguments of its constructor, and Airflow builds the class when it parses the Dag:
+
+* ``timetableRef`` is a timetable that a plugin registers, to use as the ``schedule``.
+* ``partitionMapperRef`` is a partition mapper that a plugin registers.
+* ``triggerRef`` is a ``BaseEventTrigger``, for the ``trigger`` of an ``AssetWatcher``. It takes a triggerer ``queue``
+  as an option.
+
+.. code-block:: typescript
+
+    import { Asset, AssetWatcher, Dag, timedelta } from "@apache-airflow/ts-sdk";
+    import { timetableRef, triggerRef } from "@apache-airflow/ts-sdk/python";
+
+    new Dag("workdays", {
+      schedule: timetableRef("my_plugin.WorkdayTimetable", {
+        holidays: "us",
+        grace: timedelta({ hours: 1 }),
+      }),
+    });
+
+    const incoming = new Asset({
+      name: "incoming",
+      uri: "file:///data/incoming.csv",
+      watchers: [
+        new AssetWatcher({
+          name: "incoming_deleted",
+          trigger: triggerRef("airflow.providers.standard.triggers.file.FileDeleteTrigger", {
+            filepath: "/data/incoming.csv",
+            poke_interval: 2,
+          }),
+        }),
+      ],
+    });
+
+An argument is a string, number, boolean, ``null``, ``Date``, ``timedelta()``, asset, array or object. A path under
+``airflow.timetables`` or ``airflow.partition_mappers`` is an error, because a builder covers those classes. Install
+the plugin where the Dag processor runs. A watcher queues an asset event whenever its trigger fires, so a Dag scheduled
+on the asset runs with no task producing it. The triggerer runs the trigger, so install its provider there too.
+
+.. _typescript-sdk/assets-stub:
+
+Assets in a stub task
+~~~~~~~~~~~~~~~~~~~~~
+
+A stub TaskHandler has no Dag definition, so the assets of its task are the ``inlets`` and ``outlets`` of the
+``@task.stub`` in the Python Dag, mapped or not. A handler names one with an asset or a reference, by name or by URI:
+
+.. code-block:: python
+
+    from airflow.sdk import Asset, dag, task
+
+    orders = Asset(name="orders", uri="s3://lake/orders")
+
+
+    @dag
+    def orders_stub():
+        @task.stub(queue="typescript", outlets=[orders])
+        def load(): ...
+
+        load()
+
+
+    orders_stub()
+
+.. code-block:: typescript
+
+    bundle.register(
+      new TaskHandler("orders_stub", "load", async () => {
+        getContext().outletEvents(Asset.ref({ name: "orders" })).setExtra({ rows: 42 });
+      }),
+    );
+
+``outletEvents``, ``inletEvents`` and ``assetStateStore`` throw for an asset that the ``@task.stub`` does not declare.
+``triggeringAssetEvents`` gives ``[]`` for one. A handler that records no event still emits one for each asset outlet
+when it succeeds.
+
 Logging
 -------
 
@@ -1880,8 +2191,8 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and mapped task
-  groups have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
+* **A Dag declared in TypeScript cannot express everything yet.** Mapped task groups have no TypeScript form.
+  Declare such a Dag in Python, and implement its tasks in TypeScript with
   :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
