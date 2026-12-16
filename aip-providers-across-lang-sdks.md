@@ -90,7 +90,7 @@ The Python class only serializes its arguments. The TypeScript coordinator runs 
 
 ### Candidate providers
 
-A Lang SDK provider is worth adding only when that language's library gives users something the Python provider
+A provider implemented in a Lang SDK is worth adding only when that language's library gives users something the Python provider
 cannot. Airflow does not re-implement its Python providers in other languages. Candidates:
 
 | SDK | Provider (library) | Why users care |
@@ -121,58 +121,25 @@ Users install each half where it runs:
 | A Dag in the implementing language | A dependency of the Dag project. Workers need nothing more |
 | A Dag in another language | The binding in the Dag project, plus the provider on the workers that run its tasks (see below) |
 
-For a Python provider, the Python workers need the provider, as they do today:
+Where the provider goes depends only on the language it is implemented in, whatever the Dag's language:
 
-```bash
-pip install apache-airflow-providers-amazon==9.42.0
-```
+| Provider implemented in | Install on the workers that run its tasks | `[sdk] coordinators` entry |
+| --- | --- | --- |
+| Python | `pip install apache-airflow-providers-amazon==9.42.0` | None |
+| TypeScript | `npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-playwright` | `{"ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator", "kwargs": {"node_modules_path": "/opt/airflow/ts/node_modules"}}}` |
+| Go | The SDK's runner at `/opt/airflow/go-providers/airflow-provider-runner`, and each provider's executable in its own directory, such as `/opt/airflow/go-providers/helm/airflow-provider-helm` | `{"go": {"classpath": "airflow.sdk.coordinators.executable.ExecutableCoordinator", "kwargs": {"go_providers_path": "/opt/airflow/go-providers"}}}` |
+| Java | The SDK jars in `/opt/airflow/java-providers/sdk/`, and each provider's jars in their own directory, such as `/opt/airflow/java-providers/jdbc/` | `{"java": {"classpath": "airflow.sdk.coordinators.java.JavaCoordinator", "kwargs": {"java_providers_path": "/opt/airflow/java-providers"}}}` |
 
-For a Lang SDK provider, the workers that serve its language's queue need the native package in the coordinator's
-providers path, and `[sdk] coordinators` names that path:
-
-- TypeScript:
-
-  ```bash
-  npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-playwright
-  ```
-
-  ```json
-  {"ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator",
-          "kwargs": {"node_modules_path": "/opt/airflow/ts/node_modules"}}}
-  ```
-
-- Go: copy the SDK's `airflow-provider-runner` to the root of the path, and each provider's executable into a
-  directory named after the provider.
-
-  ```
-  /opt/airflow/go-providers/airflow-provider-runner
-  /opt/airflow/go-providers/helm/airflow-provider-helm
-  ```
-
-  ```json
-  {"go": {"classpath": "airflow.sdk.coordinators.executable.ExecutableCoordinator",
-          "kwargs": {"go_providers_path": "/opt/airflow/go-providers"}}}
-  ```
-
-- Java: copy the SDK jars to `sdk/`, and each provider's jars into a directory named after the provider.
-
-  ```
-  /opt/airflow/java-providers/sdk/...
-  /opt/airflow/java-providers/jdbc/airflow-provider-jdbc-<version>.jar
-  ```
-
-  ```json
-  {"java": {"classpath": "airflow.sdk.coordinators.java.JavaCoordinator",
-            "kwargs": {"java_providers_path": "/opt/airflow/java-providers"}}}
-  ```
-
-`[sdk] queue_to_coordinator` routes the language's queue to that coordinator, as it does for any Lang SDK task.
+For a provider implemented in a Lang SDK, `[sdk] queue_to_coordinator` routes the language's queue to that
+coordinator, as it does for any Lang SDK task.
 
 Hooks do not cross languages. A task in any language reads the same Airflow connection through a hook in its own
-language. Connection types and their UI forms stay in Python, so a Lang SDK provider that adds a connection type
-declares it in its Python binding. The API server shows that connection form only when the Python binding is
-installed there. The binding is optional: without it, users still create the connection with the CLI, the REST API or
-an environment variable, and tasks read it as usual.
+language. Connection types and their UI forms stay in Python, so a provider implemented in a Lang SDK that adds a
+connection type declares it in its Python binding.
+
+The API server shows that connection form only when the Python binding is installed there. The binding is optional
+for the API server: without it, users still create the connection with the CLI, the REST API or an environment
+variable, and tasks read it as usual.
 
 ## Provider Registry
 
@@ -188,13 +155,13 @@ A Python provider's page shows the TypeScript, Go and Java bindings, with instal
 
 ![Amazon provider page with the TypeScript tab selected](images/registry-provider-amazon.png)
 
-A Lang SDK provider's page shows the native package and the generated bindings:
+The page of a provider implemented in a Lang SDK shows the native package and the generated bindings:
 
 ![Playwright provider page with the Python tab selected](images/registry-provider-ts-playwright.png)
 
 ## Open item: release cadence
 
-Who releases the generated bindings and the native Lang SDK provider packages, and how they fit the
+Who releases the generated bindings and the native packages of providers implemented in a Lang SDK, and how they fit the
 provider release waves:
 
 - **Option A:** the provider release manager generates and publishes every binding and native package in
@@ -202,7 +169,7 @@ provider release waves:
 - **Option B:** the provider release manager commits the specs only. A Lang SDK release manager releases bindings and
   native packages on their own cadence, such as every two or three provider waves, or when needed.
 
-Either option also decides who maintains Lang SDK providers in the community. Option B amends decision 8 of ADR-0009.
+Either option also decides who maintains providers implemented in a Lang SDK in the community. Option B amends decision 8 of ADR-0009.
 
 ## Considerations
 
@@ -223,7 +190,7 @@ Execution API run context gets one optional field that carries the operator's cl
 
 ### What is out of scope?
 
-- YAML Dags. They can already `$import` any Python provider, and a Lang SDK provider's Python binding works with the
+- YAML Dags. They can already `$import` any Python provider, and the Python binding of a provider implemented in a Lang SDK works with the
   same `$import`.
 - Re-implementing Python providers in TypeScript, Go or Java. Generated bindings cover using them from those languages.
 
@@ -231,8 +198,8 @@ Execution API run context gets one optional field that carries the operator's cl
 
 - TypeScript, Go and Java Dags can use Python providers through generated bindings, and prek keeps the bindings in
   sync with each provider.
-- Each SDK has a provider runner, and at least one Lang SDK provider per SDK is released and used from a Python Dag.
-- The Provider Registry lists Lang SDK providers and shows the bindings of Python providers.
+- Each SDK has a provider runner, and at least one provider implemented in each SDK is released and used from a Python Dag.
+- The Provider Registry lists providers implemented in a Lang SDK and shows the bindings of Python providers.
 - The release process for bindings and native packages is decided and documented.
 
 ## References
