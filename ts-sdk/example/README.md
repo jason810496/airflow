@@ -89,6 +89,9 @@ These Dags are declared entirely in TypeScript:
 | `ts_hitl_*`                 | `src/hitl.ts`                        | One Dag per human-in-the-loop feature, such as approvals, options, timeouts, and forms |
 | `ts_hitl_ai_approval`       | `src/ai-approval.ts`                 | An agent that asks a person to review its tool call before it acts                     |
 | `ts_operator_lifecycle*`    | `src/features/operator-lifecycle.ts` | Operator classes with template fields, `preExecute`, `postExecute`, and `onKill`       |
+| `ts_dag_result`             | `src/features/dag-result.ts`         | Tasks marked with `returnsDagResult`, whose return values are the Dag run's result     |
+| `ts_dag_result_mapped`      | `src/features/dag-result.ts`         | A mapped task marked with `returnsDagResult`, whose result is a list                   |
+| `ts_dag_result_invalid`     | `src/features/dag-result-invalid.ts` | A result task that pushes no value, so the Dag processor refuses the Dag               |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -103,11 +106,12 @@ Answer the human-in-the-loop requests on the **Required Actions** page.
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
 
-| Dag                           | Source                                                                  | Shows                                                               |
-| ----------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `typescript_example`          | `dags/typescript_example.py`, `src/main.ts`                             | Variables, Connections, XComs, and the task state store             |
-| `typescript_taskflow_example` | `dags/typescript_taskflow_example.py`, `src/taskflow.ts`                | TaskFlow arguments passed from Python to TypeScript handlers        |
-| `ts_operator_lifecycle_stub`  | `dags/operator_lifecycle_stub.py`, `src/features/operator-lifecycle.ts` | Stub tasks that run through the same lifecycle as an operator class |
+| Dag                           | Source                                                                  | Shows                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `typescript_example`          | `dags/typescript_example.py`, `src/main.ts`                             | Variables, Connections, XComs, and the task state store                       |
+| `typescript_taskflow_example` | `dags/typescript_taskflow_example.py`, `src/taskflow.ts`                | TaskFlow arguments passed from Python to TypeScript handlers                  |
+| `ts_operator_lifecycle_stub`  | `dags/operator_lifecycle_stub.py`, `src/features/operator-lifecycle.ts` | Stub tasks that run through the same lifecycle as an operator class           |
+| `ts_dag_result_stub`          | `dags/dag_result_stub.py`, `src/features/dag-result.ts`                 | A stub task marked with `@result`, whose return value is the Dag run's result |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
