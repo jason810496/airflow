@@ -199,10 +199,24 @@ class AirflowClient:
             time.sleep(check_interval)
         raise TimeoutError(f"DAG run {run_id} for DAG {dag_id} did not complete within {timeout} seconds.")
 
-    def get_xcom_value(self, dag_id: str, task_id: str, run_id: str, key: str, map_index=-1):
+    def get_xcom_value(
+        self,
+        dag_id: str,
+        task_id: str,
+        run_id: str,
+        key: str,
+        map_index=-1,
+        region_id: str | None = None,
+        region_index: int | None = None,
+    ):
+        """Get an XCom entry; ``region_id`` and ``region_index`` select one iteration of a loop task."""
+        params: dict = {"map_index": map_index}
+        if region_id is not None:
+            params.update(region_id=region_id, region_index=region_index)
         return self._make_request(
             method="GET",
-            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/xcomEntries/{key}?map_index={map_index}",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/xcomEntries/{key}",
+            params=params,
         )
 
     def get_variable(self, key: str):
@@ -335,15 +349,24 @@ class AirflowClient:
         )
 
     def get_task_logs(
-        self, dag_id: str, run_id: str, task_id: str, try_number: int = 1, map_index: int | None = None
+        self,
+        dag_id: str,
+        run_id: str,
+        task_id: str,
+        try_number: int = 1,
+        map_index: int | None = None,
+        region_id: str | None = None,
+        region_index: int | None = None,
     ):
-        """Get task logs via API."""
+        """Get task logs via API; ``region_id`` and ``region_index`` select one iteration of a loop task."""
         endpoint = f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/logs/{try_number}"
         if map_index is not None:
             endpoint += f"?map_index={map_index}"
+        params = {"region_id": region_id, "region_index": region_index} if region_id is not None else None
         return self._make_request(
             method="GET",
             endpoint=endpoint,
+            params=params,
         )
 
     def get_event_logs(self, dag_id: str, run_id: str, task_id: str | None = None) -> list[dict]:
