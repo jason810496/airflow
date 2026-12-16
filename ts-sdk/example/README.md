@@ -97,6 +97,7 @@ These Dags are declared entirely in TypeScript:
 | `ts_setup_teardown*`        | `src/features/setup-teardown.ts`     | A setup and a teardown around a cluster, in a Dag and in task groups                   |
 | `ts_object_storage*`        | `src/features/object-storage.ts`     | Paths as XCom values, with reads and writes on local, memory, and S3 files             |
 | `ts_resumable`              | `src/features/resumable.ts`          | A retry that reconnects to a Glue job or an LLM job instead of submitting it again     |
+| `ts_sensors*`               | `src/features/sensors-deferral.ts`   | Sensors that poke or reschedule, back off, time out, or fail softly                    |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -115,6 +116,9 @@ connections, which `test_ts_sdk_object_storage.py` in `airflow-e2e-tests` create
 pointing at a moto server, which must move a Glue job run one state per read, and `pydanticai_default` pointing at
 `tools/mock-llm-job-server.mjs`. The header of `src/features/resumable.ts` gives the commands.
 
+`ts_sensors` waits for a Variable that its `arm_flag` task sets after 25 seconds. `ts_sensors_default_timeout` has a sensor
+with no `timeout`, so it fails at `[sensors] default_timeout`, which is 7 days unless you set it lower.
+
 ## Python Dag with stub TaskHandler
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
@@ -130,6 +134,7 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `ts_setup_teardown_stub`      | `dags/setup_teardown_stub.py`, `src/features/setup-teardown.ts`         | A `@setup` and a `@teardown` stub task, with handlers that run in TypeScript  |
 | `ts_object_storage_stub`      | `dags/object_storage_stub.py`, `src/features/object-storage.ts`         | Stub tasks that exchange paths with Python tasks                              |
 | `ts_resumable_stub`           | `dags/resumable_stub.py`, `src/features/resumable.ts`                   | A stub task whose handler reconnects to a Glue job after a crash              |
+| `ts_sensors_stub`             | `dags/sensors_stub.py`, `src/features/sensors-deferral.ts`              | A stub task whose handler is a sensor, rescheduled until a Variable is `yes`  |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
