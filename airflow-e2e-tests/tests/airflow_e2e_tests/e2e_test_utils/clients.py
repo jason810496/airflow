@@ -252,6 +252,16 @@ class AirflowClient:
                 raise
             return self._make_request(method="PATCH", endpoint=f"variables/{key}", json=body)
 
+    def set_connection(self, connection_id: str, conn_type: str, **fields):
+        """Create or replace an Airflow Connection via API; ``fields`` are host, login, extra and the like."""
+        body = {"connection_id": connection_id, "conn_type": conn_type, **fields}
+        try:
+            return self._make_request(method="POST", endpoint="connections", json=body)
+        except requests.HTTPError as exc:
+            if exc.response is None or exc.response.status_code != HTTPStatus.CONFLICT:
+                raise
+            return self._make_request(method="PATCH", endpoint=f"connections/{connection_id}", json=body)
+
     def get_tasks(self, dag_id: str):
         """List a Dag's tasks, with the edges each one carries."""
         return self._make_request(method="GET", endpoint=f"dags/{dag_id}/tasks")

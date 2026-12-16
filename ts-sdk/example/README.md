@@ -95,6 +95,7 @@ These Dags are declared entirely in TypeScript:
 | `ts_mapped_tasks*`          | `src/features/mapped-tasks.ts`       | Task mapping with `expand`, `expandKwargs`, `partial`, `map`, `zip`, and `concat`      |
 | `ts_task_loop*`             | `src/features/task-loop.ts`          | Loops that stop on a gate or a count, and a gate that fails at `maxIterations`         |
 | `ts_setup_teardown*`        | `src/features/setup-teardown.ts`     | A setup and a teardown around a cluster, in a Dag and in task groups                   |
+| `ts_object_storage*`        | `src/features/object-storage.ts`     | Paths as XCom values, with reads and writes on local, memory, and S3 files             |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -104,6 +105,10 @@ airflow dags trigger typescript_native_example
 ```
 
 Answer the human-in-the-loop requests on the **Required Actions** page.
+
+The `ts_object_storage*` Dags need an S3 endpoint behind the `aws_default` connection with a bucket named `demo`,
+and `opendal` next to the bundle, which `pnpm install` in this directory provides. Their error cases read more
+connections, which `test_ts_sdk_object_storage.py` in `airflow-e2e-tests` creates.
 
 ## Python Dag with stub TaskHandler
 
@@ -118,6 +123,7 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `ts_mapped_tasks_stub`        | `dags/mapped_tasks_stub.py`, `src/features/mapped-stubs.ts`             | Mapped stub tasks, with arguments Airflow resolves before the handler runs    |
 | `ts_task_loop_stub`           | `dags/task_loop_stub.py`, `src/features/task-loop.ts`                   | Stub tasks in a loop with a Python gate, and one that reads every iteration   |
 | `ts_setup_teardown_stub`      | `dags/setup_teardown_stub.py`, `src/features/setup-teardown.ts`         | A `@setup` and a `@teardown` stub task, with handlers that run in TypeScript  |
+| `ts_object_storage_stub`      | `dags/object_storage_stub.py`, `src/features/object-storage.ts`         | Stub tasks that exchange paths with Python tasks                              |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
