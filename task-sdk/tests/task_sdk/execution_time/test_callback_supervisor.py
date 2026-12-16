@@ -39,8 +39,14 @@ from task_sdk import make_client
 
 from airflow.sdk import DAG, BaseNotifier, CallbackMeta, CallbackSource, DeadlineContext, Param, timezone
 from airflow.sdk._shared.module_loading import get_unique_dag_module_name
-from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
-from airflow.sdk.api.datamodels._generated import CallbackTerminalState, DagRunState, DagRunType, XComResponse
+from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client, DagRunOperations
+from airflow.sdk.api.datamodels._generated import (
+    CallbackTerminalState,
+    DagRun,
+    DagRunState,
+    DagRunType,
+    XComResponse,
+)
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.callback_supervisor import (
     CallbackSubprocess,
@@ -48,12 +54,14 @@ from airflow.sdk.execution_time.callback_supervisor import (
     _parse_callback_dag,
     execute_callback,
     supervise_callback,
+    supervise_lang_sdk_callback,
 )
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
     CommsDecoder,
     ConnectionResult,
     DagRunResult,
+    DeadlineCallbackStartupDetails,
     ErrorResponse,
     GetConnection,
     GetDagRun,
@@ -67,6 +75,12 @@ from airflow.sdk.execution_time.comms import (
     _RequestFrame,
 )
 from airflow.sdk.execution_time.context import build_deadline_callback_context
+from airflow.sdk.execution_time.coordinator import (
+    BaseCoordinator,
+    CallbackLaunchError,
+    CoordinatorManager,
+    InvalidCoordinatorError,
+)
 from airflow.sdk.plugins_manager import AirflowPlugin
 
 from tests_common.test_utils.config import conf_vars
@@ -1085,6 +1099,235 @@ class TestSuperviseCallbackReportsTerminalState:
         mock_start.return_value = Mock(wait=Mock(return_value=0))
 
         assert self._supervise(client) == 0
+
+
+class TestSuperviseLangSdkCallback:
+    """The SDK function of a deadline alert runs in the runtime of the coordinator that its queue maps to."""
+
+    CALLBACK_ID = "01890a5d-ac70-7a5b-b7d5-0dd5b1c7be47"
+    DEADLINE_ID = "0190a5d1-0000-7000-8000-000000000001"
+    NOW = timezone.datetime(2026, 12, 15, 10, 0, 0)
+
+    @pytest.fixture
+    def client(self, callback_client):
+        callback_client.dag_runs = Mock(spec=DagRunOperations)
+        callback_client.dag_runs.get_detail.return_value = DagRun(
+            dag_id="daily_report",
+            run_id="manual__2026-12-15",
+            logical_date=self.NOW,
+            data_interval_start=self.NOW,
+            data_interval_end=self.NOW,
+            run_after=self.NOW,
+            start_date=self.NOW,
+            end_date=None,
+            run_type=DagRunType.MANUAL,
+            state=DagRunState.RUNNING,
+            consumed_asset_events=[],
+            partition_key=None,
+        )
+        return callback_client
+
+    @pytest.fixture
+    def coordinator(self):
+        coordinator = Mock(spec=BaseCoordinator)
+        coordinator.execute_callback.return_value = BaseCoordinator.CallbackResult(0, "success")
+        manager = Mock(spec=CoordinatorManager)
+        manager.for_queue.return_value = coordinator
+        with (
+            patch(
+                "airflow.sdk.execution_time.coordinator.get_coordinator_manager",
+                autospec=True,
+                return_value=manager,
+            ),
+            patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True),
+        ):
+            coordinator.manager = manager
+            yield coordinator
+
+    def _supervise(self, client, **overrides):
+        kwargs = {
+            "id": self.CALLBACK_ID,
+            "path": "example.com/reports.Escalate",
+            "queue": "ts",
+            "dag_id": "daily_report",
+            "run_id": "manual__2026-12-15",
+            "deadline_id": self.DEADLINE_ID,
+            "deadline_time": "2026-12-15T10:00:00+00:00",
+            "dag_rel_path": Path("reports.native"),
+            "bundle_info": BundleInfo(name="dags", version="v9", version_data={"sha": "abc"}),
+            "client": client,
+            **overrides,
+        }
+        return supervise_lang_sdk_callback(**kwargs)
+
+    def _assert_finished(self, client, state, output):
+        client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID), state=state, output=output
+        )
+
+    def test_runs_the_function_in_the_runtime_of_the_queue(self, client, coordinator):
+        assert self._supervise(client) == 0
+
+        coordinator.manager.for_queue.assert_called_once_with("ts")
+        coordinator.execute_callback.assert_called_once()
+        kwargs = coordinator.execute_callback.call_args.kwargs
+        assert kwargs["client"] is client
+        assert kwargs["subprocess_logs_to_stdout"] is True
+        request = kwargs["request"]
+        assert isinstance(request, DeadlineCallbackStartupDetails)
+        assert request.path == "example.com/reports.Escalate"
+        assert (request.dag_id, request.run_id) == ("daily_report", "manual__2026-12-15")
+        assert request.dag_rel_path == "reports.native"
+        assert request.bundle_info == BundleInfo(name="dags", version="v9", version_data={"sha": "abc"})
+        assert request.dag_run is client.dag_runs.get_detail.return_value
+        assert request.deadline.id == uuid.UUID(self.DEADLINE_ID)
+        assert request.deadline.deadline_time == timezone.datetime(2026, 12, 15, 10, 0, 0)
+        assert request.sentry_integration == ""
+        client.dag_runs.get_detail.assert_called_once_with("daily_report", "manual__2026-12-15")
+        self._assert_finished(client, CallbackTerminalState.SUCCESS, None)
+
+    def test_exchanges_the_token_before_the_runtime_starts(self, client, coordinator):
+        calls: list[str] = []
+        client.callbacks.run.side_effect = lambda callback_id: calls.append("exchange")
+        coordinator.execute_callback.side_effect = lambda **kwargs: (
+            calls.append("run") or BaseCoordinator.CallbackResult(0, "success")
+        )
+
+        self._supervise(client)
+
+        client.callbacks.run.assert_called_once_with(uuid.UUID(self.CALLBACK_ID))
+        assert calls == ["exchange", "run"]
+
+    def test_rejected_exchange_runs_nothing(self, client, coordinator):
+        client.callbacks.run.side_effect = RuntimeError("409 Conflict: token already exchanged")
+
+        with pytest.raises(RuntimeError, match="already exchanged"):
+            self._supervise(client)
+
+        coordinator.execute_callback.assert_not_called()
+        client.callbacks.finish.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("result", "output"),
+        [
+            pytest.param(
+                BaseCoordinator.CallbackResult(1, "failed", "The runtime exited with code 1"),
+                "The runtime exited with code 1",
+                id="error-of-the-coordinator",
+            ),
+            pytest.param(
+                BaseCoordinator.CallbackResult(3, "failed"),
+                "The runtime exited with code 3",
+                id="exit-code-only",
+            ),
+        ],
+    )
+    def test_runtime_failure_is_reported_then_raised(self, client, coordinator, result, output):
+        coordinator.execute_callback.return_value = result
+
+        with pytest.raises(RuntimeError, match=output):
+            self._supervise(client)
+
+        self._assert_finished(client, CallbackTerminalState.FAILED, output)
+
+    def test_launch_error_is_reported_then_raised(self, client, coordinator):
+        coordinator.execute_callback.side_effect = CallbackLaunchError("The runtime is too old")
+
+        with pytest.raises(RuntimeError, match="too old"):
+            self._supervise(client)
+
+        self._assert_finished(
+            client,
+            CallbackTerminalState.FAILED,
+            "The callback for queue 'ts' cannot run: The runtime is too old",
+        )
+
+    @pytest.mark.parametrize("queue", [None, ""])
+    def test_a_callback_without_a_queue_fails_before_any_read(self, client, coordinator, queue):
+        with pytest.raises(RuntimeError, match="names no queue"):
+            self._supervise(client, queue=queue)
+
+        coordinator.manager.for_queue.assert_not_called()
+        client.dag_runs.get_detail.assert_not_called()
+        self._assert_finished(client, CallbackTerminalState.FAILED, ANY)
+        assert "[sdk] queue_to_coordinator" in client.callbacks.finish.call_args.kwargs["output"]
+
+    def test_a_callback_without_a_bundle_fails(self, client, coordinator):
+        with pytest.raises(RuntimeError, match="has no Dag bundle"):
+            self._supervise(client, bundle_info=None)
+
+        coordinator.execute_callback.assert_not_called()
+        self._assert_finished(client, CallbackTerminalState.FAILED, ANY)
+
+    def test_a_queue_with_no_coordinator_fails_with_the_setting_to_change(self, client):
+        manager = CoordinatorManager(coordinator_specs={}, queue_to_coordinator={})
+        with (
+            patch(
+                "airflow.sdk.execution_time.coordinator.get_coordinator_manager",
+                autospec=True,
+                return_value=manager,
+            ),
+            patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True),
+            pytest.raises(RuntimeError, match=r"queue 'ts'.*\[sdk\] queue_to_coordinator"),
+        ):
+            self._supervise(client)
+
+        self._assert_finished(client, CallbackTerminalState.FAILED, ANY)
+
+    def test_a_queue_mapped_to_a_missing_coordinator_fails(self, client, coordinator):
+        coordinator.manager.for_queue.side_effect = InvalidCoordinatorError(
+            "Queue 'ts' configured to nonexistent coordinator"
+        )
+
+        with pytest.raises(RuntimeError, match="nonexistent coordinator"):
+            self._supervise(client)
+
+        coordinator.execute_callback.assert_not_called()
+        self._assert_finished(client, CallbackTerminalState.FAILED, ANY)
+
+    def test_a_failed_dag_run_read_reports_the_supervisor_error(self, client, coordinator):
+        client.dag_runs.get_detail.side_effect = ConnectionError("API unreachable")
+
+        with pytest.raises(ConnectionError):
+            self._supervise(client)
+
+        coordinator.execute_callback.assert_not_called()
+        self._assert_finished(
+            client,
+            CallbackTerminalState.FAILED,
+            "Callback supervisor error: ConnectionError: API unreachable",
+        )
+
+    def test_a_failure_to_report_does_not_mask_the_outcome(self, client, coordinator):
+        client.callbacks.finish.side_effect = RuntimeError("API unreachable")
+
+        assert self._supervise(client) == 0
+
+    def test_writes_the_failure_to_the_log_file_and_closes_it(self, client, coordinator, tmp_path):
+        coordinator.execute_callback.return_value = BaseCoordinator.CallbackResult(
+            1, "failed", "The runtime exited with code 1"
+        )
+        logger = Mock(spec=["error"])
+        log_file = Mock(spec=["close"])
+
+        with (
+            patch(
+                "airflow.sdk.execution_time.callback_supervisor._configure_logging",
+                autospec=True,
+                return_value=(logger, log_file),
+            ) as configure,
+            pytest.raises(RuntimeError),
+        ):
+            self._supervise(client, log_path="executor_callbacks/daily_report/cb.log")
+
+        configure.assert_called_once_with("executor_callbacks/daily_report/cb.log", client)
+        assert coordinator.execute_callback.call_args.kwargs["logger"] is logger
+        logger.error.assert_called_once_with(
+            "Deadline callback failed",
+            path="example.com/reports.Escalate",
+            error="The runtime exited with code 1",
+        )
+        log_file.close.assert_called_once_with()
 
 
 class TestParseCallbackDag:

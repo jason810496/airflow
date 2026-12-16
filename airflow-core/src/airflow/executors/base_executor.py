@@ -1035,8 +1035,30 @@ class BaseExecutor(LoggingMixin):
             from airflow.executors.workloads.callback import (
                 CALLBACK_KWARGS_ENCODING_KEY,
                 DEADLINE_CONTEXT_KEY,
+                CallbackFetchMethod,
             )
-            from airflow.sdk.execution_time.callback_supervisor import supervise_callback
+            from airflow.sdk.execution_time.callback_supervisor import (
+                supervise_callback,
+                supervise_lang_sdk_callback,
+            )
+
+            if workload.callback.fetch_method == CallbackFetchMethod.DEADLINE_ALERT:
+                data = workload.callback.data
+                ids = data[DEADLINE_CONTEXT_KEY]
+                return supervise_lang_sdk_callback(
+                    id=workload.callback.id,
+                    path=data["path"],
+                    queue=data.get("queue"),
+                    dag_id=data["dag_id"],
+                    run_id=ids["run_id"],
+                    deadline_id=ids["deadline_id"],
+                    deadline_time=ids["deadline_time"],
+                    dag_rel_path=workload.dag_rel_path,
+                    bundle_info=workload.bundle_info,
+                    log_path=workload.log_path,
+                    token=workload.token,
+                    server=server,
+                )
 
             # Only passed when set, so callbacks stored without it run on any Task SDK, while
             # encoded kwargs fail on a Task SDK that cannot decode them instead of reaching

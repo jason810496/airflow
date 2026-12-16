@@ -35,9 +35,10 @@ from pydantic import TypeAdapter
 
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.sdk import timezone
-from airflow.sdk.api.client import Client, DagRunOperations, VariableOperations
+from airflow.sdk.api.client import CallbackOperations, Client, DagRunOperations, VariableOperations
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
+    CallbackTerminalState,
     DagRun,
     DagRunState,
     DagRunType,
@@ -46,6 +47,7 @@ from airflow.sdk.api.datamodels._generated import (
     VariableResponse,
 )
 from airflow.sdk.coordinators._callback_host import _PopenCallbackSubprocess
+from airflow.sdk.execution_time.callback_supervisor import supervise_lang_sdk_callback
 from airflow.sdk.execution_time.comms import (
     DagCallbackStartupDetails,
     DeadlineCallbackStartupDetails,
@@ -53,7 +55,12 @@ from airflow.sdk.execution_time.comms import (
     TaskCallbackStartupDetails,
     ToTask,
 )
-from airflow.sdk.execution_time.coordinator import BaseCoordinator, CallbackLaunchError, TaskLaunchError
+from airflow.sdk.execution_time.coordinator import (
+    BaseCoordinator,
+    CallbackLaunchError,
+    CoordinatorManager,
+    TaskLaunchError,
+)
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -470,6 +477,93 @@ class TestExecuteCallbackLaunchErrors:
             _run(make_coordinator(), _dag_callback(), client)
 
         assert raised.value.__cause__ is launch_error
+
+
+@pytest.mark.usefixtures("bundle")
+class TestSuperviseLangSdkCallbackInRuntime:
+    """The worker path of a deadline alert, from the callback workload to a real runtime process."""
+
+    CALLBACK_ID = "01890a5d-ac70-7a5b-b7d5-0dd5b1c7be47"
+
+    @pytest.fixture
+    def callback_client(self, client):
+        client.callbacks = MagicMock(spec=CallbackOperations)
+        return client
+
+    @pytest.fixture(autouse=True)
+    def _route_queue_to(self, make_coordinator):
+        self.routed: list[SubprocessCoordinator] = []
+        manager = MagicMock(spec=CoordinatorManager)
+        manager.for_queue.side_effect = lambda queue: self.routed.pop(0)
+        with (
+            patch(
+                "airflow.sdk.execution_time.coordinator.get_coordinator_manager",
+                autospec=True,
+                return_value=manager,
+            ),
+            patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True),
+        ):
+            self.manager = manager
+            yield
+
+    def _supervise(self, client):
+        return supervise_lang_sdk_callback(
+            id=self.CALLBACK_ID,
+            path="example.com/reports.Escalate",
+            queue="ts",
+            dag_id="daily_report",
+            run_id="manual__2026-12-15",
+            deadline_id="0190a5d1-0000-7000-8000-000000000001",
+            deadline_time="2026-12-15T10:00:00+00:00",
+            dag_rel_path=pathlib.Path("reports.native"),
+            bundle_info=BundleInfo(name="dags", version="v9"),
+            client=client,
+        )
+
+    def test_the_runtime_gets_the_deadline_and_the_callback_is_reported_as_succeeded(
+        self, make_coordinator, record_path, callback_client
+    ):
+        self.routed.append(make_coordinator(requests=[{"type": "GetVariable", "key": "report_owner"}]))
+
+        assert self._supervise(callback_client) == 0
+
+        self.manager.for_queue.assert_called_once_with("ts")
+        _, startup, _ = _read(record_path)["startup"]
+        assert startup["type"] == "DeadlineCallbackStartupDetails"
+        assert startup["path"] == "example.com/reports.Escalate"
+        assert startup["deadline"]["id"] == "0190a5d1-0000-7000-8000-000000000001"
+        assert startup["dag_run"]["run_id"] == "manual__2026-12-15"
+        assert startup["bundle_info"]["name"] == "dags"
+        variable = _read(record_path)["answers"][0]
+        assert variable[1]["value"] == "data-team"
+        callback_client.callbacks.run.assert_called_once_with(uuid.UUID(self.CALLBACK_ID))
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID), state=CallbackTerminalState.SUCCESS, output=None
+        )
+
+    def test_a_runtime_that_exits_non_zero_fails_the_callback(self, make_coordinator, callback_client):
+        self.routed.append(make_coordinator(exit_code=1))
+
+        with pytest.raises(RuntimeError, match="The runtime exited with code 1"):
+            self._supervise(callback_client)
+
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.FAILED,
+            output="The runtime exited with code 1",
+        )
+
+    def test_a_runtime_too_old_to_run_callbacks_fails_the_callback_with_the_reason(
+        self, make_coordinator, callback_client
+    ):
+        self.routed.append(make_coordinator(schema_version="2026-12-01"))
+
+        with pytest.raises(RuntimeError, match="which cannot run callbacks"):
+            self._supervise(callback_client)
+
+        output = callback_client.callbacks.finish.call_args.kwargs["output"]
+        assert output.startswith("The callback for queue 'ts' cannot run: The runtime uses ")
+        assert callback_client.callbacks.finish.call_args.kwargs["state"] == CallbackTerminalState.FAILED
 
 
 def test_the_first_callback_schema_version_is_the_one_that_adds_the_error_of_a_task_state():

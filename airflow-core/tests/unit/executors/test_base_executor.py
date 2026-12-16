@@ -1155,6 +1155,102 @@ def test_run_workload_subprocess_logs_to_stdout(
     assert mock_supervise_task.call_args.kwargs["subprocess_logs_to_stdout"] is expected
 
 
+class TestRunWorkloadCallbackFetchMethod:
+    """``run_workload`` picks the supervisor of an ``ExecuteCallback`` by the fetch method of its callback."""
+
+    CALLBACK_ID = "12345678-1234-5678-1234-567812345678"
+    SERVER = "http://localhost:8080/execution/"
+    DEADLINE_CONTEXT = {
+        "run_id": "manual__2026-12-15",
+        "deadline_id": "01890a5d-ac70-7a5b-b7d5-0dd5b1c7be47",
+        "deadline_time": "2026-12-15T10:00:00+00:00",
+        "multi_team": False,
+    }
+
+    def _workload(self, fetch_method: CallbackFetchMethod, data: dict):
+        return workloads.ExecuteCallback(
+            callback=CallbackDTO(id=self.CALLBACK_ID, fetch_method=fetch_method, data=data),
+            dag_rel_path=Path("reports.native"),
+            bundle_info=BundleInfo(name="dags", version="v9"),
+            token="test-token",
+            log_path="executor_callbacks/daily_report/manual__2026-12-15/cb.log",
+        )
+
+    @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_callback", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_lang_sdk_callback", autospec=True)
+    def test_deadline_alert_runs_in_the_lang_sdk_supervisor(self, mock_lang_sdk, mock_supervise_callback):
+        mock_lang_sdk.return_value = 0
+        workload = self._workload(
+            CallbackFetchMethod.DEADLINE_ALERT,
+            {
+                "path": "example.com/reports.Escalate",
+                "queue": "ts",
+                "executor": "CeleryExecutor",
+                "dag_id": "daily_report",
+                "dag_run_id": "7b2c1c9e-0000-0000-0000-000000000000",
+                "deadline_context": self.DEADLINE_CONTEXT,
+            },
+        )
+
+        assert BaseExecutor.run_workload(workload, server=self.SERVER) == 0
+
+        mock_lang_sdk.assert_called_once_with(
+            id=self.CALLBACK_ID,
+            path="example.com/reports.Escalate",
+            queue="ts",
+            dag_id="daily_report",
+            run_id="manual__2026-12-15",
+            deadline_id="01890a5d-ac70-7a5b-b7d5-0dd5b1c7be47",
+            deadline_time="2026-12-15T10:00:00+00:00",
+            dag_rel_path=Path("reports.native"),
+            bundle_info=BundleInfo(name="dags", version="v9"),
+            log_path="executor_callbacks/daily_report/manual__2026-12-15/cb.log",
+            token="test-token",
+            server=self.SERVER,
+        )
+        mock_supervise_callback.assert_not_called()
+
+    @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_lang_sdk_callback", autospec=True)
+    def test_deadline_alert_without_a_queue_passes_none(self, mock_lang_sdk):
+        mock_lang_sdk.return_value = 0
+        workload = self._workload(
+            CallbackFetchMethod.DEADLINE_ALERT,
+            {"path": "reports.Escalate", "dag_id": "daily_report", "deadline_context": self.DEADLINE_CONTEXT},
+        )
+
+        BaseExecutor.run_workload(workload, server=self.SERVER)
+
+        assert mock_lang_sdk.call_args.kwargs["queue"] is None
+
+    @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_lang_sdk_callback", autospec=True)
+    def test_deadline_alert_failure_reaches_the_caller(self, mock_lang_sdk):
+        mock_lang_sdk.side_effect = RuntimeError("The runtime exited with code 1")
+        workload = self._workload(
+            CallbackFetchMethod.DEADLINE_ALERT,
+            {"path": "reports.Escalate", "dag_id": "daily_report", "deadline_context": self.DEADLINE_CONTEXT},
+        )
+
+        with pytest.raises(RuntimeError, match="The runtime exited with code 1"):
+            BaseExecutor.run_workload(workload, server=self.SERVER)
+
+    @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_callback", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_lang_sdk_callback", autospec=True)
+    @pytest.mark.parametrize(
+        "fetch_method", [CallbackFetchMethod.IMPORT_PATH, CallbackFetchMethod.DAG_ATTRIBUTE]
+    )
+    def test_other_fetch_methods_keep_the_python_supervisor(
+        self, mock_lang_sdk, mock_supervise_callback, fetch_method
+    ):
+        mock_supervise_callback.return_value = 0
+        workload = self._workload(fetch_method, {"path": "my_module.notify", "kwargs": {}})
+
+        BaseExecutor.run_workload(workload, server=self.SERVER)
+
+        mock_supervise_callback.assert_called_once()
+        assert mock_supervise_callback.call_args.kwargs["callback_path"] == "my_module.notify"
+        mock_lang_sdk.assert_not_called()
+
+
 @mock.patch.dict("os.environ", {}, clear=True)
 class TestExecutorConf:
     """Test ExecutorConf shim class that provides team-specific configuration access."""

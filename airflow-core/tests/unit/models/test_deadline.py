@@ -27,6 +27,8 @@ import pytest
 import time_machine
 from sqlalchemy import select
 
+from airflow.executors.base_executor import BaseExecutor
+from airflow.executors.workloads import ExecuteCallback
 from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY, CallbackFetchMethod
 from airflow.models import DagRun
 from airflow.models.deadline import Deadline, ReferenceModels
@@ -382,6 +384,35 @@ class TestDeadline:
             },
         }
         assert callback_row.get_executor_name() == routing.get("executor")
+
+    @pytest.mark.db_test
+    def test_a_missed_sdk_function_deadline_reaches_the_worker_supervisor(self, dagrun, session):
+        deadline_orm = Deadline(
+            deadline_time=DEFAULT_DATE,
+            callback=DeadlineAlertCallback("example.com/reports.Escalate", queue="ts"),
+            dagrun_id=dagrun.id,
+            dag_id=dagrun.dag_id,
+            deadline_alert_id=None,
+        )
+        session.add(deadline_orm)
+        session.flush()
+
+        deadline_orm.handle_miss(session)
+        workload = ExecuteCallback.make(deadline_orm.callback, dagrun)
+
+        with mock.patch(
+            "airflow.sdk.execution_time.callback_supervisor.supervise_lang_sdk_callback", autospec=True
+        ) as mock_supervise:
+            mock_supervise.return_value = 0
+            BaseExecutor.run_workload(workload, server="http://localhost:8080/execution/")
+
+        kwargs = mock_supervise.call_args.kwargs
+        assert kwargs["id"] == str(deadline_orm.callback.id)
+        assert (kwargs["path"], kwargs["queue"]) == ("example.com/reports.Escalate", "ts")
+        assert (kwargs["dag_id"], kwargs["run_id"]) == (dagrun.dag_id, dagrun.run_id)
+        assert kwargs["deadline_id"] == str(deadline_orm.id)
+        assert kwargs["deadline_time"] == DEFAULT_DATE.isoformat()
+        assert kwargs["bundle_info"].name == dagrun.dag_model.bundle_name
 
 
 @pytest.mark.db_test

@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
 import signal
@@ -39,11 +40,13 @@ from airflow.sdk._shared.module_loading import (
     accepts_keyword_args,
     get_unique_dag_module_name,
 )
-from airflow.sdk.api.datamodels._generated import CallbackTerminalState
+from airflow.sdk.api.datamodels._generated import BundleInfo, CallbackTerminalState
 from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
     DagRunResult,
+    DeadlineCallbackStartupDetails,
+    DeadlineInfo,
     ErrorResponse,
     GetConnection,
     GetDagRun,
@@ -72,8 +75,10 @@ from airflow.sdk.execution_time.supervisor import (
     _import_task_runner_before_fork,
     _make_process_nondumpable,
 )
+from airflow.sdk.timezone import utcnow
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from typing import Self
 
     from pydantic import BaseModel
@@ -81,6 +86,7 @@ if TYPE_CHECKING:
 
     from airflow.sdk.api.client import Client
     from airflow.sdk.definitions.dag import DAG
+    from airflow.sdk.execution_time.coordinator import BaseCoordinator
 
     # Core (airflow.executors.workloads.base.BundleInfo) and SDK (airflow.sdk.api.datamodels._generated.BundleInfo)
     # are structurally identical, but MyPy treats them as different types. This Protocol makes MyPy happy.
@@ -90,7 +96,7 @@ if TYPE_CHECKING:
         version_data: dict[str, Any] | None
 
 
-__all__ = ["CallbackSubprocess", "supervise_callback"]
+__all__ = ["CallbackSubprocess", "supervise_callback", "supervise_lang_sdk_callback"]
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="callback_supervisor")
 
@@ -555,6 +561,60 @@ def _configure_logging(log_path: str, client: Client) -> tuple[FilteringBoundLog
     return logger, log_file_descriptor
 
 
+@attrs.define(kw_only=True)
+class _CallbackRun:
+    """What a supervised callback workload reports when it ends: the state and output of its Callback row."""
+
+    client: Client
+    logger: FilteringBoundLogger
+    state: CallbackTerminalState = CallbackTerminalState.FAILED
+    output: str | None = None
+
+
+@contextlib.contextmanager
+def _supervised_callback(
+    *, id: str, log_path: str | None, token: str, server: str | None, client: Client | None
+) -> Iterator[_CallbackRun]:
+    """
+    Run the body of a callback workload as the supervisor of callback *id*.
+
+    Exchanges the single-use callback token before the body runs, and always reports the state and output
+    the body left on the yielded run when it exits. They count as failed unless the body sets them.
+    """
+    _make_process_nondumpable()
+
+    logger: FilteringBoundLogger
+    log_file_descriptor: BinaryIO | None = None
+
+    with _ensure_client(server, token, client=client) as client:
+        if log_path:
+            logger, log_file_descriptor = _configure_logging(log_path, client)
+        else:
+            logger = structlog.get_logger(logger_name="callback").bind()
+
+        # Swap the single-use callback token for an execution token before any context read.
+        # A failure here leaves the row QUEUED; the scheduler's executor-event fallback in
+        # _process_executor_events is what marks it failed, so finish() is deliberately not
+        # reached on this path.
+        client.callbacks.run(UUID(id))
+
+        run = _CallbackRun(client=client, logger=logger)
+        try:
+            yield run
+        except Exception as e:
+            run.state = CallbackTerminalState.FAILED
+            run.output = f"Callback supervisor error: {type(e).__name__}: {e}"
+            raise
+        finally:
+            try:
+                client.callbacks.finish(UUID(id), state=run.state, output=run.output)
+            except Exception:
+                log.exception("Failed to report final callback state", workload_id=id)
+
+            if log_path and log_file_descriptor:
+                log_file_descriptor.close()
+
+
 def supervise_callback(
     *,
     id: str,
@@ -593,71 +653,174 @@ def supervise_callback(
     :param client: Optional preconfigured client for communication with the server (mostly for tests).
     :return: Exit code of the subprocess (0 = success).
     """
-    _make_process_nondumpable()
-
     start = time.monotonic()
 
-    logger: FilteringBoundLogger
-    log_file_descriptor: BinaryIO | None = None
+    with _supervised_callback(id=id, log_path=log_path, token=token, server=server, client=client) as run:
+        process = CallbackSubprocess.start(
+            id=id,
+            callback_path=callback_path,
+            callback_kwargs=callback_kwargs,
+            callback_kwargs_encoding=callback_kwargs_encoding,
+            dag_rel_path=dag_rel_path,
+            dag_id=dag_id,
+            run_id=run_id,
+            deadline_id=deadline_id,
+            deadline_time=deadline_time,
+            multi_team=multi_team,
+            bundle_info=bundle_info,
+            client=run.client,
+            logger=run.logger,
+            subprocess_logs_to_stdout=True,
+        )
 
-    with _ensure_client(server, token, client=client) as client:
-        if log_path:
-            logger, log_file_descriptor = _configure_logging(log_path, client)
+        exit_code = process.wait()
+        end = time.monotonic()
+        log.info(
+            "Workload finished",
+            workload_type="ExecutorCallback",
+            workload_id=id,
+            exit_code=exit_code,
+            duration=end - start,
+        )
+        if exit_code == 0:
+            run.state = CallbackTerminalState.SUCCESS
         else:
-            logger = structlog.get_logger(logger_name="callback").bind()
-
-        # Swap the single-use callback token for an execution token before any context read.
-        # A failure here leaves the row QUEUED; the scheduler's executor-event fallback in
-        # _process_executor_events is what marks it failed, so finish() is deliberately not
-        # reached on this path.
-        client.callbacks.run(UUID(id))
-
-        terminal_state = CallbackTerminalState.FAILED
-        terminal_output: str | None = None
-
-        try:
-            process = CallbackSubprocess.start(
-                id=id,
-                callback_path=callback_path,
-                callback_kwargs=callback_kwargs,
-                callback_kwargs_encoding=callback_kwargs_encoding,
-                dag_rel_path=dag_rel_path,
-                dag_id=dag_id,
-                run_id=run_id,
-                deadline_id=deadline_id,
-                deadline_time=deadline_time,
-                multi_team=multi_team,
-                bundle_info=bundle_info,
-                client=client,
-                logger=logger,
-                subprocess_logs_to_stdout=True,
-            )
-
-            exit_code = process.wait()
-            end = time.monotonic()
-            log.info(
-                "Workload finished",
-                workload_type="ExecutorCallback",
-                workload_id=id,
-                exit_code=exit_code,
-                duration=end - start,
-            )
-            if exit_code == 0:
-                terminal_state = CallbackTerminalState.SUCCESS
-            else:
-                terminal_output = f"Callback subprocess exited with code {exit_code}"
-        except Exception as e:
-            terminal_output = f"Callback supervisor error: {type(e).__name__}: {e}"
-            raise
-        finally:
-            try:
-                client.callbacks.finish(UUID(id), state=terminal_state, output=terminal_output)
-            except Exception:
-                log.exception("Failed to report final callback state", workload_id=id)
-
-            if log_path and log_file_descriptor:
-                log_file_descriptor.close()
+            run.output = f"Callback subprocess exited with code {exit_code}"
 
     if exit_code != 0:
         raise RuntimeError(f"Callback subprocess exited with code {exit_code}")
     return exit_code
+
+
+def _run_sdk_function(
+    *,
+    run: _CallbackRun,
+    path: str,
+    queue: str | None,
+    dag_id: str,
+    run_id: str,
+    deadline_id: str,
+    deadline_time: str,
+    dag_rel_path: os.PathLike[str],
+    bundle_info: _BundleInfoLike | None,
+) -> BaseCoordinator.CallbackResult:
+    """
+    Run the SDK function *path* in the runtime that the coordinator of *queue* starts.
+
+    :raises CallbackLaunchError: when no coordinator can run it, or the runtime cannot be started.
+    """
+    # Lazy: the module imports the Dag bundle machinery of core.
+    from airflow.sdk.execution_time.coordinator import CallbackLaunchError, get_coordinator_manager
+
+    if not queue:
+        raise CallbackLaunchError(
+            f"The deadline alert of {path!r} names no queue, so no coordinator can run it. "
+            "Set the queue of the alert, and map it to the coordinator of the Dag's runtime in "
+            "[sdk] queue_to_coordinator."
+        )
+    if bundle_info is None:
+        raise CallbackLaunchError(f"The callback of {path!r} has no Dag bundle, so its runtime cannot start.")
+    try:
+        coordinator = get_coordinator_manager().for_queue(queue)
+    except ValueError as e:
+        raise CallbackLaunchError(f"No coordinator can run the callback for queue {queue!r}: {e}") from e
+
+    request = DeadlineCallbackStartupDetails(
+        dag_rel_path=os.fspath(dag_rel_path),
+        bundle_info=BundleInfo(
+            name=bundle_info.name, version=bundle_info.version, version_data=bundle_info.version_data
+        ),
+        start_date=utcnow(),
+        dag_id=dag_id,
+        run_id=run_id,
+        sentry_integration="",
+        dag_run=run.client.dag_runs.get_detail(dag_id, run_id),
+        path=path,
+        deadline=DeadlineInfo.model_validate({"id": deadline_id, "deadline_time": deadline_time}),
+    )
+    try:
+        return coordinator.execute_callback(
+            request=request, client=run.client, logger=run.logger, subprocess_logs_to_stdout=True
+        )
+    except CallbackLaunchError as e:
+        raise CallbackLaunchError(f"The callback for queue {queue!r} cannot run: {e}") from e
+
+
+def supervise_lang_sdk_callback(
+    *,
+    id: str,
+    path: str,
+    queue: str | None,
+    dag_id: str,
+    run_id: str,
+    deadline_id: str,
+    deadline_time: str,
+    dag_rel_path: os.PathLike[str],
+    bundle_info: _BundleInfoLike | None,
+    log_path: str | None = None,
+    token: str = "",
+    server: str | None = None,
+    client: Client | None = None,
+) -> int:
+    """
+    Run the SDK function of a Lang SDK Dag's deadline alert in the runtime of its language.
+
+    The coordinator that ``[sdk] queue_to_coordinator`` maps *queue* to starts the runtime, which gets the
+    Dag run and the missed deadline. The callback fails when *queue* maps to no coordinator or the runtime
+    does not start or exits with a non-zero code. The state is reported as :func:`supervise_callback` does.
+
+    :param id: Unique identifier for this callback execution.
+    :param path: The qualified name of the SDK function, as the runtime knows it.
+    :param queue: The queue of the deadline alert, which picks the coordinator.
+    :param dag_id: Dag ID of the Dag run whose deadline was missed.
+    :param run_id: Run ID of the Dag run whose deadline was missed.
+    :param deadline_id: ID of the missed deadline.
+    :param deadline_time: The time the deadline was due, as an ISO 8601 string.
+    :param dag_rel_path: Relative path to the Dag file in its Dag bundle.
+    :param bundle_info: The Dag bundle that holds the Dag file.
+    :param log_path: Path to write logs, if required.
+    :param token: Authentication token for the API client.
+    :param server: Base URL of the API server.
+    :param client: Optional preconfigured client for communication with the server (mostly for tests).
+    :return: ``0`` when the function ran. Any failure raises :class:`RuntimeError` after it is reported.
+    """
+    # Lazy: the module imports the Dag bundle machinery of core.
+    from airflow.sdk.execution_time.coordinator import CallbackLaunchError
+
+    start = time.monotonic()
+    error: str | None = None
+
+    with _supervised_callback(id=id, log_path=log_path, token=token, server=server, client=client) as run:
+        try:
+            result = _run_sdk_function(
+                run=run,
+                path=path,
+                queue=queue,
+                dag_id=dag_id,
+                run_id=run_id,
+                deadline_id=deadline_id,
+                deadline_time=deadline_time,
+                dag_rel_path=dag_rel_path,
+                bundle_info=bundle_info,
+            )
+        except CallbackLaunchError as e:
+            error = str(e)
+        else:
+            log.info(
+                "Workload finished",
+                workload_type="ExecutorCallback",
+                workload_id=id,
+                exit_code=result.exit_code,
+                duration=time.monotonic() - start,
+            )
+            if result.final_state != "success":
+                error = result.error or f"The runtime exited with code {result.exit_code}"
+        if error is None:
+            run.state = CallbackTerminalState.SUCCESS
+        else:
+            run.output = error
+            run.logger.error("Deadline callback failed", path=path, error=error)
+
+    if error is not None:
+        raise RuntimeError(error)
+    return 0
