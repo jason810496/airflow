@@ -63,7 +63,12 @@ export async function executeTriggerDagRun(
       return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
     }
     logs.error("Dag Run already exists, marking task as failed.", { dag_id: trigger.dagId });
-    return { type: "TaskState", state: "failed", end_date: new Date().toISOString() };
+    return {
+      type: "TaskState",
+      state: "failed",
+      end_date: new Date().toISOString(),
+      error: `Dag Run ${runId} of ${trigger.dagId} already exists`,
+    };
   }
   logs.info("Dag Run triggered successfully.", { trigger_dag_id: trigger.dagId });
   await client.setXCom({ key: RUN_ID_XCOM_KEY, value: runId });

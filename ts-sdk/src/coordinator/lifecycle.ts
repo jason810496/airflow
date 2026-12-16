@@ -391,7 +391,7 @@ export function cannotResume(
     next_method: nextMethod,
     error: message,
   });
-  return buildFailedState();
+  return buildFailedState({ error: message });
 }
 
 /**
@@ -420,7 +420,7 @@ export async function outcomeOfThrown(
   }
   if (err instanceof SensorTimeoutError) {
     logs.error("Sensor timed out", { task_id: taskId, error: err.message });
-    return buildFailedState();
+    return buildFailedState({ error: err.message });
   }
   return failTask(host, err, fields);
 }

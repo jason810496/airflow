@@ -63,6 +63,10 @@ export type {
   TaskState,
 } from "../generated/supervisor.js";
 
+// -------- Re-exports — what the runtime tells the supervisor --------
+
+export type { PlaceholderDag, TaskStarted } from "../generated/supervisor.js";
+
 // -------- Re-exports — client RPC payloads --------
 
 export type {

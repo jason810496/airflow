@@ -20,7 +20,8 @@
 // Runs the callback functions of a Dag, an interrupted task or a missed deadline. Airflow starts the
 // runtime for these with a callback request as its first message, instead of a task, and the exit
 // code is the outcome: a callback that throws, or a Dag, task or deadline function that this bundle
-// does not hold, makes the run fail. The functions of a task's own run belong to the task runtime.
+// does not hold, makes the run fail. The functions of a task's own run use the same loop, through
+// `runCallbackFunctions`, and there a callback that throws never changes how the task ended.
 
 import { createCallbackClient } from "./callback-client.js";
 import { createCoordinatorClient, type ClientTarget } from "./client.js";
@@ -30,10 +31,11 @@ import type { LogChannel } from "./log-channel.js";
 import type { CallbackStartupDetails } from "./protocol.js";
 import { bundleDags, type Bundle } from "../sdk/bundle.js";
 import type { CallbackContext, CallbackFn } from "../sdk/callbacks.js";
+import type { TaskClient } from "../sdk/client.js";
 import { toCallbackList } from "../sdk/dag-callbacks.js";
 import { finalizeDag, getDagTaskRecords } from "../sdk/dag.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
-import { runInCallbackScope } from "../sdk/task.js";
+import { runInCallbackScope, type TaskContext } from "../sdk/task.js";
 
 function dagIdOf(request: CallbackStartupDetails): string {
   return request.type === "TaskCallbackStartupDetails" ? request.ti.dag_id : request.dag_id;
@@ -167,6 +169,70 @@ function describeRequest(request: CallbackStartupDetails): Record<string, unknow
   }
 }
 
+/** What a run of callback functions needs besides the functions. */
+export interface CallbackRun {
+  readonly context: CallbackContext;
+  /** What `getClient()` returns in each function. */
+  readonly client: TaskClient;
+  readonly logs: LogChannel;
+  /** Stops the run before the next function starts. */
+  readonly signal: AbortSignal;
+  /** Added to every log line of the run. */
+  readonly fields: Record<string, unknown>;
+}
+
+/**
+ * Internal: run `callbacks` one after another, awaiting each. One that throws is logged with its
+ * name, and the rest still run. Resolves with how many threw, and whether the signal stopped the
+ * run before the last one. Never rejects.
+ */
+export async function runCallbackFunctions(
+  callbacks: readonly CallbackFn[],
+  { context, client, logs, signal, fields }: CallbackRun,
+): Promise<{ failed: number; aborted: boolean }> {
+  let failed = 0;
+  for (const callback of callbacks) {
+    if (signal.aborted) return { failed, aborted: true };
+    const name = callback.name || "<anonymous>";
+    logs.info("Running callback", { ...fields, callback: name });
+    try {
+      await runInCallbackScope(client, () => callback(context));
+    } catch (err) {
+      failed += 1;
+      logs.error("Callback failed", {
+        ...fields,
+        callback: name,
+        error: errorMessage(err),
+        stack: errorStack(err),
+      });
+    }
+  }
+  return { failed, aborted: false };
+}
+
+/**
+ * Internal: what a callback of a task's own run is given. `error` is the failure's text for a
+ * failure or retry callback.
+ */
+export function buildTaskCallbackContext(ctx: TaskContext, error: string | null): CallbackContext {
+  const { ti } = ctx;
+  return Object.freeze({
+    source: "task",
+    ti: Object.freeze({
+      taskId: ti.taskId,
+      mapIndex: ti.mapIndex,
+      tryNumber: ti.tryNumber,
+      dagId: ti.dagId,
+      runId: ti.runId,
+      dagRun: ti.dagRun,
+    }),
+    dagRun: null,
+    error,
+    reason: null,
+    deadline: null,
+  });
+}
+
 /**
  * Run the callback functions `request` asks for, one after another, awaiting each. One that throws
  * is logged with its name and the rest still run. Resolves `true` when every function ran and none
@@ -196,25 +262,16 @@ export async function runCallbackRequest(
   }
   const { target, tiId } = clientTargetOf(request);
   const client = createCallbackClient(createCoordinatorClient(comm, target, tiId, clientLogs));
-  let failed = 0;
-  for (const callback of callbacks) {
-    if (signal.aborted) {
-      logs.error("Callbacks stopped by an abort signal", fields);
-      return false;
-    }
-    const name = callback.name || "<anonymous>";
-    logs.info("Running callback", { ...fields, callback: name });
-    try {
-      await runInCallbackScope(client, () => callback(context));
-    } catch (err) {
-      failed += 1;
-      logs.error("Callback failed", {
-        ...fields,
-        callback: name,
-        error: errorMessage(err),
-        stack: errorStack(err),
-      });
-    }
+  const { failed, aborted } = await runCallbackFunctions(callbacks, {
+    context,
+    client,
+    logs,
+    signal,
+    fields,
+  });
+  if (aborted) {
+    logs.error("Callbacks stopped by an abort signal", fields);
+    return false;
   }
   logs.info("Callbacks finished", { ...fields, count: callbacks.length, failed });
   return failed === 0;

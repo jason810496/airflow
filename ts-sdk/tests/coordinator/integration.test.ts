@@ -93,6 +93,8 @@ interface MockResult {
   firstResponse: { id: number; body: unknown; isResponse: boolean } | null;
   logRecords: Record<string, unknown>[];
   runtimeRequests: { type: string; body: Record<string, unknown> }[];
+  /** The `TaskStarted` messages, which every task of a Dag definition sends first. */
+  taskStarted: Record<string, unknown>[];
   /** Codes the runtime ended the process with, in place of `process.exit`. */
   exitCodes: number[];
 }
@@ -242,6 +244,7 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
 
   let firstResponse: MockResult["firstResponse"] = null;
   const runtimeRequests: MockResult["runtimeRequests"] = [];
+  const taskStarted: Record<string, unknown>[] = [];
   const logChunks: Buffer[] = [];
   let commBuf: Buffer = Buffer.from(new Uint8Array(0));
 
@@ -255,7 +258,8 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
         // responder; reply on the same id with an arity-3 frame.
         const body = (f.body ?? {}) as Record<string, unknown>;
         const msgType = String(body["type"] ?? "");
-        runtimeRequests.push({ type: msgType, body });
+        if (msgType === "TaskStarted") taskStarted.push(body);
+        else runtimeRequests.push({ type: msgType, body });
         const reply = responder?.(msgType, body) ??
           // Default: ack any request with an empty body so the
           // runtime never hangs on auto-generated RPCs (e.g. the
@@ -284,7 +288,7 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   const lines = Buffer.concat(logChunks).toString("utf8").split("\n").filter(Boolean);
   const logRecords = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  return { firstResponse, logRecords, runtimeRequests, exitCodes };
+  return { firstResponse, logRecords, runtimeRequests, taskStarted, exitCodes };
 }
 
 describe("coordinator runtime integration", () => {
@@ -529,6 +533,14 @@ describe("coordinator runtime integration", () => {
     try {
       const stalled = new Promise<void>((resolve) => {
         stalledTerminalWrite = resolve;
+      });
+      let heard: Buffer = Buffer.alloc(0);
+      commSock.on("data", (chunk: Buffer) => {
+        const taken = readFrames(Buffer.concat([heard, chunk]));
+        heard = taken.rest;
+        for (const frame of taken.frames) {
+          if (frame.arity === 2) commSock.write(frameBytes(frame.id, null, true));
+        }
       });
       commSock.write(frameBytes(0, makeStartupDetails("terminal_timeout"), true));
       await stalled;
@@ -2442,6 +2454,11 @@ describe("coordinator runtime integration", () => {
         );
 
         expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state });
+        if (state === "failed") {
+          expect(result.firstResponse!.body).toMatchObject({
+            error: expect.stringContaining("already exists") as string,
+          });
+        }
         expect(requestsOf(result, "SetXCom").map((b) => b["key"])).toEqual([
           "_link_TriggerDagRunLink",
         ]);
@@ -5143,7 +5160,12 @@ describe("coordinator runtime integration", () => {
       );
 
       expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
-      expect(order).toEqual(["GetAssetByName", "ValidateInletsAndOutlets", "handler"]);
+      expect(order).toEqual([
+        "TaskStarted",
+        "GetAssetByName",
+        "ValidateInletsAndOutlets",
+        "handler",
+      ]);
     });
 
     it("fails the task when its handler asks for an asset that is not an outlet", async () => {

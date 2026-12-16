@@ -100,6 +100,11 @@ interface TypeEncoded {
 const TASK_TYPE = "TypeScriptOperator";
 const TASK_MODULE = "airflow.sdk.coordinators.node";
 
+/** Internal: the `task_type` of a task of a Dag definition. */
+export function taskTypeOf(record: TaskRecord): string {
+  return record.operator?.taskType ?? TASK_TYPE;
+}
+
 /**
  * Marks the tasks this SDK serialized, as the Java SDK marks its own.
  *
@@ -330,7 +335,7 @@ function serializeTask(
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
-    task_type: record.operator?.taskType ?? TASK_TYPE,
+    task_type: taskTypeOf(record),
     _task_module: TASK_MODULE,
     language: TASK_LANGUAGE,
     // Python's operator serializer always emits this — its list value never

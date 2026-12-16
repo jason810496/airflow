@@ -19,7 +19,11 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { runCallbackRequest } from "../../src/coordinator/callback-runner.js";
+import {
+  buildTaskCallbackContext,
+  runCallbackFunctions,
+  runCallbackRequest,
+} from "../../src/coordinator/callback-runner.js";
 import type { CommChannel } from "../../src/coordinator/comm-channel.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { CallbackStartupDetails } from "../../src/coordinator/protocol.js";
@@ -29,7 +33,7 @@ import type { CallbackContext } from "../../src/sdk/callbacks.js";
 import { Dag, type TaskSpec } from "../../src/sdk/dag.js";
 import * as deadlines from "../../src/sdk/deadlines.js";
 import { callbackRef } from "../../src/sdk/python.js";
-import { getClient, getContext } from "../../src/sdk/task.js";
+import { getClient, getContext, type TaskContext } from "../../src/sdk/task.js";
 
 const WIRE_RUN = {
   dag_id: "reports",
@@ -549,5 +553,87 @@ describe("the client of a callback", () => {
     await run(dagWith({ onFailureCallback: () => undefined }), dagRequest("failed"));
 
     expect(() => getClient()).toThrow(/^getClient\(\) is only available inside a task handler/);
+  });
+});
+
+describe("the callbacks of a task's own run", () => {
+  const dagRun = { dagId: "reports", runId: "manual__1" };
+  const ctx = {
+    ti: { taskId: "load", mapIndex: 3, tryNumber: 2, dagId: "reports", runId: "manual__1", dagRun },
+    dagRun,
+  } as unknown as TaskContext;
+
+  it("builds a task context that holds the run in ti and the error of a failure", () => {
+    const context = buildTaskCallbackContext(ctx, "the upstream is down");
+
+    expect(context).toEqual({
+      source: "task",
+      ti: {
+        taskId: "load",
+        mapIndex: 3,
+        tryNumber: 2,
+        dagId: "reports",
+        runId: "manual__1",
+        dagRun,
+      },
+      dagRun: null,
+      error: "the upstream is down",
+      reason: null,
+      deadline: null,
+    });
+    expect(Object.isFrozen(context)).toBe(true);
+    expect(Object.isFrozen(context.ti)).toBe(true);
+  });
+
+  it("runs the functions in order, gives them the client, and counts the ones that throw", async () => {
+    const { logs, mock } = fakeLogs();
+    const client = { marker: "client" } as unknown as ReturnType<typeof getClient>;
+    const seen: unknown[] = [];
+
+    const result = await runCallbackFunctions(
+      [
+        async function first(given) {
+          seen.push(["first", given.source, getClient()]);
+        },
+        function second() {
+          throw new Error("second broke");
+        },
+        function third() {
+          seen.push("third");
+        },
+      ],
+      {
+        context: buildTaskCallbackContext(ctx, null),
+        client,
+        logs,
+        signal: new AbortController().signal,
+        fields: { task_id: "load" },
+      },
+    );
+
+    expect(result).toEqual({ failed: 1, aborted: false });
+    expect(seen).toEqual([["first", "task", client], "third"]);
+    expect(mock.error).toHaveBeenCalledExactlyOnceWith(
+      "Callback failed",
+      expect.objectContaining({ task_id: "load", callback: "second", error: "second broke" }),
+    );
+  });
+
+  it("reports that the signal stopped the run, and runs no function after it", async () => {
+    const { logs } = fakeLogs();
+    const controller = new AbortController();
+    controller.abort();
+    const ran = vi.fn();
+
+    const result = await runCallbackFunctions([ran], {
+      context: buildTaskCallbackContext(ctx, null),
+      client: {} as never,
+      logs,
+      signal: controller.signal,
+      fields: {},
+    });
+
+    expect(result).toEqual({ failed: 0, aborted: true });
+    expect(ran).not.toHaveBeenCalled();
   });
 });

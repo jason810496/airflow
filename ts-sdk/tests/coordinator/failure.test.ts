@@ -104,7 +104,12 @@ describe("handleFailure", () => {
 
       const outcome = await handleFailure(host, new Error("the error's own text"));
 
-      expect(outcome).toEqual({ type: "RetryTask", end_date: NOW.toISOString() });
+      expect(outcome).toEqual({
+        type: "RetryTask",
+        end_date: NOW.toISOString(),
+        error: "the error's own text",
+      });
+      expect(outcome).not.toHaveProperty("retry_reason");
     });
 
     it("fails when it has no retry left", async () => {
@@ -114,6 +119,7 @@ describe("handleFailure", () => {
         type: "TaskState",
         state: "failed",
         end_date: NOW.toISOString(),
+        error: "x",
       });
     });
 
@@ -140,6 +146,7 @@ describe("handleFailure", () => {
         type: "TaskState",
         state: "failed",
         end_date: NOW.toISOString(),
+        error: "REGION is not set",
       });
       expect(policy).not.toHaveBeenCalled();
     });
@@ -164,6 +171,7 @@ describe("handleFailure", () => {
         state: "failed",
         end_date: NOW.toISOString(),
         loop_decision: loopDecision,
+        error: "x",
       });
       expect(policy).not.toHaveBeenCalled();
     });
@@ -179,6 +187,7 @@ describe("handleFailure", () => {
         end_date: NOW.toISOString(),
         retry_delay_seconds: 4,
         retry_reason: "rate limited",
+        error: "429",
       });
       expect(logs.info).toHaveBeenCalledWith("Retry policy decision", {
         task_id: "t",
@@ -213,7 +222,7 @@ describe("handleFailure", () => {
 
       const outcome = await handleFailure(host, new Error("x"));
 
-      expect(outcome).toEqual({ type: "RetryTask", end_date: NOW.toISOString() });
+      expect(outcome).toEqual({ type: "RetryTask", end_date: NOW.toISOString(), error: "x" });
       expect(logs.info).toHaveBeenCalledWith("Retry policy decision", {
         task_id: "t",
         action: "default",
@@ -230,6 +239,7 @@ describe("handleFailure", () => {
         state: "failed",
         end_date: NOW.toISOString(),
         retry_reason: "quota",
+        error: "x",
       });
     });
 
@@ -254,6 +264,7 @@ describe("handleFailure", () => {
       expect(await handleFailure(host, new Error("x"))).toEqual({
         type: "RetryTask",
         end_date: NOW.toISOString(),
+        error: "x",
       });
       expect(logs.error).toHaveBeenCalledWith("Retry policy raised", expect.anything());
     });
@@ -291,6 +302,7 @@ describe("handleFailure", () => {
         state: "failed",
         end_date: NOW.toISOString(),
         retry_reason: "not transient",
+        error: "429",
       });
       expect(evaluateRetryPolicy).toHaveBeenCalledExactlyOnceWith(
         {
@@ -310,6 +322,7 @@ describe("handleFailure", () => {
         end_date: NOW.toISOString(),
         retry_delay_seconds: 2,
         retry_reason: "transient",
+        error: "503",
       });
     });
 
@@ -397,6 +410,7 @@ describe("handleFailure", () => {
       expect(await handleFailure(host, new Error("x"))).toEqual({
         type: "RetryTask",
         end_date: NOW.toISOString(),
+        error: "x",
       });
       expect(logs.warning).toHaveBeenCalledWith("Python retry policy request failed", {
         policy: "Classifier",
@@ -422,7 +436,34 @@ describe("handleFailure", () => {
       expect(await handleFailure({ ...host, client: undefined }, new Error("x"))).toEqual({
         type: "RetryTask",
         end_date: NOW.toISOString(),
+        error: "x",
       });
+    });
+  });
+
+  describe("the error of the message", () => {
+    it("is the text of a thrown value that is not an Error", async () => {
+      const { host } = makeHost({ shouldRetry: false });
+
+      expect(await handleFailure(host, "plain string")).toMatchObject({ error: "plain string" });
+    });
+
+    it("has a lone surrogate replaced, which the supervisor could not decode", async () => {
+      const { host } = makeHost({ shouldRetry: false });
+
+      expect(await handleFailure(host, new Error("bad \ud800 text"))).toMatchObject({
+        error: "bad \ufffd text",
+      });
+    });
+
+    it("is left off a reschedule, which is no failure", async () => {
+      const policy: RetryPolicyFn = () => RetryDecision.reschedule({ delay: 3, maxReschedules: 5 });
+      const { host } = makeHost({ settings: { policy } });
+
+      const outcome = await handleFailure(host, new Error("busy"));
+
+      expect(outcome).toMatchObject({ type: "RescheduleTask" });
+      expect(outcome).not.toHaveProperty("error");
     });
   });
 

@@ -37,6 +37,7 @@ import {
   buildStandardFailure,
   evaluatePolicy,
   isFailTaskError,
+  withError,
   type FailureOutcome,
   type OutcomeEnv,
   type PolicyDeps,
@@ -136,11 +137,22 @@ function policyDeps({ logs, client }: FailureHost): PolicyDeps {
  * that throws, or a message that cannot be built, falls back to the standard logic too, so a policy
  * never fails the task for its own faults. The policy runs after the task's code returned or was
  * stopped, so an abort that already fired does not cut it short.
+ *
+ * A failure or retry message also carries the text of `err` as its `error`, for the task's failure
+ * and retry callbacks.
  */
 export async function handleFailure(
   host: FailureHost,
   err: unknown,
   options: FailureOptions = {},
+): Promise<FailureOutcome> {
+  return withError(await decideFailure(host, err, options), err);
+}
+
+async function decideFailure(
+  host: FailureHost,
+  err: unknown,
+  options: FailureOptions,
 ): Promise<FailureOutcome> {
   const { details, logs, ctx, settings } = host;
   const shouldRetry = details.ti_context.should_retry === true;

@@ -230,6 +230,7 @@ describe("BaseSensor through the lifecycle runner", () => {
       type: "TaskState",
       state: "failed",
       end_date: expect.any(String) as string,
+      error: 'Dag "d" task "t": timeout must be a non-negative number of seconds, got -1',
     });
     expect(host.logs.error).toHaveBeenCalledWith(
       "Task failed",

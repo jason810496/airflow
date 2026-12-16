@@ -169,6 +169,41 @@ describe("CommChannel", () => {
     await vi.advanceTimersByTimeAsync(10);
   });
 
+  it("takes the supervisor's acknowledgement of a response without calling it unexpected", async () => {
+    const logs = { debug: vi.fn(), warning: vi.fn(), error: vi.fn() };
+    const sock = new FakeSocket();
+    const ctor = CommChannel as unknown as new (sock: FakeSocket, logs: unknown) => CommChannel;
+    const channel = new ctor(sock, logs);
+    sock.emit("data", encodeResponse(0, { type: "StartupDetails" }));
+
+    const sent = channel.sendResponse(0, { type: "SucceedTask" });
+    sock.writeCallback?.();
+    await sent;
+    sock.emit("data", encodeResponse(0, null));
+
+    expect(logs.error).not.toHaveBeenCalled();
+    expect(logs.debug).toHaveBeenCalledWith("Supervisor acknowledged a response", { id: 0 });
+  });
+
+  it("still reports a frame the supervisor sends that answers nothing", async () => {
+    const logs = { debug: vi.fn(), warning: vi.fn(), error: vi.fn() };
+    const sock = new FakeSocket();
+    const ctor = CommChannel as unknown as new (sock: FakeSocket, logs: unknown) => CommChannel;
+    const channel = new ctor(sock, logs);
+    sock.emit("data", encodeResponse(0, { type: "StartupDetails" }));
+
+    sock.emit("data", encodeResponse(0, null));
+    await channel.close();
+
+    expect(logs.error).toHaveBeenCalledWith(
+      "Unexpected supervisor-initiated frame after greeting",
+      {
+        id: 0,
+        type: "unknown",
+      },
+    );
+  });
+
   it("does not log clean close events", async () => {
     const logs = { debug: vi.fn(), warning: vi.fn() };
     const sock = new FakeSocket();

@@ -259,6 +259,11 @@ export class TaskAssetsState {
     }
   }
 
+  /** The inlets and outlets the task declares, as `TaskStarted` lists them. */
+  declared(): { inlets: AssetProfile[]; outlets: AssetProfile[] } {
+    return { inlets: this.#inlets.map(toWire), outlets: this.#outlets.map(toWire) };
+  }
+
   /** `task_outlets` and `outlet_events` of the `SucceedTask`, as Python's task runner builds them. */
   report(): { task_outlets: AssetProfile[]; outlet_events: Record<string, unknown>[] } {
     const events: Record<string, unknown>[] = [];

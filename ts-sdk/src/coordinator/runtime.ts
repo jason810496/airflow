@@ -34,7 +34,8 @@
 //   2. Connect both TCP sockets
 //   3. Read the first frame from comm:
 //        - DagFileParseRequest → respond with DagFileParsingResult, exit
-//        - StartupDetails      → run task, respond Succeed or Fail, exit
+//        - StartupDetails      → send TaskStarted, run task, respond Succeed or Fail, run the
+//          callback functions of the state it ended in, exit
 //        - Task, Dag or DeadlineCallbackStartupDetails → run the callback functions, exit
 //          non-zero when one fails; no response is sent
 //
@@ -79,6 +80,8 @@ import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from "./serde.js";
 import type { MappedTask } from "./mapped-args.js";
 import { handleFailure, retrySettingsOf, type FailureHost } from "./failure.js";
+import { TaskCallbacks } from "./task-callbacks.js";
+import { buildTaskStarted, sendTaskStarted } from "./task-started.js";
 import { outcomeOfThrown, runLifecycle, TaskOperator, type LifecycleHost } from "./lifecycle.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import type { OperatorContext, OperatorLifecycle, OperatorOutcome } from "../sdk/operator.js";
@@ -251,6 +254,7 @@ export async function startCoordinator(
       timeout = createExecutionTimeout(body.ti_context, runtimeAbort.signal, (seconds) =>
         sendTimeoutToSupervisor(connection.channel, runtimeLogs, seconds),
       );
+      const callbacks = new TaskCallbacks(runtimeLogs, runtimeAbort.signal);
       const response = await handleTask(
         body,
         bundle,
@@ -258,6 +262,7 @@ export async function startCoordinator(
         runtimeLogs,
         logs.child("client"),
         timeout,
+        callbacks,
         opts.providerRegistry,
       );
       await sendSupervisorResponse(firstFrame.id, response, comm, runtimeLogs);
@@ -272,6 +277,7 @@ export async function startCoordinator(
       } else if (response.type === "AwaitInputTask") {
         runtimeLogs.info("Task awaiting input", { task_id: body.ti.task_id });
       }
+      await callbacks.runOnEnd(response);
     } else if (
       body.type === "TaskCallbackStartupDetails" ||
       body.type === "DagCallbackStartupDetails" ||
@@ -440,6 +446,7 @@ async function handleTask(
   logs: LogChannel,
   clientLogs: LogChannel,
   timeout: ExecutionTimeout,
+  callbacks: TaskCallbacks,
   registry?: ProviderRegistry,
 ): Promise<OperatorOutcome> {
   const ti = details.ti;
@@ -505,6 +512,10 @@ async function handleTask(
     assets,
   });
   assets.connect(client);
+  if (task.dag !== undefined) {
+    callbacks.arm({ dag: task.dag, ctx, client });
+    await sendTaskStarted(comm, logs, buildTaskStarted(task.dag, ti.task_id, assets));
+  }
   const settings = retrySettingsOf(task.dag, ti.task_id);
   failureHost = { details, logs, ctx, client, ...(settings && { settings }) };
   const loop = details.ti_context.loop;
@@ -542,6 +553,7 @@ async function handleTask(
     }
     return outcomeOfThrown(failureHost, err);
   }
+  await callbacks.runOnExecute();
   if (task.kind === BundleTaskKind.HANDLER) {
     // A sensor's function is its poke, which the poke loop of `FunctionSensor` calls.
     const operator = task.sensor

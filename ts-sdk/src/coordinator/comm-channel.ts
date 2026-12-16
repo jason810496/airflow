@@ -67,6 +67,9 @@ export class CommChannel {
   private readonly logs: LogChannel | null;
   private nextId = 0;
   private pendingReplies = new Map<number, (frame: Frame) => void>();
+  // The supervisor acknowledges each response with a frame of its id. A runtime that exits at once
+  // never reads it, but one that runs callbacks after its state is sent does.
+  private readonly answered = new Set<number>();
   private closed = false;
   private closeError: Error | null = null;
 
@@ -158,6 +161,7 @@ export class CommChannel {
       throw this.closeError ?? new Error("Comm channel closed");
     }
 
+    this.answered.add(id);
     const done = new Deferred<void>();
     if (opts.timeoutMs !== undefined) {
       // A wedged terminal write must not hang the process: destroy the socket
@@ -231,6 +235,10 @@ export class CommChannel {
     // The supervisor's only unprompted frame is the greeting.
     if (!this.greeting.settled) {
       this.greeting.resolve(frame);
+      return;
+    }
+    if (this.answered.delete(frame.id)) {
+      this.logs?.debug("Supervisor acknowledged a response", { id: frame.id });
       return;
     }
     // Anything else supervisor-initiated is a protocol anomaly —

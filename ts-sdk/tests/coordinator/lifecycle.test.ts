@@ -1161,7 +1161,11 @@ describe("a task that starts with a next_method", () => {
 
       const outcome = await runLifecycle(host, new Recording(calls));
 
-      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(outcome).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        error: `Task cannot resume with next_method "${nextMethod}"`,
+      });
       expect(calls).toEqual([]);
       expect(resolveArgBindings).not.toHaveBeenCalled();
       expect(setXCom).not.toHaveBeenCalled();
@@ -1193,7 +1197,11 @@ describe("a task that starts with a next_method", () => {
 
     const outcome = await runLifecycle(host, new Recording(calls));
 
-    expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(outcome).toMatchObject({
+      type: "TaskState",
+      state: "failed",
+      error: "Trigger timeout",
+    });
     expect(calls).toEqual([]);
     expect(error).toHaveBeenCalledWith("Task could not be resumed:\nTraceback\nTimeoutError");
     expect(error).toHaveBeenCalledWith("Task cannot resume a deferral", {
@@ -1332,7 +1340,11 @@ describe("a task that ends before it has run to the end", () => {
         }),
       );
 
-      expect(outcome).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(outcome).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        error: "waited 8 seconds",
+      });
       expect(setXCom).not.toHaveBeenCalled();
       expect(error).toHaveBeenCalledWith("Sensor timed out", {
         task_id: "t",

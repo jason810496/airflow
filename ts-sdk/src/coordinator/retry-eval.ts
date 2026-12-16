@@ -254,18 +254,22 @@ export interface OutcomeEnv {
   readonly log: Pick<LogChannel, "info" | "warning">;
 }
 
-/** The message that fails the task, with the policy's reason when it gave one. */
+/**
+ * The message that fails the task, with the policy's reason when it gave one. `error` is the
+ * failure's text for the task's failure callbacks, which the supervisor keeps to itself.
+ */
 export function buildFailedState(
-  options: { reason?: string; loopDecision?: LoopDecisionPayload } = {},
+  options: { reason?: string; loopDecision?: LoopDecisionPayload; error?: string } = {},
   endDate: Date = new Date(),
 ): RuntimeTaskState {
-  const { reason, loopDecision } = options;
+  const { reason, loopDecision, error } = options;
   return {
     type: "TaskState",
     state: "failed",
     end_date: endDate.toISOString(),
     ...(reason !== undefined && { retry_reason: reason }),
     ...(loopDecision !== undefined && { loop_decision: loopDecision }),
+    ...(error !== undefined && { error: wellFormed(error) }),
   };
 }
 
@@ -299,6 +303,16 @@ export function buildStandardFailure(
 // to decode the message that ends the task.
 function wellFormed(reason: string): string {
   return reason.replace(/\p{Surrogate}/gu, "�");
+}
+
+/**
+ * Internal: `outcome` with the text of `err` as its `error`, when it ends the task as a failure or a
+ * retry. A reschedule has no failure to report, so it is returned as it is.
+ */
+export function withError(outcome: FailureOutcome, err: unknown): FailureOutcome {
+  if (outcome.type === "RescheduleTask") return outcome;
+  if (outcome.type === "TaskState" && outcome.state !== "failed") return outcome;
+  return { ...outcome, error: wellFormed(errorMessage(err)) };
 }
 
 /**
