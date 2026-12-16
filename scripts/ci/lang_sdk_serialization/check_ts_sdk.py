@@ -34,6 +34,7 @@ SUPPORTED_FEATURES: list[str] = [
     "params",
     "extra_fields",
     "setup_teardown",
+    "retry_policy",
 ]
 
 if __name__ not in ("__main__", "__mp_main__"):

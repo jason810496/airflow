@@ -27,6 +27,7 @@ import {
   getProviderOperator,
   type OperatorTask,
 } from "../../src/sdk/operator-task.js";
+import { RetryDecision, RetryPolicy, RetryRule } from "../../src/sdk/retry.js";
 
 interface CreateObjectArgs {
   readonly s3Bucket?: string;
@@ -325,6 +326,7 @@ describe("a provider operator that Python implements", () => {
     it.each([
       ["doXcomPush", false],
       ["returnsDagResult", true],
+      ["retryPolicy", RetryPolicy.rules(RetryRule.otherwise(RetryDecision.default()))],
     ] as const)("rejects %s, which the Python worker does not apply", (option, value) => {
       const dag = new Dag("d");
 

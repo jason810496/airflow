@@ -145,15 +145,18 @@ export function timedelta(parts: TimedeltaParts): Timedelta {
 
 /**
  * Internal: `path` as the import path of a Python class, such as `my_plugin.timetables.Workday`.
- * `label` names the reference in an error.
+ * `label` names the reference in an error. `what` and `example` reword the error for a path that
+ * names something other than a class.
  */
-export function checkImportPath(label: string, path: unknown): string {
+export function checkImportPath(
+  label: string,
+  path: unknown,
+  what = "a Python class",
+  example = "my_plugin.timetables.Workday",
+): string {
   if (typeof path === "string" && /^[^\s.]+(\.[^\s.]+)+$/.test(path)) return path;
   const given = typeof path === "string" ? JSON.stringify(path) : describeType(path);
-  throw new Error(
-    `${label} needs the import path of a Python class, such as "my_plugin.timetables.Workday", ` +
-      `not ${given}`,
-  );
+  throw new Error(`${label} needs the import path of ${what}, such as "${example}", not ${given}`);
 }
 
 /**

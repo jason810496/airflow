@@ -39,6 +39,9 @@ import {
 import {
   Dag,
   Label,
+  RetryDecision,
+  RetryPolicy,
+  RetryRule,
   type DagSpec,
   type LoopRef,
   type TaskGroupOptions,
@@ -52,6 +55,8 @@ interface TaskCase {
   readonly group?: string;
   readonly upstream?: readonly string[];
   readonly role?: "setup" | "teardown";
+  // A task that has a retry policy. Only the flag is compared, so any policy will do.
+  readonly retry_policy?: boolean;
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
@@ -176,7 +181,12 @@ function buildDag(dagCase: DagCase): Dag {
   const factories = new Map<string, (inputs: Record<string, TaskRef>) => TaskRef>();
   for (const task of dagCase.tasks) {
     const label = `${dagCase.dag_id}.${qualifiedTaskId(task)}`;
-    const spec = toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label) as TaskSpec;
+    const spec = {
+      ...toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label),
+      ...(task.retry_policy === true && {
+        retryPolicy: RetryPolicy.rules(RetryRule.otherwise(RetryDecision.default())),
+      }),
+    } as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
     const handler = async (_inputs: Record<string, TaskRef>) => undefined;
     const declared =

@@ -22,11 +22,16 @@
 // class and the arguments of its constructor, and Airflow constructs the class when it parses the
 // Dag, in a Python process of its own. A timetable or a partition mapper reference takes only a
 // class a plugin registers, because Airflow reads the arguments of its own classes in a plainer
-// form, which the builders of this SDK write. A trigger reference takes a `BaseEventTrigger`.
+// form, which the builders of this SDK write. A trigger reference takes a `BaseEventTrigger`. A
+// retry policy reference names a Python policy that runs when a task fails.
 
 import { checkOptions } from "./assets.js";
+import type { JsonObject } from "./client-types.js";
+import { isPlainRecord } from "./dag.js";
 import { PartitionMapper } from "./partition-mapper.js";
+import { describeType, toPlainJson } from "./plain-json.js";
 import { checkImportPath, encodePythonKwargs, type PythonKwargs } from "./python-kwargs.js";
+import { PythonRetryPolicyRef } from "./retry-policy-ref.js";
 import { Timetable } from "./timetable.js";
 import { TriggerRef } from "./trigger-ref.js";
 
@@ -94,5 +99,34 @@ export function triggerRef(
     classpath: checkImportPath(label, path),
     kwargs: encodePythonKwargs(kwargs, label),
     ...(queue !== undefined && { queue }),
+  });
+}
+
+/**
+ * A retry policy that runs in Python, for the `retryPolicy` of a Dag or a task, or a chain.
+ * `path` names a `RetryPolicy` subclass or a function that returns a policy, which Airflow calls
+ * with `kwargs`, or a policy object of a module, which takes no `kwargs`. `kwargs` is plain JSON.
+ * A policy that needs Python objects as arguments takes a factory function of the deployment.
+ *
+ * ```ts
+ * retryPolicyRef("airflow.providers.common.ai.policies.retry.LLMRetryPolicy", {
+ *   llm_conn_id: "pydanticai_default",
+ * });
+ * ```
+ */
+export function retryPolicyRef(path: string, kwargs: JsonObject = {}): PythonRetryPolicyRef {
+  const label = "retryPolicyRef()";
+  const checked = checkImportPath(
+    label,
+    path,
+    "a Python retry policy, or a function that returns one",
+    "my_policies.orders_classifier",
+  );
+  if (!isPlainRecord(kwargs)) {
+    throw new Error(`${label} arguments must be an object, not ${describeType(kwargs)}`);
+  }
+  return new PythonRetryPolicyRef({
+    path: checked,
+    kwargs: toPlainJson(kwargs, `${label} arguments`) as JsonObject,
   });
 }

@@ -52,6 +52,7 @@ import {
   getDagTaskInputs,
   getDagTaskMappings,
   getDagTaskRecords,
+  getEffectiveRetryPolicy,
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
   type Dag,
@@ -216,6 +217,7 @@ export function serializeDag(
         dag.spec.queue,
         dag.spec.params,
         mappings.get(taskId),
+        getEffectiveRetryPolicy(dag, taskId) !== undefined,
       );
     }),
     dag_dependencies: dagDependencies,
@@ -300,6 +302,7 @@ function serializeTask(
   dagQueue: string | undefined,
   dagParams: Params | undefined,
   mapping: MappingRecord | undefined,
+  hasRetryPolicy: boolean,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
@@ -364,6 +367,8 @@ function serializeTask(
     label,
     partialKwargs,
   );
+  // Python's serializer stores a flag in place of the policy, only for a task that has one.
+  if (hasRetryPolicy) (partialKwargs ?? data)["has_retry_policy"] = true;
   // Decorated as Python's `executor_config` is, and left out when empty.
   const { executorConfig } = record.spec;
   if (executorConfig !== undefined && Object.keys(executorConfig).length > 0) {

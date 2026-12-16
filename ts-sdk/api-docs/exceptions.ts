@@ -21,6 +21,7 @@
 
 export {
   ConnectionNotFoundError,
+  FailTaskError,
   NoStorageBackendError,
   SensorTimeoutError,
   SkipError,

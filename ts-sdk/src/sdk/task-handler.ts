@@ -77,6 +77,9 @@ function requireId(label: string, value: string): string {
  * );
  * ```
  *
+ * A handler takes no retry policy. The Python Dag owns the task, and `@task.stub` cannot declare
+ * one.
+ *
  * Identity and a body, and no more. A handler has no factory to call, so wiring
  * one the way a natively declared task is wired is a compile error rather than
  * a runtime throw. For a native Dag, use {@link Dag} instead.
@@ -95,7 +98,18 @@ export class TaskHandler<TArgs = void, TReturn = unknown> {
     sensorOf = (handler) => handler.#sensor;
   }
 
-  constructor(dagId: string, taskId: string, handler: TaskFunction<TArgs, TReturn>) {
+  constructor(
+    dagId: string,
+    taskId: string,
+    handler: TaskFunction<TArgs, TReturn>,
+    ...unexpected: never[]
+  ) {
+    if (unexpected.length > 0) {
+      throw new Error(
+        "A TaskHandler takes no retry policy or other options. The Python Dag owns the task, " +
+          "and a @task.stub task cannot declare a retry policy",
+      );
+    }
     this.dagId = requireId("dagId", dagId);
     this.taskId = requireId("taskId", taskId);
     if (typeof handler !== "function") {

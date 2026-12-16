@@ -325,6 +325,16 @@ describe("checkImportPath", () => {
   });
 });
 
+describe("checkImportPath wording", () => {
+  it("names what the path is for, when the caller says", () => {
+    expect(() =>
+      checkImportPath("ref()", "Workday", "a Python policy", "my_policies.classify"),
+    ).toThrow(
+      'ref() needs the import path of a Python policy, such as "my_policies.classify", not "Workday"',
+    );
+  });
+});
+
 describe("parseOffsetDateTime", () => {
   it.each([
     ["a Z offset", "2026-12-01T08:30:00Z", Date.UTC(2026, 11, 1, 8, 30)],

@@ -36,8 +36,14 @@ import {
   hasPartitionMapperBrand,
   partitionMapperParseForm,
 } from "../../src/sdk/partition-mapper.js";
-import { partitionMapperRef, timetableRef, triggerRef } from "../../src/sdk/python.js";
+import {
+  partitionMapperRef,
+  retryPolicyRef,
+  timetableRef,
+  triggerRef,
+} from "../../src/sdk/python.js";
 import { timedelta } from "../../src/sdk/python-kwargs.js";
+import { PythonRetryPolicyRef, pythonRetryPolicyForm } from "../../src/sdk/retry-policy-ref.js";
 import { asset } from "../../src/sdk/schedules.js";
 import { hasTimetableBrand, timetableParseForm } from "../../src/sdk/timetable.js";
 import { readTriggerRef } from "../../src/sdk/trigger-ref.js";
@@ -462,5 +468,69 @@ describe("AssetWatcher", () => {
     ["options that are not an object", "w", "AssetWatcher takes an object, not a string"],
   ])("rejects %s", (_label, options, message) => {
     expect(() => new AssetWatcher(options as AssetWatcherOptions)).toThrow(message);
+  });
+});
+
+describe("retryPolicyRef", () => {
+  const LLM = "airflow.providers.common.ai.policies.retry.LLMRetryPolicy";
+
+  it("holds the path and a copy of the arguments, frozen", () => {
+    const kwargs = { llm_conn_id: "pydanticai_default", include_traceback: true, tags: ["a"] };
+
+    const ref = retryPolicyRef(LLM, kwargs);
+    kwargs.tags.push("b");
+
+    expect(ref).toBeInstanceOf(PythonRetryPolicyRef);
+    expect(pythonRetryPolicyForm(ref)).toEqual({
+      path: LLM,
+      kwargs: { llm_conn_id: "pydanticai_default", include_traceback: true, tags: ["a"] },
+    });
+    expect(Object.isFrozen(pythonRetryPolicyForm(ref))).toBe(true);
+    expect(Object.isFrozen(pythonRetryPolicyForm(ref).kwargs)).toBe(true);
+  });
+
+  it("takes no arguments for a policy object of a module", () => {
+    expect(pythonRetryPolicyForm(retryPolicyRef("my_policies.orders_classifier"))).toEqual({
+      path: "my_policies.orders_classifier",
+      kwargs: {},
+    });
+  });
+
+  it("is opaque", () => {
+    expect(Object.keys(retryPolicyRef(LLM))).toEqual([]);
+  });
+
+  it.each([
+    ["an empty path", "", '""'],
+    ["a path with no module", "orders_classifier", '"orders_classifier"'],
+    ["a path with a space", "my_policies.orders classifier", '"my_policies.orders classifier"'],
+    ["a number", 3, "a number"],
+    ["undefined", undefined, "undefined"],
+  ])("rejects %s as the path", (_label, path, found) => {
+    expect(() => retryPolicyRef(path as string)).toThrow(
+      `retryPolicyRef() needs the import path of a Python retry policy, or a function that returns one, such as "my_policies.orders_classifier", not ${found}`,
+    );
+  });
+
+  it.each([
+    ["an array", []],
+    ["a string", "x"],
+    ["null", null],
+  ])("rejects %s as the arguments", (_label, kwargs) => {
+    expect(() => retryPolicyRef(LLM, kwargs as never)).toThrow(
+      "retryPolicyRef() arguments must be an object",
+    );
+  });
+
+  it.each([
+    ["a Date", { since: new Date(0) }, "since", "a Date"],
+    ["a function", { check: () => true }, "check", "a function"],
+    ["NaN", { limit: Number.NaN }, "limit", "NaN"],
+    ["a Map", { rows: new Map() }, "rows", "a Map"],
+    ["a nested bad value", { a: { b: [1, new Set()] } }, "a.b[1]", "a Set"],
+  ])("rejects %s inside the arguments", (_label, kwargs, path, found) => {
+    expect(() => retryPolicyRef(LLM, kwargs as never)).toThrow(
+      `retryPolicyRef() arguments holds ${found} at ${path}, which JSON cannot carry`,
+    );
   });
 });

@@ -25,6 +25,13 @@ import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   AccessControl,
   ArgNameMap,
+  ChainPolicy,
+  ErrorClass,
+  NoRetryPolicy,
+  PythonRetryPolicyRef,
+  RetryContext,
+  RetryPolicyFn,
+  RulesPolicy,
   AssetCondition,
   AssetEvent,
   AssetExpression,
@@ -115,6 +122,7 @@ import {
   Dag,
   defineProviderOperator,
   executeResumable,
+  FailTaskError,
   getClient,
   getContext,
   getLoop,
@@ -128,6 +136,9 @@ import {
   ObjectStoragePath,
   registerProvider,
   registerStorageBackend,
+  RetryDecision,
+  RetryPolicy,
+  RetryRule,
   SensorTimeoutError,
   SkipError,
   StorageError,
@@ -715,6 +726,7 @@ describe("public API", () => {
     const python = await import("../src/sdk/python.js");
     expect(Object.keys(python).sort()).toEqual([
       "partitionMapperRef",
+      "retryPolicyRef",
       "timetableRef",
       "triggerRef",
     ]);
@@ -1382,6 +1394,43 @@ describe("public API", () => {
     await expect(new ObjectStoragePath("public-api-scheme://b/k").exists()).rejects.toThrow(
       "no file system",
     );
+  });
+
+  it("exports the retry policy builders at the root, and the Python reference under the python subpath", async () => {
+    const python = await import("../src/sdk/python.js");
+    const rules = RetryPolicy.rules(
+      RetryRule.on([TypeError, RangeError], RetryDecision.retry({ delay: 30 })),
+      RetryRule.otherwise(RetryDecision.fail("unexpected")),
+    );
+    const ref = python.retryPolicyRef("my_policies.orders_classifier", { limit: 3 });
+    const chain = RetryPolicy.chain(rules, ref, () => RetryDecision.default());
+    const dag = new Dag("public_api_retry", { retryPolicy: chain });
+    dag.task("opted_out", async () => undefined, { retryPolicy: RetryPolicy.none() });
+
+    expect(new FailTaskError("no")).toMatchObject({ name: "FailTaskError", message: "no" });
+    expect(Object.keys(RetryDecision).sort()).toEqual(["default", "fail", "reschedule", "retry"]);
+    expect(Object.keys(RetryPolicy).sort()).toEqual(["chain", "none", "rules"]);
+    expect(Object.keys(RetryRule)).toEqual([]);
+    expectTypeOf(rules).toEqualTypeOf<RulesPolicy>();
+    expectTypeOf(chain).toEqualTypeOf<ChainPolicy>();
+    expectTypeOf(ref).toEqualTypeOf<PythonRetryPolicyRef>();
+    expectTypeOf(RetryPolicy.none()).toEqualTypeOf<NoRetryPolicy>();
+    expectTypeOf<ErrorClass>().toEqualTypeOf<abstract new (...args: never[]) => Error>();
+    expectTypeOf<RetryPolicyFn>().parameter(1).toEqualTypeOf<RetryContext>();
+    expectTypeOf<RetryContext["ti"]>().toEqualTypeOf<TaskInstance>();
+    // The opaque types and the generic names stay out of the root.
+    for (const name of [
+      "RulesPolicy",
+      "ChainPolicy",
+      "NoRetryPolicy",
+      "PythonRetryPolicyRef",
+      "on",
+      "chain",
+      "retryPolicyRef",
+    ]) {
+      expect(name in sdk).toBe(false);
+    }
+    expect(dag.taskIds).toEqual(["opted_out"]);
   });
 
   it("exports what task mapping needs", () => {

@@ -62,6 +62,18 @@ describe("TaskHandler", () => {
     ).toThrowError(/handler for Dag "etl" task "transform" must be a function/);
   });
 
+  it("takes no retry policy, since the Python Dag owns the task", () => {
+    const withPolicy = TaskHandler as unknown as new (...args: unknown[]) => TaskHandler;
+
+    expect(
+      () => new withPolicy("etl", "transform", async () => undefined, { retryPolicy: () => ({}) }),
+    ).toThrowError("A TaskHandler takes no retry policy");
+    // @ts-expect-error a fourth argument is a compile error as well.
+    expect(() => new TaskHandler("etl", "transform", async () => undefined, {})).toThrowError(
+      "A TaskHandler takes no retry policy",
+    );
+  });
+
   it("does not expose the function it carries", () => {
     // As with TaskRef: what a handler binds is identity. Reaching the body is
     // the runtime's business, through an accessor the package root never ships.

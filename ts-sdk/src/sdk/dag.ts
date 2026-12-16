@@ -67,6 +67,12 @@ import {
   type OwnerLinks,
 } from "./dag-fields.js";
 import { checkParams, type Params } from "./params.js";
+import {
+  checkRetryPolicy,
+  retryPolicyKind,
+  type NoRetryPolicy,
+  type RetryPolicy,
+} from "./retry.js";
 import { BaseSensor } from "./sensor.js";
 import {
   resolveSensorSettings,
@@ -104,8 +110,10 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   // place, so the recorded spec takes a copy. Freezing would not help:
   // Object.freeze does not stop setFullYear.
   if (value instanceof Date) return new Date(value.getTime());
-  // A Timetable and an asset are immutable, so they are recorded as they are.
-  if (hasTimetableBrand(value) || hasAssetBrand(value)) return value;
+  // A Timetable, an asset and a retry policy are immutable, so they are recorded as they are.
+  if (hasTimetableBrand(value) || hasAssetBrand(value) || retryPolicyKind(value) !== undefined) {
+    return value;
+  }
   if (seen.has(value)) {
     throw new Error(`${describe()} refers back to itself, so it cannot be recorded`);
   }
@@ -141,6 +149,7 @@ const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
   "accessControl",
   "allowedRunTypes",
   "rerunWithLatestVersion",
+  "retryPolicy",
 ]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
@@ -150,6 +159,7 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
   "taskId",
   "params",
   "executorConfig",
+  "retryPolicy",
 ]);
 
 /**
@@ -164,7 +174,7 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
  * task of a native Dag runs on the same coordinator, so the queue that routes
  * them there belongs on the Dag rather than on each task. So are `params`,
  * `ownerLinks`, `accessControl`, `allowedRunTypes` and `rerunWithLatestVersion`,
- * which its schema types as objects or as nullable values.
+ * which its schema types as objects or as nullable values, and `retryPolicy`, which is code.
  */
 export interface DagSpec extends GeneratedDagFields {
   /**
@@ -199,6 +209,17 @@ export interface DagSpec extends GeneratedDagFields {
    * `[core] rerun_with_latest_version`.
    */
   readonly rerunWithLatestVersion?: boolean;
+  /**
+   * The retry policy of every task that sets none of its own. A task's own policy replaces this
+   * one, and the two never merge.
+   *
+   * ```ts
+   * new Dag("orders", {
+   *   retryPolicy: RetryPolicy.rules(RetryRule.on(AuthError, RetryDecision.fail())),
+   * });
+   * ```
+   */
+  readonly retryPolicy?: RetryPolicy;
 }
 
 /**
@@ -228,6 +249,23 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
   readonly params?: Params;
   /** Settings for the executor that runs the task, such as `{ KubernetesExecutor: { image: "worker:2" } }`. */
   readonly executorConfig?: ExecutorConfig;
+  /**
+   * The retry policy of this task: a function, `RetryPolicy.rules(...)`, `RetryPolicy.chain(...)`
+   * or `retryPolicyRef(...)`. It replaces the Dag's policy for this task. `RetryPolicy.none()` opts
+   * the task out of the Dag's policy, so only its `retries` apply. Throw a `FailTaskError` to fail
+   * without asking the policy.
+   *
+   * ```ts
+   * dag.task("fetch", fetch, {
+   *   retries: 3,
+   *   retryPolicy: (error) =>
+   *     error instanceof RateLimitError
+   *       ? RetryDecision.retry({ delay: error.retryAfter })
+   *       : RetryDecision.default(),
+   * });
+   * ```
+   */
+  readonly retryPolicy?: RetryPolicy | NoRetryPolicy;
 }
 
 // Carries a reference's return type without carrying a value. It is only declared, so there is no
@@ -1872,6 +1910,7 @@ export class Dag {
     rejectBlankQueue(spec["queue"], `Dag "${this.dagId}" task "${taskId}"`);
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     checkParams(`task "${taskId}" of Dag "${this.dagId}"`, spec["params"]);
+    checkRetryPolicy(`Dag "${this.dagId}" task "${taskId}"`, spec["retryPolicy"], true);
     checkExecutorConfig(`task "${taskId}" of Dag "${this.dagId}"`, spec["executorConfig"]);
     checkTaskAssets(`task "${taskId}" of Dag "${this.dagId}"`, spec);
     return spec as TaskSpec;
@@ -2748,6 +2787,7 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
   checkParams(`Dag "${dagId}"`, value["params"]);
+  checkRetryPolicy(`Dag "${dagId}"`, value["retryPolicy"], false);
   checkDagFields(`Dag "${dagId}"`, value);
   rejectRequiredParamOnSchedule(dagId, value);
 }
@@ -2830,6 +2870,20 @@ function rejectUnknownRules(spec: Record<string, unknown>, owner: string): void 
  */
 export function getDagTaskRecords(dag: Dag): ReadonlyMap<string, TaskRecord> {
   return taskRecordsOf(dag);
+}
+
+/**
+ * Internal: the retry policy of a task: its own, or else the Dag's, never both. `undefined` for a
+ * task with none, one that opted out with `RetryPolicy.none()`, and one a Python worker runs.
+ */
+export function getEffectiveRetryPolicy(dag: Dag, taskId: string): RetryPolicy | undefined {
+  const record = taskRecordsOf(dag).get(taskId);
+  if (record === undefined || record.operator?.runsInPython === true) return undefined;
+  const own = record.spec.retryPolicy;
+  const policy = own === undefined ? dag.spec.retryPolicy : own;
+  return policy !== undefined && retryPolicyKind(policy) !== "none"
+    ? (policy as RetryPolicy)
+    : undefined;
 }
 
 /** Internal: every loop of a Dag, keyed by the full ID of its group. */

@@ -40,6 +40,7 @@ export {
   StorageNotFoundError,
 } from "./sdk/storage.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
+export { FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "./sdk/retry.js";
 export { SensorTimeoutError } from "./sdk/signals.js";
 export { SkipError } from "./sdk/skip.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
@@ -121,6 +122,15 @@ export type {
 export type { DagRun, DagRunType, TaskContext, TaskFunction, TaskInstance } from "./sdk/task.js";
 export type { OutletEventAccessor } from "./sdk/outlet-events.js";
 export type { Param, Params } from "./sdk/params.js";
+export type {
+  ChainPolicy,
+  ErrorClass,
+  NoRetryPolicy,
+  RetryContext,
+  RetryPolicyFn,
+  RulesPolicy,
+} from "./sdk/retry.js";
+export type { PythonRetryPolicyRef } from "./sdk/retry-policy-ref.js";
 export type { Timetable } from "./sdk/timetable.js";
 export type {
   AssetAccessControl,
