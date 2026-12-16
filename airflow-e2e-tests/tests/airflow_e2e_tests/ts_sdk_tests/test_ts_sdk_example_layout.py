@@ -246,3 +246,14 @@ def test_dag_runs_are_listed_with_the_filters_given():
 
     assert request.call_args.kwargs["url"].endswith("/dags/some_dag/dagRuns")
     assert request.call_args.kwargs["params"] == {"limit": 10, "order_by": "-run_after"}
+
+
+def test_the_tries_of_a_task_instance_are_listed_with_their_reasons():
+    body = {"task_instances": [{"try_number": 1, "state_reason": "rate limited"}], "total_entries": 1}
+
+    with mock.patch("requests.request", autospec=True, return_value=_FakeResponse(body)) as request:
+        tries = _client().get_task_instance_tries("some_dag", "run_1", "task_a")
+
+    assert tries == [{"try_number": 1, "state_reason": "rate limited"}]
+    assert request.call_args.kwargs["url"].endswith("/dags/some_dag/dagRuns/run_1/taskInstances/task_a/tries")
+    assert request.call_args.kwargs["params"] == {"map_index": -1}

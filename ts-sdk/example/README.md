@@ -106,6 +106,7 @@ These Dags are declared entirely in TypeScript:
 | `ts_partition_*`            | `src/features/assets.ts`             | Partition mappers on a partitioned asset schedule                                      |
 | `ts_watch_consumer`         | `src/features/assets.ts`             | A Dag that runs when the trigger of an asset watcher fires                             |
 | `ts_assets_invalid`         | `src/features/assets-invalid.ts`     | A timetable class that no plugin registers, so the Dag processor refuses the Dag       |
+| `ts_retry_policy`           | `src/features/retry-policy.ts`       | A Dag policy of SDK rules and a Python policy, which tasks keep, replace, or skip      |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -140,6 +141,11 @@ pattern, which needs `[api] regexp_query_timeout` above 0. `ts_watch_consumer` r
 `/tmp/airflow-assets/incoming.csv` exists, and the trigger deletes it, so unpause the Dag and run
 `touch /tmp/airflow-assets/incoming.csv` where the triggerer runs.
 
+`ts_retry_policy` names the Python policy `StatusPolicy` from `plugins/ts_example_retry_policies.py`, so copy that file
+into your plugins folder too. It reads the Variables `retry_demo_flag` (`on`), `retry_demo_busy_count` (`0`), and
+`retry_demo_secret_password`, which you create first. Its `llm_policy` task runs `LLMRetryPolicy` from the Common AI
+provider on the connection `pydanticai_default`. Most of its tasks fail on purpose, and `summary` runs after them.
+
 ## Python Dag with stub TaskHandler
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
@@ -158,6 +164,8 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `ts_sensors_stub`             | `dags/sensors_stub.py`, `src/features/sensors-deferral.ts`              | A stub task whose handler is a sensor, rescheduled until a Variable is `yes`  |
 | `ts_providers_python*`        | `dags/providers_python.py`                                              | Operators of the TypeScript Amazon provider, run by the provider runner       |
 | `ts_assets_stub*`             | `dags/assets_stub.py`, `src/features/assets.ts`                         | Stub tasks that emit and read assets, and a Dag that runs on their event      |
+| `ts_retry_policy_stub`        | `dags/retry_policy_stub.py`, `src/features/retry-policy.ts`             | Stub tasks that retry by `retries` only, as a handler takes no policy         |
+| `ts_retry_policy_invalid`     | `dags/retry_policy_invalid.py`                                          | A stub task with its own `retry_policy`, so the Dag processor refuses it      |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
