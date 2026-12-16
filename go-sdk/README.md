@@ -132,6 +132,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✗ | – | – |  |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
+| capability: `deadline-alerts` | MAY † | ✗ | – | – | no deadline alert API yet |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | Before / After |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.Label(text).On(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |

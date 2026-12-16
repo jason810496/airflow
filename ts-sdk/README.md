@@ -82,6 +82,7 @@ The [TypeScript SDK guide][guide] covers:
 | Python provider bindings, the TypeScript Amazon provider, and writing a provider                          | [Providers][providers]                                         |
 | Assets, asset schedules and timetables, asset events, and the asset state store                           | [Assets][assets]                                               |
 | `retryPolicy` on a Dag or task, which decides to retry, fail or reschedule from the error                 | [Retry policies][retry-policies]                               |
+| Callbacks on a Dag or task, deadline alerts, and Python listeners                                         | [Callbacks and deadline alerts][callbacks]                     |
 | Building a bundle with `airflow-ts-pack`                                                                  | [Building a bundle][building-a-bundle]                         |
 | Where to deploy a bundle, and the `NodeCoordinator` options                                               | [Deploying][deploying]                                         |
 | What a Dag declared in TypeScript cannot do yet                                                           | [Limitations][limitations]                                     |
@@ -98,6 +99,7 @@ See [`example/`](https://github.com/apache/airflow/tree/main/ts-sdk/example) for
 [providers]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#providers
 [assets]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#assets
 [retry-policies]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#retry-policies
+[callbacks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#callbacks-and-deadline-alerts
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#limitations
@@ -128,7 +130,8 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `timetable` | MAY † | ✓ | 3.5.0 | 1.1.0 | cron expression, preset, schedules builders, and timetableRef for a plugin timetable |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✓ | 3.5.0 | 1.1.0 | params on Dag and task; getParams() |
-| capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
+| capability: `dag-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | onSuccessCallback and onFailureCallback, as functions or callbackRef |
+| capability: `deadline-alerts` | MAY † | ✓ | 3.5.0 | 1.1.0 | SDK functions and Python references; custom references through python.deadlineReferenceRef |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | before / after |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | label(task, text) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
@@ -150,7 +153,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | expand, expandKwargs, partial, map, zip, concat and a reduce over a mapped task |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | taskGroup(...).loop |
 | capability: `asset-inlets-outlets` | MAY † | ✓ | 3.5.0 | 1.1.0 | inlets and outlets of dag.task |
-| capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
+| capability: `task-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | onExecuteCallback, onSuccessCallback, onFailureCallback, onRetryCallback and onSkippedCallback |
 | capability: `dag-result` | MAY † | ✓ | 3.5.0 | 1.1.0 | returnsDagResult task option |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | dag.sensor, and a BaseSensor class in poke and reschedule mode |
 | capability: `provider-operators` | MAY † | ✓ | 3.5.0 | 1.1.0 | generated bindings of Python providers, and the TypeScript amazon provider |
@@ -177,7 +180,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | getContext().outletEvents(asset) |
 | capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | getClient().inletEvents(asset) and getContext().triggeringAssetEvents(asset) |
 | capability: `object-store` | MAY | ✓ | 3.5.0 | 1.1.0 | ObjectStoragePath; file built in, s3, memory, gs and abfs through @apache-airflow/ts-sdk-storage |
-| capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
+| capability: `listeners` | MAY | ✓ | 3.5.0 | 1.1.0 | through Python listeners: a task of a Dag definition fires the hooks of the registered listeners |
 | **TaskInstance states** |  |  |  |  |  |
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

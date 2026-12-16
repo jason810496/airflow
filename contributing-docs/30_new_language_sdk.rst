@@ -474,7 +474,9 @@ authored in the target language. An SDK declares each one independently.
 ``listeners`` (MAY)
     A task feeds Airflow's listener API, so a listener plugin sees it as it does a Python
     task. OpenLineage is the main consumer: without this, a task of this SDK produces no
-    lineage facets of its own.
+    lineage facets of its own. The SDK needs no listener API. Its runtime sends ``TaskStarted``
+    with the task's metadata before it runs a task of a Dag definition, and the supervisor fires
+    the hooks in the Python sidecar.
 
 Dag definition
 ~~~~~~~~~~~~~~
@@ -514,7 +516,18 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     Dag-level callbacks (``on_failure_callback`` and the rest) can be declared on a Dag
     definition as functions in the target language, and Airflow runs them. This is a
     Dag-definition concern only: the callbacks of a Python Dag are Python functions that the
-    Python runtime runs whichever SDK executes the tasks.
+    Python runtime runs whichever SDK executes the tasks. The SDK writes the ``has_on_*_callback``
+    flags, and the Python references as ``callback_defs``. When the Dag run ends, the Dag processor
+    calls ``BaseCoordinator.execute_callback``, which starts the runtime with a
+    ``DagCallbackStartupDetails`` message for it to call the functions.
+
+``deadline-alerts`` (MAY †)
+    A Dag definition can declare deadline alerts: a reference, an interval, and a callback that
+    Airflow runs when the Dag run is still running after the reference plus the interval. The SDK
+    writes the alerts in raw form and the Dag processor builds the stored form, with the Python
+    sidecar for a custom reference. A callback that is a function in the target language runs on a
+    worker through ``execute_callback``, which starts the runtime with a
+    ``DeadlineCallbackStartupDetails`` message.
 
 ``explicit-dependencies`` (MUST †)
     Order-only dependencies can be drawn between tasks, the equivalent of Python's ``>>`` and
@@ -669,6 +682,12 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     The two authoring modes ask different things of the SDK: in a Dag definition the SDK
     declares the callback as a function in its own language, while for a ``@task.stub`` task
     the callback is declared in the Python Dag and the SDK's execution path has to get it run.
+    A stub task gets no task callbacks for now. In a Dag definition the runtime runs the functions:
+    ``on_execute_callback`` before the task's code, and the callback of the final state after it
+    has sent that state, with the failure message in the optional ``error`` of ``TaskState`` and
+    ``RetryTask``. The supervisor runs the Python references. For a task that ended without its
+    runtime reporting a state, the Dag processor starts the runtime with a
+    ``TaskCallbackStartupDetails`` message.
 
 ``dag-result`` (MAY)
     A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its value.

@@ -375,6 +375,12 @@ task, and drops one that comes from the Dag's ``default_args`` with a warning, s
 ``retries``, ``retry_delay`` and the other retry settings apply as usual. To use a retry policy, declare the task in a
 :ref:`Dag definition <language-sdks/retry-policies>`.
 
+A stub TaskHandler takes no task callbacks or ``email`` either, since a callback would have to be written in the
+handler's language. ``@task.stub`` raises an error for ``on_execute_callback``, ``on_success_callback``,
+``on_failure_callback``, ``on_retry_callback``, ``on_skipped_callback`` or ``email`` set on the stub task, and drops
+those that come from the Dag's ``default_args`` with a warning. A stub task fires no listener hook. The Python Dag keeps
+its own Dag callbacks. See :ref:`language-sdks/callbacks`.
+
 XCom values produced by a stub task are visible to downstream Python tasks and vice-versa. However, although
 XCom references should be defined inside the Python Dag (they are task dependencies), you still need to
 actually read the values out in the language implementation, and vice versa. See specific language SDK
@@ -524,6 +530,64 @@ in the reason the reference returns, and in the task's ``retry_reason``, which i
 An SDK release that supports retry policies needs a worker whose Task SDK knows the release's supervisor schema
 version, listed in the compatibility matrix below. An older worker fails to launch the task, so no policy runs.
 
+.. _language-sdks/callbacks:
+
+Callbacks, deadline alerts and listeners
+----------------------------------------
+
+A Dag definition can set callbacks on the Dag and on its tasks, as a Python Dag does (see
+:doc:`/administration-and-deployment/logging-monitoring/callbacks`), and deadline alerts on the Dag (see
+:doc:`/howto/deadline-alerts`). Each SDK has its own spelling for them, and the compatibility matrix below shows which
+SDKs support them. A callback is one of two kinds:
+
+* An SDK function runs in the language runtime. It gets a context with the task instance, the Dag run, the error or
+  the missed deadline, whichever the callback is about.
+* A Python reference names a Python function or class by import path, with keyword arguments that are plain JSON,
+  such as a notifier like ``SmtpNotifier``. It runs in a Python process, so it works from any SDK. It must be
+  importable in the Python environment where it runs, and it gets the usual Python context, without ``task``,
+  ``dag`` or ``params``.
+
+Where a callback runs depends on what fires it:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - What fires it
+     - Where it runs
+   * - A task's own run
+     - ``on_execute_callback`` runs before the task's code. The callback of the state the task ends in runs after the
+       runtime has sent that state: the runtime runs the SDK functions, then the supervisor on the worker runs the
+       Python references in a process of its own. Both log into the task's log. A failed or retried task stays
+       ``running`` until its callbacks finish. The callbacks share ``[core] task_success_overtime``, and one that is
+       still running when it passes is stopped. A callback never changes how the task ended. A deferred, rescheduled
+       or removed task, and one that waits for input, has not ended and runs no state callback.
+   * - A Dag run that ends, or a task that ended without its runtime reporting a state
+     - The Dag processor. It starts the SDK's runtime with the callback request, for the functions, and then runs the
+       Python references. A function that throws fails the callback run, and the other callbacks still run.
+   * - A missed deadline
+     - A worker of the executor the alert names, or the default one. The runtime runs a function, on the coordinator
+       its queue maps to, and Python runs a Python reference as it does for a Python Dag. An async Python reference
+       runs in the triggerer.
+
+The Dag processor and the worker need the SDK's ``[sdk]`` configuration to run a callback function. The Dag
+processor uses the coordinator that reads the Dag's file, and a worker uses the one the callback's queue maps to.
+The client of such a callback reads variables, connections and XComs, and the calls that write or need a task
+instance fail.
+
+A deadline alert has a reference, an interval and a callback. The reference is a built-in one, such as the time the
+Dag run was queued, or a class that a plugin registers in ``deadline_references``. Airflow calls the callback when
+the reference plus the interval has passed and the Dag run is still running.
+
+Listeners stay Python. A listener plugin sees a task of a Dag definition as it sees a Python task: the task
+instance hooks fire for it, from the Python sidecar the supervisor runs, so OpenLineage gets its events.
+:ref:`[sdk] sidecar_hook_timeout <config:sdk__sidecar_hook_timeout>` limits each hook, and a hook that raises or
+runs too long never fails the task. The worker needs the listener plugins.
+
+These are not supported for now: task callbacks of a stub TaskHandler, an SDK function as an async deadline
+callback, a ``VariableInterval`` as an alert's interval (no SDK's duration type can express one), a listener written
+in an SDK's language, and ``email`` on a task. A Python reference to a notifier sends an email instead.
+
 .. _language-sdks/coordinator-config:
 
 Coordinator configuration
@@ -649,7 +713,11 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``dag-callbacks`` (MAY †)
      - ✗
      - ✗
+     - ✓ 1.1.0
+   * - ``deadline-alerts`` (MAY †)
      - ✗
+     - ✗
+     - ✓ 1.1.0
    * - ``explicit-dependencies`` (MUST †)
      - ✓ 1.0.0
      - ✓ 1.0.0
@@ -737,7 +805,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``task-callbacks`` (MAY †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``dag-result`` (MAY †)
      - ✗
      - ✗
@@ -859,7 +927,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``listeners`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - **TaskInstance states**
      -
      -

@@ -109,6 +109,7 @@ CAPABILITY_DIMENSIONS: list[Capability] = [
     Capability("task-args", "MUST", "dag-definition", True),
     Capability("dag-params", "MUST", "dag-definition", True),
     Capability("dag-callbacks", "MAY", "dag-definition", True),
+    Capability("deadline-alerts", "MAY", "dag-definition", True),
     Capability("explicit-dependencies", "MUST", "dag-definition", True),
     Capability("edge-labels", "MAY", "dag-definition", True),
     Capability("taskflow-dependencies", "MUST", "dag-definition", True),

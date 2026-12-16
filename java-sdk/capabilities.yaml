@@ -132,6 +132,9 @@ capabilities:
     supported: false
   dag-callbacks:
     supported: false
+  deadline-alerts:
+    supported: false
+    note: "no deadline alert API yet"
   explicit-dependencies:
     supported: true
     since: "3.4.0"

@@ -2067,6 +2067,153 @@ Two kinds of task take no policy:
 * A task that a Python provider operator runs (see :ref:`typescript-sdk/providers`). A ``retryPolicy`` set on the task
   is an error, and the Dag's policy skips it, since the Python worker applies no other setting of the task.
 
+.. _typescript-sdk/callbacks:
+
+Callbacks and deadline alerts
+-----------------------------
+
+A Dag definition sets callbacks on the Dag and on its tasks, and deadline alerts on the Dag. See
+:ref:`language-sdks/callbacks` for where Airflow runs each of them in every SDK.
+
+.. code-block:: typescript
+
+    import { Dag, getClient, type CallbackContext } from "@apache-airflow/ts-sdk";
+    import * as deadlines from "@apache-airflow/ts-sdk/deadlines";
+    import { callbackRef } from "@apache-airflow/ts-sdk/python";
+
+    async function notifyTeam(ctx: CallbackContext) {
+      const channel = await getClient().getVariable("ops_channel");
+      console.log(`${ctx.dagRun?.runId} succeeded, notifying ${channel}`);
+    }
+    const page = (ctx: CallbackContext) => console.error(`${ctx.dagRun?.dagId} failed: ${ctx.reason}`);
+    const pageTask = (ctx: CallbackContext) => console.error(`${ctx.ti?.taskId} failed: ${ctx.error}`);
+    function escalate(ctx: CallbackContext) {
+      console.error(`${ctx.dagRun?.dagId} missed ${ctx.deadline?.deadlineTime}`);
+    }
+
+    const dag = new Dag("daily_report", {
+      queue: "typescript",
+      onSuccessCallback: [notifyTeam, callbackRef("my_plugin.alerts.notify", { channel: "#ops" })],
+      onFailureCallback: page,
+      deadline: [
+        { name: "sla", reference: deadlines.dagRunQueuedAt(), interval: 3600, callback: escalate },
+        {
+          reference: deadlines.dagRunLogicalDate(),
+          interval: 7200,
+          callback: callbackRef("my_plugin.alerts.page", {}, { executor: "CeleryExecutor" }),
+        },
+      ],
+    });
+
+    dag.task(
+      "load",
+      async () => loadOrders(),
+      {
+        onExecuteCallback: (ctx) => console.log(`starting try ${ctx.ti?.tryNumber}`),
+        onFailureCallback: [
+          pageTask,
+          callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", { to: "oncall@example.com" }),
+        ],
+        onRetryCallback: pageTask,
+      },
+    )();
+
+The Dag takes ``onSuccessCallback`` and ``onFailureCallback``. A task takes ``onExecuteCallback``,
+``onSuccessCallback``, ``onFailureCallback``, ``onRetryCallback`` and ``onSkippedCallback``. Each takes one callback or
+an array. A callback is one of two things:
+
+* A function that takes a ``CallbackContext``. It may be async, and it runs in the Node.js runtime, so it can
+  use ``getClient()``.
+* ``callbackRef(path, kwargs)``, a Python function or class named by its import path, with arguments that are plain
+  JSON. Airflow calls a function as ``path(**kwargs, context=context)``, and a class as
+  ``path(**kwargs)(context)``, as for a notifier such as ``SmtpNotifier``. ``kwargs`` cannot use the name ``context``.
+  It runs in Python on the worker, so the package must be installed there.
+
+An email on failure or retry is a ``callbackRef`` to a notifier. A task has no ``emailOnFailure`` or ``emailOnRetry``.
+
+A ``CallbackContext`` holds what the callback is about, and ``null`` for the rest:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Field
+     - Value
+   * - ``source``
+     - ``"task"``, ``"dag"`` or ``"deadline"``.
+   * - ``ti``
+     - A task callback only: ``taskId``, ``mapIndex``, ``tryNumber``, ``dagId``, ``runId`` and ``dagRun``. ``dagRun``
+       is ``null`` when Airflow sends no run context, as for a task that ended in the triggerer.
+   * - ``dagRun``
+     - A Dag or deadline callback only: the Dag run. A task callback reads its run from ``ti.dagRun``.
+   * - ``error``
+     - A task failure or retry callback: the message of the error the task ended with.
+   * - ``reason``
+     - A Dag callback: why the Dag run ended.
+   * - ``deadline``
+     - A deadline callback: the ``id`` of the missed deadline and its ``deadlineTime``.
+
+Task callbacks
+~~~~~~~~~~~~~~
+
+``onExecuteCallback`` runs before the task's code. The callback of the state the task ends in runs after the runtime
+has sent that state, for ``skipped`` as well, which a ``SkipError`` causes. Airflow holds a failed or retried task
+in ``running`` until its callbacks finish, so a failure callback still sees a running task instance. After a
+success, the state is already recorded. The callbacks have ``[core] task_success_overtime`` seconds, and Airflow
+stops the runtime when they are not done. A callback that throws or runs out of time is logged and never changes how
+the task ended. A deferred, rescheduled, removed or awaiting-input task has not ended, so it runs none.
+
+Functions run in order, and then the Python references of the same callback. Only an ``onExecuteCallback``
+reference runs before its functions, since Airflow starts the task's runtime after it.
+
+Dag callbacks and interrupted tasks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Dag callback runs when the Dag run ends. When the scheduler fails a task whose runtime never reported a state, for
+example after a heartbeat timeout, the task's ``onFailureCallback`` or ``onRetryCallback`` runs the same way. The
+Dag processor starts the Node.js runtime with the callback request, and the runtime runs the functions in order. A
+function that throws is logged, the rest still run, and the callback run then counts as failed. The Python references
+run afterwards. In these callbacks the client reads variables, connections and XComs with ``getVariable``,
+``getConnection`` and ``getXCom``. Every other call, such as ``setXCom`` or ``taskStateStore``, throws
+``CallbackClientError``.
+
+A Dag with a callback function, or an alert with a function, sets ``queue``, or ``callbackQueue`` to send its
+callbacks to another queue. ``new Dag`` throws when it sets neither. A worker runs a deadline function on the
+coordinator that its queue maps to in ``[sdk] queue_to_coordinator``. ``callbackExecutor`` is the executor a
+deadline callback runs on, and defaults to the Dag's ``executor``.
+
+Deadline alerts
+~~~~~~~~~~~~~~~
+
+An alert calls its ``callback`` when its ``reference`` plus its ``interval``, in seconds, has passed and the Dag run is
+still running. The ``deadlines`` module builds the references Airflow ships:
+
+* ``dagRunLogicalDate()`` and ``dagRunQueuedAt()``.
+* ``fixedDatetime(at)``, which takes a ``Date``, or a string with an offset, such as ``"2026-12-31T00:00:00+01:00"``.
+* ``averageRuntime({ maxRuns, minRuns })``, the time the alert is created plus the average runtime of the latest
+  successful runs. It does not fire until ``minRuns`` runs have succeeded.
+* ``deadlineReferenceRef(path, kwargs)`` from the ``python`` module, a class that a plugin registers in
+  ``deadline_references``.
+
+An alert's callback is a function, a ``callbackRef`` or an ``asyncCallbackRef``. A function runs in the runtime on a
+worker, on the Dag's ``callbackQueue`` or ``queue``, or on the alert's own ``queue``. An alert's ``executor`` needs a
+``queue``. A ``callbackRef`` takes an ``executor`` option and runs in Python on a worker.
+``asyncCallbackRef(path, kwargs, { queue })`` runs a Python coroutine function in the triggerer.
+
+Airflow finds an alert's function by its name, which ``airflow-ts-pack`` keeps when it minifies. So the function must
+be named. An anonymous function, or an arrow function written in the ``callback`` field (which takes the name
+``callback``), makes ``new Dag`` throw, and so do two different functions with one name in the Dag. Declare the
+function and pass it, as ``escalate`` above does.
+
+Listeners
+~~~~~~~~~
+
+The SDK has no listener API. A Python listener that a plugin registers sees a task of a Dag definition as it sees a
+Python task: ``on_task_instance_running``, ``on_task_instance_success``, ``on_task_instance_failed`` and
+``on_task_instance_skipped`` fire, and so does ``before_stopping``. The workers need the listener plugins.
+:ref:`[sdk] sidecar_hook_timeout <config:sdk__sidecar_hook_timeout>` limits each hook, and a hook that raises or runs
+too long never fails the task. A task of a Python Dag with a stub TaskHandler fires none of them.
+
 Logging
 -------
 
@@ -2254,9 +2401,9 @@ Where the configuration is needed
 
 The coordinator runs where tasks run, so the ``[sdk]`` configuration and Node.js are needed on the workers.
 With ``CeleryExecutor``, set them on the Celery workers. With ``LocalExecutor``, tasks run in the scheduler's
-process, so set them there. The Dag processor needs them to read Dags declared in TypeScript. If it has the
-``[sdk]`` configuration, it needs Node.js even without such Dags, since it runs every ``*.min.mjs`` bundle it
-finds. The API server never needs them.
+process, so set them there. The Dag processor needs them to read Dags declared in TypeScript, and to run the
+callbacks of a Dag and of an interrupted task. If it has the ``[sdk]`` configuration, it needs Node.js even without
+such Dags, since it runs every ``*.min.mjs`` bundle it finds. The API server never needs them.
 
 There is no separate Node.js service to run: the worker starts the bundle with ``node`` once per task
 instance.
@@ -2315,6 +2462,13 @@ Limitations
   of a Python Dag's stub task and ``getClient().getXCom()`` read one value, and Airflow refuses a one-value
   read of a loop task from outside its loop. Read the loop's output in a Python task, or declare the Dag in
   TypeScript and pass the loop's ``all()`` as an input.
+* **A stub task of a Python Dag has no task callbacks.** :func:`@task.stub <airflow.sdk.task.stub>` raises an error for
+  a callback or ``email`` set on the task, so a Python Dag keeps only its Dag callbacks, and a stub task fires no
+  listener hook.
+* **Some callback features are missing.** A deadline callback written as a function runs on a worker, and only a
+  Python coroutine function runs in the triggerer, through ``asyncCallbackRef``. An alert's ``interval`` is a number
+  of seconds, so there is no ``VariableInterval``. There is no listener API, so a listener is a Python plugin. A
+  task has no ``emailOnFailure`` or ``emailOnRetry``, so use a ``callbackRef`` to a notifier.
 * **Experimental.** The API may change in incompatible ways between releases.
 * **One Node.js process per task instance.** Tasks cannot share in-process state; use XComs or an external
   store.

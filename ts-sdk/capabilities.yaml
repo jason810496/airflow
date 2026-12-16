@@ -129,8 +129,10 @@ capabilities:
     sdk_version: "1.1.0"
     note: "ObjectStoragePath; file built in, s3, memory, gs and abfs through @apache-airflow/ts-sdk-storage"
   listeners:
-    supported: false
-    note: "no hook into the Python listener API, so a task emits no OpenLineage facets of its own"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "through Python listeners: a task of a Dag definition fires the hooks of the registered listeners"
   # Dag definition: the whole Dag is declared in the SDK's language.
   dag-definition-authoring:
     supported: true
@@ -156,7 +158,15 @@ capabilities:
     sdk_version: "1.1.0"
     note: "params on Dag and task; getParams()"
   dag-callbacks:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "onSuccessCallback and onFailureCallback, as functions or callbackRef"
+  deadline-alerts:
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "SDK functions and Python references; custom references through python.deadlineReferenceRef"
   explicit-dependencies:
     supported: true
     since: "3.4.0"
@@ -283,8 +293,10 @@ capabilities:
       note: "the inlets and outlets of the @task.stub"
   task-callbacks:
     dag-definition:
-      supported: false
-      note: "no SDK-defined task callbacks"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "onExecuteCallback, onSuccessCallback, onFailureCallback, onRetryCallback and onSkippedCallback"
     stub-task-handler:
       supported: false
       note: "a Python-declared task callback does not run for a stub task"
