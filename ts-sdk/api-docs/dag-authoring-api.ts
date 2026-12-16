@@ -103,5 +103,7 @@ export type {
   Timetable,
   TriggerRef,
   UntilCallable,
+  WaitPolicy,
+  Window,
   XComSequence,
 } from "../src/index.js";

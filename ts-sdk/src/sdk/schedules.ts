@@ -23,11 +23,17 @@
 // Durations are seconds. The builders check what needs no Python and leave the rest, such as the
 // timezone name, to Airflow, which names the argument it refuses.
 
-import { readAssetExpression, type AssetExpression } from "./assets.js";
+import { readAssetExpression, type AssetExpression, type AssetLike } from "./assets.js";
 import type { JsonObject, JsonValue } from "./client-types.js";
 import { isCronExpression } from "./cron.js";
 import { DUPLICATE_COPY_HINT } from "./brand.js";
 import { isPlainRecord } from "./dag.js";
+import {
+  isRollup,
+  type PartitionMapper,
+  type PartitionMapperParseForm,
+  readPartitionMapper,
+} from "./partition-mapper.js";
 import { describeType } from "./plain-json.js";
 import { isPythonDatetimeInstant } from "./python-kwargs.js";
 import { hasTimetableBrand, Timetable, timetableParseForm } from "./timetable.js";
@@ -106,6 +112,17 @@ export interface AssetScheduleOptions {
    * with `and`. `false` is an error for such a condition.
    */
   readonly batchAssetEvents?: boolean;
+}
+
+/** What {@link partitionedAsset} takes besides the condition. */
+export interface PartitionedAssetOptions extends AssetScheduleOptions {
+  /** Maps the partition key of an asset that has no mapper of its own. Default: `identity()`. */
+  readonly defaultMapper?: PartitionMapper;
+  /**
+   * A mapper for each asset or reference, as `[asset, mapper]` pairs. An alias takes none, as
+   * Airflow does not partition the events of an alias.
+   */
+  readonly mappers?: readonly (readonly [AssetLike, PartitionMapper])[];
 }
 
 /**
@@ -259,9 +276,14 @@ export function partitionedAtRuntime(): Timetable {
 export function asset(condition: AssetExpression, options: AssetScheduleOptions = {}): Timetable {
   const label = "schedules.asset()";
   const { form, requiresBatching } = readAssetExpression(condition, `${label} condition`);
+  const { batchAssetEvents } = readOptions(label, options, ["batchAssetEvents"]);
   return build(ASSET_TRIGGERED, {
     assets: form,
-    batch_asset_events: readBatchOption(label, options, requiresBatching),
+    batch_asset_events: readBatchOption(
+      label,
+      batchAssetEvents,
+      requiresBatching ? AND_BATCHES : undefined,
+    ),
   });
 }
 
@@ -277,10 +299,15 @@ export function assetOrTime(
   const label = "schedules.assetOrTime()";
   const { form, requiresBatching } = readAssetExpression(condition, `${label} condition`);
   const nested = readNested(label, timetable);
+  const { batchAssetEvents } = readOptions(label, options, ["batchAssetEvents"]);
   return build(ASSET_OR_TIME, {
     assets: form,
     timetable: nested,
-    batch_asset_events: readBatchOption(label, options, requiresBatching),
+    batch_asset_events: readBatchOption(
+      label,
+      batchAssetEvents,
+      requiresBatching ? AND_BATCHES : undefined,
+    ),
   });
 }
 
@@ -292,6 +319,40 @@ export function assetAndTime(condition: AssetExpression, timetable: Timetable): 
   const label = "schedules.assetAndTime()";
   const { form } = readAssetExpression(condition, `${label} condition`);
   return build(ASSET_AND_TIME, { assets: form, timetable: readNested(label, timetable) });
+}
+
+/**
+ * Run the Dag for each partition key its assets have events for, when the asset condition is
+ * met. `defaultMapper` and `mappers` say how the partition key of an upstream event becomes the
+ * key of the Dag run. A run of a Dag with a rollup mapper waits for the events of the whole
+ * period.
+ */
+export function partitionedAsset(
+  condition: AssetExpression,
+  options: PartitionedAssetOptions = {},
+): Timetable {
+  const label = "schedules.partitionedAsset()";
+  const { form, requiresBatching } = readAssetExpression(condition, `${label} condition`);
+  const { defaultMapper, mappers, batchAssetEvents } = readOptions(label, options, [
+    "defaultMapper",
+    "mappers",
+    "batchAssetEvents",
+  ]);
+  const defaultForm =
+    defaultMapper === undefined
+      ? undefined
+      : readPartitionMapper(defaultMapper, `${label} defaultMapper`);
+  const pairs = mappers === undefined ? undefined : readMapperPairs(label, mappers);
+  const rollsUp = [defaultForm, ...(pairs ?? []).map(([, mapper]) => mapper)].some(
+    (mapper) => mapper !== undefined && isRollup(mapper),
+  );
+  const requiredBecause = requiresBatching ? AND_BATCHES : rollsUp ? ROLLUP_BATCHES : undefined;
+  return build(PARTITIONED_ASSET, {
+    assets: form,
+    default_mapper: defaultForm,
+    mappers: pairs,
+    batch_asset_events: readBatchOption(label, batchAssetEvents, requiredBecause),
+  });
 }
 
 // A value left undefined is an option the author did not set, which Airflow defaults.
@@ -316,20 +377,21 @@ function readOptions(
   return options;
 }
 
+// Why Airflow refuses `batchAssetEvents: false`, in the words of the error.
+const AND_BATCHES =
+  "a condition that combines assets with and(), which needs the events of every asset batched";
+const ROLLUP_BATCHES = "a rollup mapper, which needs the events of every upstream key batched";
+
 function readBatchOption(
   label: string,
-  options: unknown,
-  requiresBatching: boolean,
+  batch: unknown,
+  requiredBecause: string | undefined,
 ): boolean | undefined {
-  const { batchAssetEvents: batch } = readOptions(label, options, ["batchAssetEvents"]);
   if (batch !== undefined && typeof batch !== "boolean") {
     throw new Error(`${label} batchAssetEvents must be true or false`);
   }
-  if (batch === false && requiresBatching) {
-    throw new Error(
-      `${label} cannot set batchAssetEvents to false for a condition that combines ` +
-        "assets with and(), which needs the events of every asset batched",
-    );
+  if (batch === false && requiredBecause !== undefined) {
+    throw new Error(`${label} cannot set batchAssetEvents to false for ${requiredBecause}`);
   }
   return batch;
 }
@@ -440,6 +502,31 @@ function parseOffsetDateTime(text: string): number | undefined {
   }
   const instant = utc - offsetMs;
   return isPythonDatetimeInstant(instant) ? instant : undefined;
+}
+
+function readMapperPairs(label: string, value: unknown): [JsonObject, PartitionMapperParseForm][] {
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `${label} mappers must be an array of [asset, mapper] pairs, not ${describeType(value)}`,
+    );
+  }
+  return value.map((pair: unknown, index) => {
+    const where = `${label} mappers[${index}]`;
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw new Error(`${where} must be an [asset, mapper] pair, not ${describeType(pair)}`);
+    }
+    const [asset, mapper] = pair as [unknown, unknown];
+    const { form } = readAssetExpression(asset, `${where} asset`);
+    if (form.__type === "asset_alias") {
+      throw new Error(
+        `${where} asset cannot be an alias, as Airflow does not partition the events of an alias`,
+      );
+    }
+    if (form.__type === "asset_all" || form.__type === "asset_any") {
+      throw new Error(`${where} asset must be an asset or a reference, not a condition of them`);
+    }
+    return [form, readPartitionMapper(mapper, `${where} mapper`)];
+  });
 }
 
 function readNested(label: string, value: unknown): JsonObject {

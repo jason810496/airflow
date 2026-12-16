@@ -17,9 +17,10 @@
  * under the License.
  */
 
-// The schedule builders against the parameters of Airflow's built-in timetables. The snapshot in
-// `schema/timetable-params.json` is generated in core and copied here, so a parameter Airflow adds
-// to a timetable fails this test until a builder can send it.
+// The schedule and mapper builders against the parameters of Airflow's built-in timetables,
+// partition mappers, windows and wait policies. The snapshot in `schema/timetable-params.json` is
+// generated in core and copied here, so a parameter Airflow adds to one of them fails this test
+// until a builder can send it.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -27,8 +28,16 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { Asset } from "../../src/sdk/assets.js";
+import * as mappers from "../../src/sdk/mappers.js";
+import {
+  PartitionMapper,
+  partitionMapperParseForm,
+  readWaitPolicy,
+  readWindow,
+  Window,
+} from "../../src/sdk/partition-mapper.js";
 import * as schedules from "../../src/sdk/schedules.js";
-import { timetableParseForm, type Timetable } from "../../src/sdk/timetable.js";
+import { Timetable, timetableParseForm } from "../../src/sdk/timetable.js";
 
 interface Snapshot {
   readonly [path: string]: { readonly params: readonly { readonly name: string }[] };
@@ -43,9 +52,6 @@ const SNAPSHOT = JSON.parse(
 
 // Python's `presorted` says the dates are already in order. `events()` always sorts them.
 const NOT_SENT = new Map([["airflow.timetables.events.EventsTimetable", new Set(["presorted"])]]);
-
-// Built by the partition builders, which come with the partition mappers.
-const WITHOUT_BUILDER = new Set(["airflow.timetables.simple.PartitionedAssetTimetable"]);
 
 const orders = new Asset({ name: "orders" });
 const nightly = schedules.cron("0 3 * * *", "UTC");
@@ -81,11 +87,86 @@ const FULL: readonly (readonly [string, () => Timetable])[] = [
   ["asset", () => schedules.asset(orders, { batchAssetEvents: true })],
   ["assetOrTime", () => schedules.assetOrTime(orders, nightly, { batchAssetEvents: true })],
   ["assetAndTime", () => schedules.assetAndTime(orders, nightly)],
+  [
+    "partitionedAsset",
+    () =>
+      schedules.partitionedAsset(orders, {
+        defaultMapper: mappers.identity(),
+        mappers: [[orders, mappers.identity()]],
+        batchAssetEvents: true,
+      }),
+  ],
 ];
 
+const temporal = {
+  timezone: "UTC",
+  inputFormat: "%Y-%m-%d",
+  outputFormat: "%Y-%m",
+  maxDownstreamKeys: 1,
+};
+const two = [mappers.identity(), mappers.identity()];
+
+// Every mapper, window and wait policy builder, called with every option it takes.
+const FULL_MAPPERS: readonly (readonly [string, () => unknown])[] = [
+  ["identity", () => mappers.identity({ maxDownstreamKeys: 1 })],
+  ["fixedKey", () => mappers.fixedKey("all", { maxDownstreamKeys: 1 })],
+  ["allowedKey", () => mappers.allowedKey(["a"], { maxDownstreamKeys: 1 })],
+  ["startOfHour", () => mappers.startOfHour(temporal)],
+  ["startOfDay", () => mappers.startOfDay(temporal)],
+  ["startOfWeek", () => mappers.startOfWeek(temporal)],
+  ["startOfMonth", () => mappers.startOfMonth(temporal)],
+  ["startOfQuarter", () => mappers.startOfQuarter(temporal)],
+  ["startOfYear", () => mappers.startOfYear(temporal)],
+  ["chain", () => mappers.chain(two, { maxDownstreamKeys: 1 })],
+  ["product", () => mappers.product(two, { delimiter: ";", maxDownstreamKeys: 1 })],
+  [
+    "rollup",
+    () =>
+      mappers.rollup({
+        upstream: mappers.startOfDay(),
+        window: mappers.dayWindow(),
+        waitPolicy: mappers.waitForAll(),
+        maxDownstreamKeys: 1,
+      }),
+  ],
+  [
+    "fanOut",
+    () =>
+      mappers.fanOut({
+        upstream: mappers.startOfDay(),
+        window: mappers.dayWindow(),
+        downstream: mappers.startOfHour(),
+        maxDownstreamKeys: 1,
+      }),
+  ],
+  ["hourWindow", () => mappers.hourWindow({ direction: "backward" })],
+  ["dayWindow", () => mappers.dayWindow({ direction: "backward" })],
+  ["weekWindow", () => mappers.weekWindow({ direction: "backward" })],
+  ["monthWindow", () => mappers.monthWindow({ direction: "backward" })],
+  ["quarterWindow", () => mappers.quarterWindow({ direction: "backward" })],
+  ["yearWindow", () => mappers.yearWindow({ direction: "backward" })],
+  ["segmentWindow", () => mappers.segmentWindow(["a"])],
+  ["waitForAll", () => mappers.waitForAll()],
+  ["minimumCount", () => mappers.minimumCount(2)],
+];
+
+interface Sent {
+  readonly __type: string;
+  readonly __kwargs: Readonly<Record<string, unknown>>;
+}
+
+function sentBy(value: unknown): Sent {
+  if (value instanceof Timetable) return timetableParseForm(value);
+  if (value instanceof PartitionMapper) return partitionMapperParseForm(value);
+  if (value instanceof Window) return readWindow(value, "window");
+  return readWaitPolicy(value, "wait policy");
+}
+
+const BUILDERS: readonly (readonly [string, () => unknown])[] = [...FULL, ...FULL_MAPPERS];
+
 const emitted = new Map<string, Set<string>>();
-for (const [, build] of FULL) {
-  const { __type, __kwargs } = timetableParseForm(build());
+for (const [, build] of BUILDERS) {
+  const { __type, __kwargs } = sentBy(build());
   const keys = emitted.get(__type) ?? new Set<string>();
   Object.keys(__kwargs).forEach((key) => keys.add(key));
   emitted.set(__type, keys);
@@ -93,9 +174,9 @@ for (const [, build] of FULL) {
 
 const parameters = (path: string) => SNAPSHOT[path]!.params.map(({ name }) => name);
 
-describe("the schedule builders and the parameters of Airflow's timetables", () => {
-  it.each(FULL)("%s names a built-in timetable and sends only its parameters", (_name, build) => {
-    const { __type, __kwargs } = timetableParseForm(build());
+describe("the builders and the parameters of Airflow's timetables and partition mappers", () => {
+  it.each(BUILDERS)("%s names a built-in class and sends only its parameters", (_name, build) => {
+    const { __type, __kwargs } = sentBy(build());
 
     expect(SNAPSHOT[__type], `${__type} is not in the snapshot`).toBeDefined();
     for (const key of Object.keys(__kwargs)) {
@@ -110,12 +191,9 @@ describe("the schedule builders and the parameters of Airflow's timetables", () 
     expect(missing).toEqual([]);
   });
 
-  it("has a builder for every built-in timetable", () => {
-    const timetables = Object.keys(SNAPSHOT).filter((path) =>
-      path.startsWith("airflow.timetables."),
-    );
-    const withoutBuilder = timetables.filter((path) => !emitted.has(path));
+  it("has a builder for every built-in timetable, partition mapper, window and wait policy", () => {
+    const withoutBuilder = Object.keys(SNAPSHOT).filter((path) => !emitted.has(path));
 
-    expect(withoutBuilder.sort()).toEqual([...WITHOUT_BUILDER]);
+    expect(withoutBuilder).toEqual([]);
   });
 });

@@ -33,6 +33,9 @@ export default defineConfig({
         new URL("./src/coordinator/index.ts", import.meta.url),
       ),
       "@apache-airflow/ts-sdk/hitl": fileURLToPath(new URL("./src/hitl/index.ts", import.meta.url)),
+      "@apache-airflow/ts-sdk/mappers": fileURLToPath(
+        new URL("./src/sdk/mappers.ts", import.meta.url),
+      ),
       "@apache-airflow/ts-sdk/python": fileURLToPath(
         new URL("./src/sdk/python.ts", import.meta.url),
       ),

@@ -22,7 +22,9 @@ import { describe, expect, it } from "vitest";
 import { serializeDag } from "../../src/coordinator/serde.js";
 import { Asset, AssetAlias, readAssetExpression } from "../../src/sdk/assets.js";
 import { Dag } from "../../src/sdk/dag.js";
-import { timetableRef } from "../../src/sdk/python.js";
+import * as mappers from "../../src/sdk/mappers.js";
+import { brand } from "../../src/sdk/brand.js";
+import { partitionMapperRef, timetableRef } from "../../src/sdk/python.js";
 import * as schedules from "../../src/sdk/schedules.js";
 import { hasTimetableBrand, timetableParseForm, type Timetable } from "../../src/sdk/timetable.js";
 
@@ -594,6 +596,224 @@ describe("schedules.assetOrTime and schedules.assetAndTime", () => {
         __kwargs: { timetable: nightlyForm },
       },
     });
+  });
+});
+
+describe("schedules.partitionedAsset", () => {
+  const PARTITIONED = "airflow.timetables.simple.PartitionedAssetTimetable";
+  const MAPPER = "airflow.partition_mappers.";
+  const day = () => mappers.startOfDay({ inputFormat: "%Y-%m-%dT%H", outputFormat: "%Y-%m-%d" });
+  const dayForm = {
+    __type: `${MAPPER}temporal.StartOfDayMapper`,
+    __kwargs: { input_format: "%Y-%m-%dT%H", output_format: "%Y-%m-%d" },
+  };
+  const rollup = () =>
+    mappers.rollup({ upstream: mappers.startOfDay(), window: mappers.dayWindow() });
+
+  it("sends the condition alone when the author gives no mapper", () => {
+    expect(sent(schedules.partitionedAsset(orders()))).toEqual({
+      __type: PARTITIONED,
+      __kwargs: { assets: readAssetExpression(orders(), "o").form },
+    });
+  });
+
+  it("sends the default mapper and a mapper for each asset as pairs of the asset and the mapper", () => {
+    const refs = Asset.ref({ uri: "s3://lake/raw" });
+    const form = sent(
+      schedules.partitionedAsset(orders().and(customers()), {
+        defaultMapper: day(),
+        mappers: [
+          [customers(), mappers.identity()],
+          [refs, mappers.fixedKey("all")],
+        ],
+        batchAssetEvents: true,
+      }),
+    );
+
+    expect(form).toEqual({
+      __type: PARTITIONED,
+      __kwargs: {
+        assets: readAssetExpression(orders().and(customers()), "o").form,
+        default_mapper: dayForm,
+        mappers: [
+          [
+            readAssetExpression(customers(), "c").form,
+            { __type: `${MAPPER}identity.IdentityMapper`, __kwargs: {} },
+          ],
+          [
+            readAssetExpression(refs, "r").form,
+            { __type: `${MAPPER}fixed_key.FixedKeyMapper`, __kwargs: { downstream_key: "all" } },
+          ],
+        ],
+        batch_asset_events: true,
+      },
+    });
+  });
+
+  it("takes a mapper a plugin registers as the default and per asset", () => {
+    const fiscal = partitionMapperRef("my_plugin.mappers.Fiscal", { start_month: 4 });
+    const form = sent(
+      schedules.partitionedAsset(orders(), {
+        defaultMapper: fiscal,
+        mappers: [[orders(), fiscal]],
+      }),
+    );
+
+    expect(form.__kwargs["default_mapper"]).toEqual({
+      __type: "my_plugin.mappers.Fiscal",
+      __kwargs: { start_month: 4 },
+    });
+    expect(form.__kwargs["mappers"]).toHaveLength(1);
+  });
+
+  it("leaves out an option the author did not set or passed as undefined", () => {
+    const form = sent(
+      schedules.partitionedAsset(orders(), {
+        defaultMapper: undefined,
+        mappers: undefined,
+        batchAssetEvents: undefined,
+      }),
+    );
+
+    expect(Object.keys(form.__kwargs)).toEqual(["assets"]);
+  });
+
+  it("sends an empty list of mappers as the author wrote it", () => {
+    expect(sent(schedules.partitionedAsset(orders(), { mappers: [] })).__kwargs["mappers"]).toEqual(
+      [],
+    );
+  });
+
+  it("is what a Dag sends as its timetable, and nests in no other timetable", () => {
+    const dag = new Dag("partitioned", {
+      schedule: schedules.partitionedAsset(orders(), { defaultMapper: day() }),
+    });
+    dag.task("work", async () => undefined);
+
+    expect(serializeDag(dag, "/bundles/app/bundle.mjs", "bundle.mjs")).toMatchObject({
+      timetable: { __type: PARTITIONED, __kwargs: { default_mapper: dayForm } },
+    });
+    expect(() => schedules.assetOrTime(orders(), schedules.partitionedAsset(customers()))).toThrow(
+      "timetable cannot take assets, as it already waits on them",
+    );
+  });
+
+  it("keeps the mappers it was given frozen", () => {
+    const form = sent(schedules.partitionedAsset(orders(), { defaultMapper: day() }));
+
+    expect(Object.isFrozen(form.__kwargs["default_mapper"])).toBe(true);
+  });
+
+  it("rejects batchAssetEvents false for a condition that needs batching", () => {
+    expect(() =>
+      schedules.partitionedAsset(orders().and(customers()), { batchAssetEvents: false }),
+    ).toThrow("schedules.partitionedAsset() cannot set batchAssetEvents to false for a condition");
+    expect(() =>
+      schedules.partitionedAsset(orders().and(customers()), { batchAssetEvents: true }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ["as the default mapper", { defaultMapper: rollup() }],
+    ["for one asset", { mappers: [[orders(), rollup()]] }],
+  ])("rejects batchAssetEvents false when a rollup is %s", (_label, options) => {
+    expect(() =>
+      schedules.partitionedAsset(orders(), { ...options, batchAssetEvents: false } as never),
+    ).toThrow("cannot set batchAssetEvents to false for a rollup mapper");
+    expect(() =>
+      schedules.partitionedAsset(orders(), { ...options, batchAssetEvents: true } as never),
+    ).not.toThrow();
+    expect(() => schedules.partitionedAsset(orders(), options as never)).not.toThrow();
+  });
+
+  it("takes batchAssetEvents false when the rollup is only nested in another mapper, as Airflow does", () => {
+    const nested = mappers.chain([rollup(), mappers.identity()]);
+
+    expect(() =>
+      schedules.partitionedAsset(orders(), { defaultMapper: nested, batchAssetEvents: false }),
+    ).not.toThrow();
+    expect(() =>
+      schedules.partitionedAsset(orders(), {
+        defaultMapper: mappers.startOfDay(),
+        batchAssetEvents: false,
+      }),
+    ).not.toThrow();
+  });
+
+  it("rejects an alias or a condition as the asset of a mapper", () => {
+    expect(() =>
+      schedules.partitionedAsset(orders(), {
+        mappers: [
+          [orders(), mappers.identity()],
+          [new AssetAlias({ name: "exports" }), day()],
+        ],
+      }),
+    ).toThrow(
+      "schedules.partitionedAsset() mappers[1] asset cannot be an alias, as Airflow does not partition",
+    );
+    expect(() =>
+      schedules.partitionedAsset(orders(), {
+        mappers: [[orders().and(customers()) as never, day()]],
+      }),
+    ).toThrow("mappers[0] asset must be an asset or a reference, not a condition of them");
+  });
+
+  it.each([
+    ["a string", "orders", "must be an array of [asset, mapper] pairs, not a string"],
+    ["an object", {}, "must be an array of [asset, mapper] pairs, not an object"],
+  ])("rejects %s as the list of mappers", (_label, value, message) => {
+    expect(() => schedules.partitionedAsset(orders(), { mappers: value as never })).toThrow(
+      `schedules.partitionedAsset() mappers ${message}`,
+    );
+  });
+
+  it.each([
+    ["an asset alone", () => orders(), "not an asset"],
+    ["a triple", () => [orders(), day(), day()], "not an array"],
+    ["a single item", () => [orders()], "not an array"],
+  ])("rejects %s as a pair", (_label, pair, _found) => {
+    expect(() => schedules.partitionedAsset(orders(), { mappers: [pair() as never] })).toThrow(
+      "schedules.partitionedAsset() mappers[0] must be an [asset, mapper] pair",
+    );
+  });
+
+  it("names the asset or the mapper of a pair that is not one", () => {
+    expect(() =>
+      schedules.partitionedAsset(orders(), { mappers: [["orders", day()] as never] }),
+    ).toThrow("mappers[0] asset must be an asset, an alias, a reference or a condition of them");
+    expect(() =>
+      schedules.partitionedAsset(orders(), { mappers: [[orders(), "daily"] as never] }),
+    ).toThrow("mappers[0] mapper must be a partition mapper from the mappers module, not a string");
+    expect(() =>
+      schedules.partitionedAsset(orders(), { defaultMapper: mappers.dayWindow() as never }),
+    ).toThrow("schedules.partitionedAsset() defaultMapper must be a partition mapper");
+  });
+
+  it("rejects a mapper from another copy of the package", () => {
+    const other = {};
+    brand(other, "PartitionMapper");
+
+    expect(() => schedules.partitionedAsset(orders(), { defaultMapper: other as never })).toThrow(
+      "defaultMapper comes from a different copy of @apache-airflow/ts-sdk",
+    );
+  });
+
+  it.each([
+    ["a string", "daily", "options must be an object, not a string"],
+    [
+      "an unknown key",
+      { mapper: day() },
+      'Unknown option "mapper" for schedules.partitionedAsset()',
+    ],
+    ["a non-boolean flag", { batchAssetEvents: 1 }, "batchAssetEvents must be true or false"],
+  ])("rejects options that are %s", (_label, options, message) => {
+    expect(() => schedules.partitionedAsset(orders(), options as never)).toThrow(message);
+  });
+
+  it("checks the condition with the name of the builder", () => {
+    expect(() => schedules.partitionedAsset("orders" as never)).toThrow(
+      "schedules.partitionedAsset() condition must be an asset",
+    );
   });
 });
 

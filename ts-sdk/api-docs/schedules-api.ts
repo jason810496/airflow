@@ -33,6 +33,7 @@ export {
   multipleCron,
   none,
   once,
+  partitionedAsset,
   partitionedAtRuntime,
 } from "../src/sdk/schedules.js";
 export type {
@@ -41,5 +42,6 @@ export type {
   CronPartitionOptions,
   DeltaOptions,
   EventsOptions,
+  PartitionedAssetOptions,
   RunImmediately,
 } from "../src/sdk/schedules.js";

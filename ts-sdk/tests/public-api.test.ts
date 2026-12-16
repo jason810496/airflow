@@ -89,7 +89,9 @@ import type {
   Timetable,
   TriggerRef,
   TriggerRule,
+  WaitPolicy,
   WeightRule,
+  Window,
   XComSequence,
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
@@ -685,6 +687,7 @@ describe("public API", () => {
       "multipleCron",
       "none",
       "once",
+      "partitionedAsset",
       "partitionedAtRuntime",
     ]);
     expect(new Dag("asset_schedule", { schedule: schedules.asset(orders) }).dagId).toBe(
@@ -746,6 +749,82 @@ describe("public API", () => {
       python.triggerRef("my_plugin.triggers.Incoming", { wait: undefined }),
     ).toThrow("argument wait holds undefined");
     expect(new Dag("python_schedule", { schedule: workday }).dagId).toBe("python_schedule");
+  });
+
+  it("exports the partition mapper builders under the mappers subpath, with opaque types at the root", async () => {
+    const mappers = await import("../src/sdk/mappers.js");
+    const schedules = await import("../src/sdk/schedules.js");
+    expect(Object.keys(mappers).sort()).toEqual([
+      "allowedKey",
+      "chain",
+      "dayWindow",
+      "fanOut",
+      "fixedKey",
+      "hourWindow",
+      "identity",
+      "minimumCount",
+      "monthWindow",
+      "product",
+      "quarterWindow",
+      "rollup",
+      "segmentWindow",
+      "startOfDay",
+      "startOfHour",
+      "startOfMonth",
+      "startOfQuarter",
+      "startOfWeek",
+      "startOfYear",
+      "waitForAll",
+      "weekWindow",
+      "yearWindow",
+    ]);
+    for (const name of Object.keys(mappers)) expect(name in sdk).toBe(false);
+    // Each is made by a builder, so there is no constructor to import.
+    for (const name of ["PartitionMapper", "Window", "WaitPolicy"]) expect(name in sdk).toBe(false);
+
+    const orders = new Asset({ name: "orders" });
+    const day = mappers.startOfDay({ inputFormat: "%Y-%m-%dT%H", outputFormat: "%Y-%m-%d" });
+    const rollup = mappers.rollup({
+      upstream: mappers.startOfHour(),
+      window: mappers.hourWindow({ direction: "forward" }),
+      waitPolicy: mappers.minimumCount(-1),
+    });
+    expectTypeOf(day).toEqualTypeOf<PartitionMapper>();
+    expectTypeOf(rollup).toEqualTypeOf<PartitionMapper>();
+    expectTypeOf(mappers.dayWindow()).toEqualTypeOf<Window>();
+    expectTypeOf(mappers.waitForAll()).toEqualTypeOf<WaitPolicy>();
+    expectTypeOf<keyof PartitionMapper | keyof Window | keyof WaitPolicy>().toEqualTypeOf<never>();
+    // The three are told apart by the compiler, so a window cannot stand in for a mapper.
+    expectTypeOf<Window>().not.toMatchTypeOf<PartitionMapper>();
+    expectTypeOf<WaitPolicy>().not.toMatchTypeOf<Window>();
+    expectTypeOf<PartitionMapper>().not.toMatchTypeOf<WaitPolicy>();
+    expectTypeOf<PartitionMapper>().not.toMatchTypeOf<Timetable>();
+    expectTypeOf(
+      schedules.partitionedAsset(orders, { defaultMapper: day }),
+    ).toEqualTypeOf<Timetable>();
+    expect(
+      new Dag("partitioned_schedule", {
+        schedule: schedules.partitionedAsset(orders, {
+          defaultMapper: day,
+          mappers: [[orders, rollup]],
+        }),
+      }).dagId,
+    ).toBe("partitioned_schedule");
+
+    // @ts-expect-error a window is not a partition mapper.
+    expect(() => mappers.chain([mappers.dayWindow(), day])).toThrow("not a Window");
+    expect(() =>
+      // @ts-expect-error a mapper is not a window.
+      mappers.rollup({ upstream: day, window: day }),
+    ).toThrow("window must be a window");
+    expect(() =>
+      // @ts-expect-error an unknown option is a compile error.
+      mappers.identity({ max: 1 }),
+    ).toThrow('Unknown option "max"');
+    expect(() =>
+      // @ts-expect-error a rollup needs its window.
+      mappers.rollup({ upstream: day }),
+    ).toThrow("mappers.rollup() needs window");
   });
 
   it("exports public error classes", () => {

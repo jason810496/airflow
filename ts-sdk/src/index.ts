@@ -128,7 +128,7 @@ export type {
   AssetRefKey,
   AssetWatcherOptions,
 } from "./sdk/assets.js";
-export type { PartitionMapper } from "./sdk/partition-mapper.js";
+export type { PartitionMapper, WaitPolicy, Window } from "./sdk/partition-mapper.js";
 export type { PythonKwargs, PythonValue, Timedelta, TimedeltaParts } from "./sdk/python-kwargs.js";
 export type { TriggerRef } from "./sdk/trigger-ref.js";
 export type { AccessControl, ExecutorConfig, OwnerLinks } from "./sdk/dag-fields.js";
