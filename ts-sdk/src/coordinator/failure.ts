@@ -65,8 +65,11 @@ export interface FailureHost {
    * hand a policy, so the standard retry logic applies.
    */
   readonly ctx?: TaskContext;
-  /** Asked for the first reschedule date of a task that a policy reschedules with a timeout. */
-  readonly client?: Pick<CoordinatorClient, "getTaskRescheduleStartDate">;
+  /**
+   * Asked for the first reschedule date of a task that a policy reschedules with a timeout, and for
+   * what a Python retry policy decides.
+   */
+  readonly client?: Pick<CoordinatorClient, "getTaskRescheduleStartDate" | "evaluateRetryPolicy">;
   readonly settings?: RetrySettings;
 }
 
@@ -115,11 +118,13 @@ function outcomeEnv(host: FailureHost, shouldRetry: boolean): OutcomeEnv {
   };
 }
 
-function policyDeps(logs: LogChannel): PolicyDeps {
+function policyDeps({ logs, client }: FailureHost): PolicyDeps {
   return {
     log: logs,
-    evaluateRef: () =>
-      Promise.reject(new Error("a Python retry policy is not evaluated by this runtime")),
+    evaluateRef: async (ref, error) => {
+      if (client === undefined) throw new Error("no supervisor client to ask");
+      return client.evaluateRetryPolicy(ref, error);
+    },
   };
 }
 
@@ -152,7 +157,7 @@ export async function handleFailure(
       maxTries: ctx.ti.maxTries,
       ti: ctx.ti,
     });
-    const decision = await evaluatePolicy(policy, err, retryContext, policyDeps(logs));
+    const decision = await evaluatePolicy(policy, err, retryContext, policyDeps(host));
     logs.info("Retry policy decision", {
       task_id: ctx.ti.taskId,
       action: decision.action,

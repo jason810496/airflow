@@ -40,6 +40,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { BaseOperator } from "../../src/sdk/base-operator.js";
 import { Asset, AssetAlias } from "../../src/sdk/assets.js";
 import { Dag } from "../../src/sdk/dag.js";
+import { retryPolicyRef } from "../../src/sdk/python.js";
 import { FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "../../src/sdk/retry.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
 import { defineProviderOperator } from "../../src/sdk/operator-task.js";
@@ -6073,6 +6074,187 @@ describe("coordinator runtime integration", () => {
         retry_reason: "timed out",
       });
       expect(result.exitCodes).toEqual([0]);
+    });
+
+    describe("that Python evaluates", () => {
+      class UpstreamError extends Error {}
+
+      const status = retryPolicyRef("retry_policy_plugins.policies.StatusPolicy", {
+        fail_when_flag: "off",
+      });
+      const chained = RetryPolicy.chain(
+        RetryPolicy.rules(RetryRule.on(AuthError, RetryDecision.fail("bad credentials"))),
+        status,
+      );
+
+      function declareUpstreamTask(thrown: unknown = new UpstreamError("503 upstream")): void {
+        testDag.task("call", async () => {
+          throw thrown;
+        })();
+      }
+
+      const answering =
+        (reply: { body: unknown; error?: unknown }): Responder =>
+        (msgType) =>
+          msgType === "EvaluateRetryPolicy" ? reply : null;
+
+      it("sends the error and the reference, and ends the task with the decision", async () => {
+        declareDag(chained);
+        declareUpstreamTask();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+          answering({
+            body: {
+              type: "RetryDecisionResult",
+              action: "retry",
+              retry_delay_seconds: 2,
+              reason: "typescript:UpstreamError try 1/3 flag=on",
+            },
+          }),
+        );
+
+        expect(requestsOf(result, "EvaluateRetryPolicy")).toEqual([
+          {
+            type: "EvaluateRetryPolicy",
+            error: {
+              language: "typescript",
+              error_types: ["UpstreamError", "Error"],
+              message: "503 upstream",
+              stack: expect.stringContaining("503 upstream\n    at "),
+            },
+            ref: {
+              path: "retry_policy_plugins.policies.StatusPolicy",
+              kwargs: { fail_when_flag: "off" },
+            },
+          },
+        ]);
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_delay_seconds: 2,
+          retry_reason:
+            "StatusPolicy: typescript:UpstreamError try 1/3 flag=on (after RetryRules: no decision)",
+        });
+      });
+
+      it("sends the type of a thrown string", async () => {
+        declareDag(status);
+        declareUpstreamTask("boom");
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+          answering({ body: { type: "RetryDecisionResult", action: "default" } }),
+        );
+
+        expect(requestsOf(result, "EvaluateRetryPolicy")[0]).toMatchObject({
+          error: { error_types: ["string"], message: "boom", stack: null },
+        });
+        expectRetryWithoutReason(result, "boom");
+      });
+
+      it("fails the task with its reason when Python says fail", async () => {
+        declareDag(status);
+        declareUpstreamTask();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+          answering({
+            body: { type: "RetryDecisionResult", action: "fail", reason: "flag off" },
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "TaskState",
+          state: "failed",
+          retry_reason: "flag off",
+        });
+      });
+
+      it("reschedules the task when Python says reschedule", async () => {
+        declareDag(status);
+        declareUpstreamTask();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+          answering({
+            body: {
+              type: "RetryDecisionResult",
+              action: "reschedule",
+              retry_delay_seconds: 5,
+              max_reschedules: 2,
+            },
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RescheduleTask",
+          state: "up_for_reschedule",
+        });
+      });
+
+      it("is not asked when a rule before it decides", async () => {
+        declareDag(chained);
+        declareUpstreamTask(new AuthError("bad key"));
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+        );
+
+        expect(requestsOf(result, "EvaluateRetryPolicy")).toEqual([]);
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "TaskState",
+          retry_reason: "RetryRules: bad credentials",
+        });
+      });
+
+      it("is not asked for a FailTaskError", async () => {
+        declareDag(status);
+        declareUpstreamTask(new FailTaskError("REGION is not set"));
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+        );
+
+        expect(requestsOf(result, "EvaluateRetryPolicy")).toEqual([]);
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      });
+
+      it("takes the task's retries when Airflow answers with an error", async () => {
+        declareDag(status);
+        declareUpstreamTask();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+          answering({
+            body: {
+              type: "ErrorResponse",
+              error: "GENERIC_ERROR",
+              detail: { message: "retry policy raised" },
+            },
+          }),
+        );
+
+        expectRetryWithoutReason(result, "503 upstream");
+        expect(result.logRecords).toContainEqual(
+          expect.objectContaining({
+            event: "[ts-sdk.runtime] Python retry policy request failed",
+            policy: "StatusPolicy",
+            error: "retry policy raised",
+          }),
+        );
+      });
+
+      it("takes the task's retries when what Airflow answers is not a decision", async () => {
+        declareDag(status);
+        declareUpstreamTask();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("call", "test_dag", "r1", retryable),
+          answering({ body: { type: "RetryDecisionResult", action: "reschedule" } }),
+        );
+
+        expectRetryWithoutReason(result, "503 upstream");
+      });
     });
 
     it("leaves a stub TaskHandler to the task's retries, since it can have no policy", async () => {

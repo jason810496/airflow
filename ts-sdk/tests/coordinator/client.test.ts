@@ -17,6 +17,7 @@
  * under the License.
  */
 
+import { EventEmitter } from "node:events";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { Asset, AssetAlias, type AssetLike } from "../../src/sdk/assets.js";
 import type { AssetStateTarget } from "../../src/coordinator/assets.js";
@@ -26,10 +27,12 @@ import { NEVER_EXPIRE } from "../../src/sdk/client-types.js";
 import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
 import {
   createCoordinatorClient,
+  RetryPolicyRequestError,
   type CoordinatorClientOptions,
 } from "../../src/coordinator/client.js";
-import type { CommChannel } from "../../src/coordinator/comm-channel.js";
+import { CommChannel } from "../../src/coordinator/comm-channel.js";
 import { decodePayload, encodeRequest, encodeResponse } from "../../src/coordinator/frames.js";
+import { describeError } from "../../src/coordinator/retry-eval.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
 import type { DagRun, TaskContext } from "../../src/sdk/task.js";
@@ -830,6 +833,213 @@ describe("getTaskRescheduleStartDate", () => {
     await expect(
       client([{ body: { type: "OKResponse", ok: true } }]).getTaskRescheduleStartDate(),
     ).rejects.toThrow(/unexpected response type/);
+  });
+});
+
+describe("evaluateRetryPolicy", () => {
+  class RateLimitError extends Error {}
+
+  const REF = {
+    path: "airflow.providers.common.ai.policies.retry.LLMRetryPolicy",
+    kwargs: { llm_conn_id: "pydanticai_default", timeout: 10 },
+  };
+
+  function askingClient(frame: { body: unknown; error?: unknown }) {
+    const requests: { body: unknown; opts: unknown }[] = [];
+    const comm = {
+      request: async (body: unknown, opts?: unknown) => {
+        requests.push({ body, opts });
+        return frame;
+      },
+    } as unknown as CommChannel;
+    return { client: createCoordinatorClient(comm, FAKE_CTX, FAKE_TI_ID), requests };
+  }
+
+  const decided = (fields: Record<string, unknown>) => ({
+    body: { type: "RetryDecisionResult", ...fields },
+  });
+
+  it("sends the language, the error and the reference, and waits for as long as Airflow takes", async () => {
+    const { client, requests } = askingClient(decided({ action: "default" }));
+    const error = new RateLimitError("429 slow down");
+
+    await client.evaluateRetryPolicy(REF, describeError(error));
+
+    expect(requests).toEqual([
+      {
+        body: {
+          type: "EvaluateRetryPolicy",
+          error: {
+            language: "typescript",
+            error_types: ["RateLimitError", "Error"],
+            message: "429 slow down",
+            stack: error.stack,
+          },
+          ref: REF,
+        },
+        opts: { timeoutMs: null },
+      },
+    ]);
+  });
+
+  it("sends the type of a thrown value that is not an Error, with no stack", async () => {
+    const { client, requests } = askingClient(decided({ action: "default" }));
+
+    await client.evaluateRetryPolicy({ path: "my_policies.P", kwargs: {} }, describeError("boom"));
+
+    expect(requests[0]!.body).toMatchObject({
+      error: { error_types: ["string"], message: "boom", stack: null },
+      ref: { path: "my_policies.P", kwargs: {} },
+    });
+  });
+
+  it.each([
+    [
+      "retry",
+      { action: "retry", retry_delay_seconds: 2, reason: "transient" },
+      { action: "retry", delay: 2, reason: "transient" },
+    ],
+    [
+      "fail",
+      { action: "fail", reason: "not transient" },
+      { action: "fail", reason: "not transient" },
+    ],
+    ["default", { action: "default" }, { action: "default" }],
+    [
+      "default with a reason",
+      { action: "default", reason: "retry policy timed out" },
+      { action: "default", reason: "retry policy timed out" },
+    ],
+    [
+      "reschedule",
+      { action: "reschedule", retry_delay_seconds: 30, max_reschedules: 3, reason: "busy" },
+      { action: "reschedule", delay: 30, maxReschedules: 3, reason: "busy" },
+    ],
+    [
+      "reschedule by time",
+      { action: "reschedule", reschedule_timeout_seconds: 3600 },
+      { action: "reschedule", rescheduleTimeout: 3600 },
+    ],
+  ])("answers the %s decision", async (_name, wire, expected) => {
+    const { client } = askingClient(decided(wire));
+
+    const decision = await client.evaluateRetryPolicy(REF, describeError(new Error("x")));
+
+    expect(decision).toEqual(expected);
+    expect(Object.isFrozen(decision)).toBe(true);
+  });
+
+  it("reads a field Airflow sends as null as absent", async () => {
+    const { client } = askingClient(
+      decided({
+        action: "retry",
+        retry_delay_seconds: null,
+        reason: null,
+        max_reschedules: null,
+        reschedule_timeout_seconds: null,
+      }),
+    );
+
+    expect(await client.evaluateRetryPolicy(REF, describeError(new Error("x")))).toEqual({
+      action: "retry",
+    });
+  });
+
+  it.each([
+    ["a reschedule with no bound", { action: "reschedule" }],
+    ["a delay on a fail", { action: "fail", retry_delay_seconds: 1 }],
+    ["a negative delay", { action: "retry", retry_delay_seconds: -1 }],
+    ["an unknown action", { action: "explode" }],
+    ["max_reschedules on a retry", { action: "retry", max_reschedules: 2 }],
+  ])("takes %s for default", async (_name, fields) => {
+    const { client } = askingClient(decided(fields));
+
+    expect(await client.evaluateRetryPolicy(REF, describeError(new Error("x")))).toEqual({
+      action: "default",
+      reason: "invalid decision",
+    });
+  });
+
+  it("rejects with the message of an ErrorResponse body", async () => {
+    const { client } = askingClient({
+      body: { type: "ErrorResponse", error: "GENERIC_ERROR", detail: { message: "no sidecar" } },
+    });
+
+    const rejected = client.evaluateRetryPolicy(REF, describeError(new Error("x")));
+
+    await expect(rejected).rejects.toBeInstanceOf(RetryPolicyRequestError);
+    await expect(rejected).rejects.toThrowError("no sidecar");
+  });
+
+  it("names the error code when the supervisor gives no message", async () => {
+    const { client } = askingClient({ body: null, error: { error: "API_SERVER_ERROR" } });
+
+    const rejected = client.evaluateRetryPolicy(REF, describeError(new Error("x")));
+
+    await expect(rejected).rejects.toBeInstanceOf(RetryPolicyRequestError);
+    await expect(rejected).rejects.toThrowError("EvaluateRetryPolicy failed: API_SERVER_ERROR");
+  });
+
+  it("rejects on any other reply", async () => {
+    const { client } = askingClient({ body: { type: "XComResult", key: "k", value: 1 } });
+
+    const rejected = client.evaluateRetryPolicy(REF, describeError(new Error("x")));
+
+    await expect(rejected).rejects.toBeInstanceOf(RetryPolicyRequestError);
+    await expect(rejected).rejects.toThrowError("unexpected response type");
+  });
+
+  it("rejects when the request cannot be sent, keeping the cause", async () => {
+    const cause = new Error("Comm channel closed");
+    const comm = {
+      request: async () => {
+        throw cause;
+      },
+    } as unknown as CommChannel;
+    const client = createCoordinatorClient(comm, FAKE_CTX, FAKE_TI_ID);
+
+    const rejected = client.evaluateRetryPolicy(REF, describeError(new Error("x")));
+
+    await expect(rejected).rejects.toBeInstanceOf(RetryPolicyRequestError);
+    await expect(rejected).rejects.toMatchObject({ cause });
+  });
+
+  it("awaits an answer that takes longer than the usual request timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      class FakeSocket extends EventEmitter {
+        write = vi.fn(() => true);
+        end = vi.fn();
+        destroy = vi.fn();
+      }
+      const sock = new FakeSocket();
+      const channel = new (
+        CommChannel as unknown as new (sock: FakeSocket, logs: null) => CommChannel
+      )(sock, null);
+      const client = createCoordinatorClient(channel, FAKE_CTX, FAKE_TI_ID);
+
+      const pending = client.evaluateRetryPolicy(REF, describeError(new Error("x")));
+      const settled = vi.fn();
+      pending.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(settled).not.toHaveBeenCalled();
+
+      sock.emit(
+        "data",
+        encodeResponse(0, {
+          type: "RetryDecisionResult",
+          action: "fail",
+          reason: "LLMRetryPolicy: schema mismatch, not transient",
+        }),
+      );
+
+      await expect(pending).resolves.toEqual({
+        action: "fail",
+        reason: "LLMRetryPolicy: schema mismatch, not transient",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

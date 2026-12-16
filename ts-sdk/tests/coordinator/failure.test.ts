@@ -27,6 +27,7 @@ import {
 } from "../../src/coordinator/failure.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
+import { describeError } from "../../src/coordinator/retry-eval.js";
 import { Dag } from "../../src/sdk/dag.js";
 import { retryPolicyRef } from "../../src/sdk/python.js";
 import {
@@ -57,6 +58,7 @@ interface HostOptions {
 function makeHost(options: HostOptions = {}) {
   const logs = { info: vi.fn(), warning: vi.fn(), error: vi.fn() };
   const getTaskRescheduleStartDate = vi.fn(async (): Promise<Date | null> => null);
+  const evaluateRetryPolicy = vi.fn(async (): Promise<RetryDecision> => RetryDecision.default());
   const ti = { taskId: "t", tryNumber: 2, maxTries: options.maxTries ?? 3 };
   const ctx = {
     ti,
@@ -78,11 +80,11 @@ function makeHost(options: HostOptions = {}) {
     logs: logs as unknown as LogChannel,
     ...(options.withContext !== false && {
       ctx,
-      client: { getTaskRescheduleStartDate },
+      client: { getTaskRescheduleStartDate, evaluateRetryPolicy },
     }),
     ...(options.settings && { settings: options.settings }),
   };
-  return { host, logs, ti, ctx, getTaskRescheduleStartDate };
+  return { host, logs, ti, ctx, getTaskRescheduleStartDate, evaluateRetryPolicy };
 }
 
 beforeEach(() => {
@@ -272,19 +274,155 @@ describe("handleFailure", () => {
         }),
       );
     });
+  });
 
-    it("does not evaluate a Python reference yet, so the standard logic applies", async () => {
+  describe("a Python reference", () => {
+    const ref = retryPolicyRef("airflow.providers.common.ai.policies.retry.LLMRetryPolicy", {
+      llm_conn_id: "pydanticai_default",
+    });
+
+    it("asks Airflow with the path, the arguments and the described error", async () => {
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy: ref } });
+      const error = new RateLimitError("429");
+      evaluateRetryPolicy.mockResolvedValue(RetryDecision.fail("not transient"));
+
+      expect(await handleFailure(host, error)).toEqual({
+        type: "TaskState",
+        state: "failed",
+        end_date: NOW.toISOString(),
+        retry_reason: "not transient",
+      });
+      expect(evaluateRetryPolicy).toHaveBeenCalledExactlyOnceWith(
+        {
+          path: "airflow.providers.common.ai.policies.retry.LLMRetryPolicy",
+          kwargs: { llm_conn_id: "pydanticai_default" },
+        },
+        describeError(error),
+      );
+    });
+
+    it("builds the message from what it answers, a retry delay included", async () => {
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy: ref } });
+      evaluateRetryPolicy.mockResolvedValue(RetryDecision.retry({ delay: 2, reason: "transient" }));
+
+      expect(await handleFailure(host, new Error("503"))).toEqual({
+        type: "RetryTask",
+        end_date: NOW.toISOString(),
+        retry_delay_seconds: 2,
+        retry_reason: "transient",
+      });
+    });
+
+    it("reschedules when it answers with a reschedule", async () => {
+      const { host, evaluateRetryPolicy } = makeHost({
+        settings: { policy: ref },
+        shouldRetry: false,
+      });
+      evaluateRetryPolicy.mockResolvedValue(
+        RetryDecision.reschedule({ delay: 30, maxReschedules: 4 }),
+      );
+
+      expect(await handleFailure(host, new Error("busy"))).toEqual({
+        type: "RescheduleTask",
+        state: "up_for_reschedule",
+        reschedule_date: new Date(NOW.getTime() + 30_000).toISOString(),
+        end_date: NOW.toISOString(),
+      });
+    });
+
+    it("reads as in the ADR's example when a rule policy decided nothing before it", async () => {
+      const policy = RetryPolicy.chain(
+        RetryPolicy.rules(RetryRule.on(BusyError, RetryDecision.retry())),
+        ref,
+      );
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy } });
+      evaluateRetryPolicy.mockResolvedValue(RetryDecision.fail("schema mismatch, not transient"));
+
+      expect(await handleFailure(host, new Error("schema mismatch"))).toMatchObject({
+        type: "TaskState",
+        retry_reason:
+          "LLMRetryPolicy: schema mismatch, not transient (after RetryRules: no decision)",
+      });
+    });
+
+    it("is not asked when a policy before it decides", async () => {
+      const policy = RetryPolicy.chain(
+        RetryPolicy.rules(RetryRule.on(RateLimitError, RetryDecision.retry({ reason: "sdk" }))),
+        ref,
+      );
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy } });
+
+      expect(await handleFailure(host, new RateLimitError("429"))).toMatchObject({
+        retry_reason: "RetryRules: sdk",
+      });
+      expect(evaluateRetryPolicy).not.toHaveBeenCalled();
+    });
+
+    it("is not asked for a FailTaskError or when retry is false", async () => {
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy: ref } });
+
+      await handleFailure(host, new FailTaskError("REGION is not set"));
+      await handleFailure(host, new Error("x"), { retry: false });
+
+      expect(evaluateRetryPolicy).not.toHaveBeenCalled();
+    });
+
+    it("sends the type of a value that is not an Error", async () => {
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy: ref } });
+
+      await handleFailure(host, "boom");
+
+      expect(evaluateRetryPolicy).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ errorTypes: ["string"], message: "boom" }),
+      );
+    });
+
+    it("is asked once for each reference of a chain, whatever the one before says", async () => {
+      const other = retryPolicyRef("my_policies.Other");
+      const { host, evaluateRetryPolicy } = makeHost({
+        settings: { policy: RetryPolicy.chain(ref, other) },
+      });
+
+      await handleFailure(host, new Error("x"));
+
+      expect(evaluateRetryPolicy).toHaveBeenCalledTimes(2);
+    });
+
+    it("takes the standard logic when the request fails, and logs it", async () => {
       const policy = RetryPolicy.chain(retryPolicyRef("my_policies.Classifier"));
-      const { host, logs } = makeHost({ settings: { policy } });
+      const { host, logs, evaluateRetryPolicy } = makeHost({ settings: { policy } });
+      evaluateRetryPolicy.mockRejectedValue(new Error("no sidecar"));
 
       expect(await handleFailure(host, new Error("x"))).toEqual({
         type: "RetryTask",
         end_date: NOW.toISOString(),
       });
-      expect(logs.warning).toHaveBeenCalledWith(
-        "Python retry policy request failed",
-        expect.objectContaining({ policy: "Classifier" }),
-      );
+      expect(logs.warning).toHaveBeenCalledWith("Python retry policy request failed", {
+        policy: "Classifier",
+        error: "no sidecar",
+      });
+    });
+
+    it("keeps going down a chain after a failed request", async () => {
+      const policy = RetryPolicy.chain(ref, () => RetryDecision.retry({ reason: "fallback" }));
+      const { host, evaluateRetryPolicy } = makeHost({ settings: { policy } });
+      evaluateRetryPolicy.mockRejectedValue(new Error("down"));
+
+      expect(await handleFailure(host, new Error("x"))).toMatchObject({
+        type: "RetryTask",
+        retry_reason:
+          "RetryPolicyFunc: fallback (after LLMRetryPolicy: retry policy request failed)",
+      });
+    });
+
+    it("takes the standard logic when there is no client to ask", async () => {
+      const { host } = makeHost({ settings: { policy: ref } });
+
+      expect(await handleFailure({ ...host, client: undefined }, new Error("x"))).toEqual({
+        type: "RetryTask",
+        end_date: NOW.toISOString(),
+      });
     });
   });
 

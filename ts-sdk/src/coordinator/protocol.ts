@@ -82,6 +82,8 @@ export type {
   DagRunStateResult,
   GetTaskRescheduleStartDate,
   TaskRescheduleStartDate,
+  EvaluateRetryPolicy,
+  RetryDecisionResult,
   GetDag,
   DagResult,
   GetPrevSuccessfulDagRun,

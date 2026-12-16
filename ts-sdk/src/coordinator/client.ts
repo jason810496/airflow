@@ -43,6 +43,10 @@ import {
   type InletEventRequest,
   type InletTarget,
 } from "../sdk/inlet-events.js";
+import { errorMessage } from "../sdk/error-message.js";
+import { validateDecision, type RetryDecision } from "../sdk/retry.js";
+import type { PythonRetryPolicyForm } from "../sdk/retry-policy-ref.js";
+import type { ErrorDescription } from "./retry-eval.js";
 import { holdsXComSequence, materializeXComSequences } from "./xcom-sequence.js";
 import type {
   GetVariable,
@@ -64,6 +68,8 @@ import type {
   GetDag,
   GetPrevSuccessfulDagRun,
   GetTaskRescheduleStartDate,
+  EvaluateRetryPolicy,
+  RetryDecisionResult,
   PrevSuccessfulDagRunResult,
   UpdateDagRunNote,
   SetRenderedMapIndex,
@@ -286,6 +292,14 @@ export interface CoordinatorClient extends TaskClient {
   getTaskRescheduleStartDate(tryNumber?: number): Promise<Date | null>;
 
   /**
+   * What the Python retry policy `ref` decides for a task that failed with `error`. Airflow answers
+   * every request, one that outlives the policy's timeout included, so this waits as long as it
+   * takes. A reply that is not a valid decision counts as `default`. Rejects with a
+   * {@link RetryPolicyRequestError} when Airflow cannot answer.
+   */
+  evaluateRetryPolicy(ref: PythonRetryPolicyForm, error: ErrorDescription): Promise<RetryDecision>;
+
+  /**
    * Write the Human-in-the-loop request of a task instance. Writing it again replaces the
    * request and drops any response already given, so a resumed task must never call this.
    */
@@ -441,6 +455,26 @@ export interface CoordinatorClientOptions {
   };
 }
 
+/** Airflow could not say what a Python retry policy decides. */
+export class RetryPolicyRequestError extends Error {
+  override readonly name = "RetryPolicyRequestError";
+}
+
+// Airflow sends an absent field as null. A reply that breaks the rules of a decision, which Airflow
+// checked too, counts as `default`.
+function retryDecisionFromWire(body: Record<string, unknown>): RetryDecision {
+  const { action, retry_delay_seconds, reason, max_reschedules, reschedule_timeout_seconds } =
+    body as unknown as RetryDecisionResult;
+  const decision = validateDecision({
+    action,
+    ...(retry_delay_seconds != null && { delay: retry_delay_seconds }),
+    ...(reason != null && { reason }),
+    ...(max_reschedules != null && { maxReschedules: max_reschedules }),
+    ...(reschedule_timeout_seconds != null && { rescheduleTimeout: reschedule_timeout_seconds }),
+  });
+  return decision ?? Object.freeze({ action: "default", reason: "invalid decision" });
+}
+
 export function createCoordinatorClient(
   comm: CommChannel,
   ctx: TaskContext,
@@ -490,9 +524,10 @@ export function createCoordinatorClient(
     expectedType: string,
     request: unknown,
     extract: (body: Record<string, unknown>) => T,
+    timeoutMs: number | null = SIDECAR_CALL_TIMEOUT_MS,
   ): Promise<T> {
     logs?.debug(`${op} request`);
-    const frame = await comm.request(request, { timeoutMs: SIDECAR_CALL_TIMEOUT_MS });
+    const frame = await comm.request(request, { timeoutMs });
     const err = parseFrameError(frame);
     if (err) {
       logs?.warning(`${op} failed`, { error: err.code });
@@ -856,6 +891,33 @@ export function createCoordinatorClient(
         (body) => fromWireDateTime(body?.start_date, "the reschedule start date"),
         "throw",
       );
+    },
+
+    async evaluateRetryPolicy(
+      ref: PythonRetryPolicyForm,
+      error: ErrorDescription,
+    ): Promise<RetryDecision> {
+      const msg: EvaluateRetryPolicy = {
+        type: "EvaluateRetryPolicy",
+        error: {
+          language: "typescript",
+          error_types: [...error.errorTypes] as [string, ...string[]],
+          message: error.message,
+          stack: error.stack,
+        },
+        ref: { path: ref.path, kwargs: { ...ref.kwargs } as Record<string, JsonValue> },
+      };
+      try {
+        return await sidecarRequest(
+          "EvaluateRetryPolicy",
+          "RetryDecisionResult",
+          msg,
+          retryDecisionFromWire,
+          null,
+        );
+      } catch (err) {
+        throw new RetryPolicyRequestError(errorMessage(err), { cause: err });
+      }
     },
 
     async getPreviousSuccessfulDagRun(): Promise<PreviousSuccessfulDagRun | null> {
