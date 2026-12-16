@@ -90,8 +90,8 @@ The Python class only serializes its arguments. The TypeScript coordinator runs 
 
 ### Candidate providers
 
-A provider implemented in a Lang SDK is worth adding only when that language's library gives users something the Python provider
-cannot. Airflow does not re-implement its Python providers in other languages. Candidates:
+A provider implemented in a Lang SDK is worth adding only when that language's library gives users something the
+Python provider cannot. Airflow does not re-implement its Python providers in other languages. Candidates:
 
 | SDK | Provider (library) | Why users care |
 | --- | --- | --- |
@@ -169,7 +169,8 @@ provider release waves:
 - **Option B:** the provider release manager commits the specs only. A Lang SDK release manager releases bindings and
   native packages on their own cadence, such as every two or three provider waves, or when needed.
 
-Either option also decides who maintains providers implemented in a Lang SDK in the community. Option B amends decision 8 of ADR-0009.
+Either option also decides who maintains providers implemented in a Lang SDK in the community. Option B amends
+decision 8 of ADR-0009.
 
 ## Considerations
 
@@ -190,15 +191,16 @@ Execution API run context gets one optional field that carries the operator's cl
 
 ### What is out of scope?
 
-- YAML Dags. They can already `$import` any Python provider, and the Python binding of a provider implemented in a Lang SDK works with the
-  same `$import`.
+- YAML Dags. They can already `$import` any Python provider, and the Python binding of a provider implemented in a
+  Lang SDK works with the same `$import`.
 - Re-implementing Python providers in TypeScript, Go or Java. Generated bindings cover using them from those languages.
 
 ## What defines this AIP as "done"?
 
 - TypeScript, Go and Java Dags can use Python providers through generated bindings, and prek keeps the bindings in
   sync with each provider.
-- Each SDK has a provider runner, and at least one provider implemented in each SDK is released and used from a Python Dag.
+- Each SDK has a provider runner, and at least one provider implemented in each SDK is released and used from a
+  Python Dag.
 - The Provider Registry lists providers implemented in a Lang SDK and shows the bindings of Python providers.
 - The release process for bindings and native packages is decided and documented.
 
