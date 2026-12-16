@@ -68,6 +68,9 @@ function makeScope(taskId: string, params: Record<string, JsonValue> = {}): Task
     },
     dagRun,
     signal: new AbortController().signal,
+    outletEvents: () => {
+      throw new Error("outletEvents is not under test here");
+    },
   };
   // Identity is all these tests read, so a cast beats a full fake client.
   const client = { label: taskId } as unknown as TaskClient;

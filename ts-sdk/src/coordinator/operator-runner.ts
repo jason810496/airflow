@@ -20,6 +20,7 @@
 // Runs an operator the SDK executes itself: starts it, or resumes it after it parked or deferred.
 
 import { resolveArgs } from "./arg-binding.js";
+import type { TaskAssetsState } from "./assets.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import {
   buildRescheduleTask,
@@ -55,6 +56,8 @@ export interface OperatorContextDeps {
   readonly scope: TaskScope;
   readonly fail: OperatorContext["fail"];
   readonly doXcomPush: boolean;
+  /** The assets the task emits events for. Without it the task reports no outlets. */
+  readonly assets?: TaskAssetsState;
 }
 
 /** Run `operator`: its `execute` on the first run, `executeComplete` on the run that resumes it. */
@@ -79,7 +82,7 @@ function failedToResume(op: OperatorContext, kwargs: Record<string, unknown>) {
 }
 
 export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext {
-  const { details, dag, ctx, client, logs, fail, doXcomPush } = deps;
+  const { details, dag, ctx, client, logs, fail, doXcomPush, assets } = deps;
   return {
     details,
     dag,
@@ -99,7 +102,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
     },
     async succeed(value, { loopDecision } = {}): Promise<RuntimeSucceedTask> {
       if (doXcomPush && value !== undefined) await client.setXCom({ key: XCOM_RETURN_KEY, value });
-      return buildSucceedTask({ loopDecision });
+      return buildSucceedTask({ loopDecision, assets });
     },
     skip: (taskIds) => skipTasks(client, taskIds),
     awaitInput(opts = {}): RuntimeAwaitInputTask {

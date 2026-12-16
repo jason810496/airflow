@@ -63,6 +63,12 @@ import type {
   SetTaskStateStore,
   ConnectionResult as WireConnectionResult,
   CreateHITLDetailPayload,
+  AssetProfile,
+  AssetResult,
+  GetAssetByName,
+  GetAssetByUri,
+  NormalizeAssetUris,
+  ValidateInletsAndOutlets,
 } from "./protocol.js";
 
 /**
@@ -239,6 +245,18 @@ export interface CoordinatorClient extends TaskClient {
    * request and drops any response already given, so a resumed task must never call this.
    */
   createHITLDetail(msg: Omit<CreateHITLDetailPayload, "type">): Promise<void>;
+
+  /**
+   * Have the supervisor's Python sidecar give each URI the form a Python `Asset` stores. Answers
+   * the normalized URI by the URI as sent, and throws the supervisor's message for an invalid one.
+   */
+  normalizeAssetUris(uris: readonly string[]): Promise<Readonly<Record<string, string>>>;
+  /** The asset with this name, or `null` when there is none. */
+  getAssetByName(name: string): Promise<AssetResult | null>;
+  /** The asset with this URI, or `null` when there is none. */
+  getAssetByUri(uri: string): Promise<AssetResult | null>;
+  /** The assets in the inlets and outlets of the running task that are no longer active. */
+  validateInletsAndOutlets(): Promise<readonly AssetProfile[]>;
 }
 
 const VARIABLE_ABSENT_POLICY: AbsentRowPolicy = {
@@ -254,6 +272,7 @@ const TASK_STATE_STORE_ABSENT_POLICY: AbsentRowPolicy = {
   codes: ["TASK_STORE_NOT_FOUND"],
   apiServer404: false,
 };
+const ASSET_ABSENT_POLICY: AbsentRowPolicy = { codes: ["ASSET_NOT_FOUND"], apiServer404: true };
 
 // The supervisor gives its sidecar 60 s to run a call, after up to 60 s for a new sidecar process to
 // start, and answers a failure when that passes, so the runtime waits longer to hear it rather than
@@ -388,6 +407,27 @@ export function createCoordinatorClient(
       throw new Error(`${op}: unexpected response type ${JSON.stringify(body?.type)}`);
     }
     logs?.debug(`${op} ok`);
+    return extract(body);
+  }
+
+  /** A request the supervisor answers through its Python sidecar. Its failure message is the sidecar's. */
+  async function sidecarRequest<T>(
+    op: string,
+    expectedType: string,
+    request: unknown,
+    extract: (body: Record<string, unknown>) => T,
+  ): Promise<T> {
+    logs?.debug(`${op} request`);
+    const frame = await comm.request(request, { timeoutMs: SIDECAR_CALL_TIMEOUT_MS });
+    const err = parseFrameError(frame);
+    if (err) {
+      logs?.warning(`${op} failed`, { error: err.code });
+      throw new Error(err.message ?? `${op} failed: ${err.code}`);
+    }
+    const body = frame.body as Record<string, unknown> | null;
+    if (body?.type !== expectedType) {
+      throw new Error(`${op}: unexpected response type ${JSON.stringify(body?.type)}`);
+    }
     return extract(body);
   }
 
@@ -604,20 +644,12 @@ export function createCoordinatorClient(
       values: Record<string, JsonValue>,
     ): Promise<Record<string, JsonValue>> {
       const msg: RenderTemplateFields = { type: "RenderTemplateFields", values };
-      logs?.debug("RenderTemplateFields request");
-      const frame = await comm.request(msg, { timeoutMs: SIDECAR_CALL_TIMEOUT_MS });
-      const err = parseFrameError(frame);
-      if (err) {
-        logs?.warning("RenderTemplateFields failed", { error: err.code });
-        throw new Error(err.message ?? `RenderTemplateFields failed: ${err.code}`);
-      }
-      const body = frame.body as Record<string, unknown> | null;
-      if (body?.type !== "RenderedTemplateFieldsResult") {
-        throw new Error(
-          `RenderTemplateFields: unexpected response type ${JSON.stringify(body?.type)}`,
-        );
-      }
-      return body.values as Record<string, JsonValue>;
+      return sidecarRequest(
+        "RenderTemplateFields",
+        "RenderedTemplateFieldsResult",
+        msg,
+        (body) => body.values as Record<string, JsonValue>,
+      );
     },
 
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
@@ -756,6 +788,52 @@ export function createCoordinatorClient(
         () => undefined,
         "throw",
       );
+    },
+
+    // ---- Assets ----
+
+    async normalizeAssetUris(uris: readonly string[]): Promise<Readonly<Record<string, string>>> {
+      const msg: NormalizeAssetUris = { type: "NormalizeAssetUris", uris: [...uris] };
+      return sidecarRequest(
+        "NormalizeAssetUris",
+        "NormalizedAssetUris",
+        msg,
+        (body) => body.uris as Record<string, string>,
+      );
+    },
+
+    async getAssetByName(name: string): Promise<AssetResult | null> {
+      const msg: GetAssetByName = { type: "GetAssetByName", name };
+      return rpc(
+        "GetAssetByName",
+        "AssetResult",
+        msg,
+        (body) => body as unknown as AssetResult,
+        ASSET_ABSENT_POLICY,
+      );
+    },
+
+    async getAssetByUri(uri: string): Promise<AssetResult | null> {
+      const msg: GetAssetByUri = { type: "GetAssetByUri", uri };
+      return rpc(
+        "GetAssetByUri",
+        "AssetResult",
+        msg,
+        (body) => body as unknown as AssetResult,
+        ASSET_ABSENT_POLICY,
+      );
+    },
+
+    async validateInletsAndOutlets(): Promise<readonly AssetProfile[]> {
+      const msg: ValidateInletsAndOutlets = { type: "ValidateInletsAndOutlets", ti_id: tiId };
+      const inactive = await rpc(
+        "ValidateInletsAndOutlets",
+        "InactiveAssetsResult",
+        msg,
+        (body) => (body?.inactive_assets ?? []) as AssetProfile[],
+        "throw",
+      );
+      return inactive ?? [];
     },
 
     // ---- Connections ----

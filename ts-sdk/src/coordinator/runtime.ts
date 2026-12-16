@@ -36,6 +36,12 @@
 //        - DagFileParseRequest → respond with DagFileParsingResult, exit
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
 //
+import {
+  createTaskAssets,
+  InactiveAssetsError,
+  type DeclaredAssets,
+  type TaskAssetsState,
+} from "./assets.js";
 import { createCoordinatorClient, parseFrameError } from "./client.js";
 import { CommChannel } from "./comm-channel.js";
 import { LogChannel } from "./log-channel.js";
@@ -467,14 +473,17 @@ async function handleTask(
   }
 
   let ctx: TaskContext;
+  let assets: TaskAssetsState;
   try {
-    ctx = buildContext(details, timeout.signal, logs);
+    assets = createTaskAssets(details, declaredAssets(task.dag, ti.task_id));
+    ctx = buildContext(details, timeout.signal, logs, assets);
   } catch (err) {
     return fail(errorMessage(err), undefined, errorStack(err));
   }
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
     returnsDagResult: details.ti_context.returns_dag_result === true,
   });
+  assets.connect(client);
   const loop = details.ti_context.loop;
   const sensor: SensorRunState = {
     rescheduleCount: ctx.ti.taskRescheduleCount,
@@ -497,8 +506,19 @@ async function handleTask(
     logs,
     timeout,
     doXcomPush,
+    assets,
     ...(mapped && { mapped }),
   };
+  try {
+    await assets.prepare();
+  } catch (err) {
+    if (err instanceof InactiveAssetsError) {
+      logs.error("Task has inactive assets", { task_id: ti.task_id, error: err.message });
+      // Python fails this without a retry, since the asset stays inactive.
+      return buildFailureResponse(details, err.message, { retry: false });
+    }
+    return outcomeOfThrown(details, logs, err);
+  }
   if (task.kind === BundleTaskKind.HANDLER) {
     // A sensor's function is its poke, which the poke loop of `FunctionSensor` calls.
     const operator = task.sensor
@@ -538,6 +558,7 @@ async function handleTask(
               fail,
               scope,
               doXcomPush,
+              assets,
             }),
           ),
         );
@@ -626,6 +647,16 @@ function mappedInstanceOf(dag: Dag | undefined, details: StartupDetails): Mapped
     serializedDag: () => (serialized ??= serializeDagForSupervisor(dag, details.dag_rel_path)),
     record: getDagTaskMappings(dag).get(details.ti.task_id),
   };
+}
+
+/**
+ * What task `taskId` of `dag` declares, for a run whose context lists no assets. None for a task
+ * of a Python Dag, whose assets only the run context knows.
+ */
+function declaredAssets(dag: Dag | undefined, taskId: string): DeclaredAssets | undefined {
+  if (dag === undefined) return undefined;
+  const spec = getDagTaskRecords(dag).get(taskId)?.spec;
+  return { inlets: spec?.inlets ?? [], outlets: spec?.outlets ?? [], schedule: dag.spec.schedule };
 }
 
 /**
@@ -720,6 +751,7 @@ export function buildContext(
   details: StartupDetails,
   signal: AbortSignal,
   logs: LogChannel,
+  assets: TaskAssetsState = createTaskAssets(details),
 ): TaskContext {
   const { ti_context: tiContext } = details;
   const run = tiContext.dag_run;
@@ -756,5 +788,11 @@ export function buildContext(
       return dagRun.runId;
     },
   });
-  return Object.freeze({ ti, dagRun, signal });
+  const ctx: TaskContext = {
+    ti,
+    dagRun,
+    signal,
+    outletEvents: (asset) => assets.outletEvents(asset),
+  };
+  return Object.freeze(ctx);
 }

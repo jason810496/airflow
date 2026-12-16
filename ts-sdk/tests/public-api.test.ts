@@ -27,6 +27,7 @@ import type {
   ArgNameMap,
   AssetCondition,
   AssetExpression,
+  AssetExtra,
   AssetLike,
   AssetRef,
   ConnectionResult,
@@ -48,6 +49,7 @@ import type {
   ObjectStoragePathEnvelope,
   ObjectStoragePathOptions,
   OperatorTask,
+  OutletEventAccessor,
   OwnerLinks,
   Param,
   Params,
@@ -1017,6 +1019,12 @@ describe("public API", () => {
       readonly ti: TaskInstance;
       readonly dagRun: DagRun;
       readonly signal: AbortSignal;
+      outletEvents(asset: AssetLike): OutletEventAccessor;
+    }>();
+    expectTypeOf<OutletEventAccessor>().toEqualTypeOf<{
+      setExtra(extra: AssetExtra): void;
+      addPartitions(keys: string | readonly string[]): void;
+      add(asset: Asset | AssetRef, extra?: AssetExtra): Promise<void>;
     }>();
     expectTypeOf<TaskInstance>().toEqualTypeOf<{
       readonly taskId: string;

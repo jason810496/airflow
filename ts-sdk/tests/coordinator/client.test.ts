@@ -73,6 +73,9 @@ const FAKE_CTX: TaskContext = {
   },
   dagRun: FAKE_DAG_RUN,
   signal: new AbortController().signal,
+  outletEvents: () => {
+    throw new Error("outletEvents is not under test here");
+  },
 };
 
 const FAKE_TI_ID = "01890f3e-0000-7000-8000-000000000001";
@@ -1259,5 +1262,131 @@ describe("renderTemplateFields", () => {
     await expect(client.renderTemplateFields({ message: "x" })).rejects.toThrowError(
       'RenderTemplateFields: unexpected response type "XComResult"',
     );
+  });
+});
+
+describe("the asset requests", () => {
+  function askingClient(frame: { body: unknown; error?: unknown }) {
+    const requests: { body: unknown; opts: unknown }[] = [];
+    const comm = {
+      request: async (body: unknown, opts?: unknown) => {
+        requests.push({ body, opts });
+        return frame;
+      },
+    } as unknown as CommChannel;
+    return { client: createCoordinatorClient(comm, FAKE_CTX, FAKE_TI_ID), requests };
+  }
+
+  describe("normalizeAssetUris", () => {
+    it("sends the URIs and waits longer than the sidecar may take", async () => {
+      const uris = { "FILE:///A/": "file:///A" };
+      const { client, requests } = askingClient({ body: { type: "NormalizedAssetUris", uris } });
+
+      expect(await client.normalizeAssetUris(["FILE:///A/"])).toEqual(uris);
+
+      expect(requests).toEqual([
+        {
+          body: { type: "NormalizeAssetUris", uris: ["FILE:///A/"] },
+          opts: { timeoutMs: 150_000 },
+        },
+      ]);
+    });
+
+    it("throws the message of the sidecar for an invalid URI", async () => {
+      const message = "Invalid asset URI at position 0: ValueError: bad scheme";
+      const { client } = askingClient({
+        body: null,
+        error: { error: "GENERIC_ERROR", detail: { status_code: null, message } },
+      });
+
+      await expect(client.normalizeAssetUris(["airflow://x"])).rejects.toThrowError(message);
+    });
+
+    it("names the error code when the supervisor gives no message", async () => {
+      const { client } = askingClient({ body: null, error: { error: "API_SERVER_ERROR" } });
+
+      await expect(client.normalizeAssetUris(["x"])).rejects.toThrowError(
+        "NormalizeAssetUris failed: API_SERVER_ERROR",
+      );
+    });
+
+    it("throws on any other reply", async () => {
+      const { client } = askingClient({ body: { type: "OKResponse", ok: true } });
+
+      await expect(client.normalizeAssetUris(["x"])).rejects.toThrowError(
+        'NormalizeAssetUris: unexpected response type "OKResponse"',
+      );
+    });
+  });
+
+  describe.each([
+    ["getAssetByName", "GetAssetByName", "orders", { name: "orders" }],
+    ["getAssetByUri", "GetAssetByUri", "file:///orders", { uri: "file:///orders" }],
+  ] as const)("%s", (method, type, argument, fields) => {
+    const asset = {
+      type: "AssetResult",
+      name: "orders",
+      uri: "file:///orders",
+      group: "sales",
+      extra: { owner: "ts" },
+    };
+
+    it("sends the lookup and answers the asset", async () => {
+      const { client, requests } = askingClient({ body: asset });
+
+      expect(await client[method](argument)).toEqual(asset);
+
+      expect(requests[0]?.body).toEqual({ type, ...fields });
+    });
+
+    it.each([
+      ["the supervisor's own code", { error: "ASSET_NOT_FOUND", detail: { name: "x" } }],
+      [
+        "a 404 of the API server",
+        { error: "API_SERVER_ERROR", detail: { status_code: 404, message: "gone" } },
+      ],
+    ])("answers null for %s", async (_what, error) => {
+      const { client } = askingClient({ body: null, error });
+
+      expect(await client[method](argument)).toBeNull();
+    });
+
+    it("throws for any other error", async () => {
+      const { client } = askingClient({
+        body: null,
+        error: { error: "API_SERVER_ERROR", detail: { status_code: 500 } },
+      });
+
+      await expect(client[method](argument)).rejects.toThrowError(
+        `${type} failed: API_SERVER_ERROR`,
+      );
+    });
+  });
+
+  describe("validateInletsAndOutlets", () => {
+    it("sends the task instance id and answers the inactive assets", async () => {
+      const inactive = [{ name: "orders", uri: "file:///orders", type: "Asset" }];
+      const { client, requests } = askingClient({
+        body: { type: "InactiveAssetsResult", inactive_assets: inactive },
+      });
+
+      expect(await client.validateInletsAndOutlets()).toEqual(inactive);
+
+      expect(requests[0]?.body).toEqual({ type: "ValidateInletsAndOutlets", ti_id: FAKE_TI_ID });
+    });
+
+    it("answers an empty list when the supervisor leaves the field out", async () => {
+      const { client } = askingClient({ body: { type: "InactiveAssetsResult" } });
+
+      expect(await client.validateInletsAndOutlets()).toEqual([]);
+    });
+
+    it("throws on an error", async () => {
+      const { client } = askingClient({ body: null, error: { error: "API_SERVER_ERROR" } });
+
+      await expect(client.validateInletsAndOutlets()).rejects.toThrowError(
+        "ValidateInletsAndOutlets failed: API_SERVER_ERROR",
+      );
+    });
   });
 });

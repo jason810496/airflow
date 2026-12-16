@@ -71,6 +71,7 @@ export type {
   ObjectStoragePathEnvelope,
   ObjectStoragePathOptions,
   OperatorTask,
+  OutletEventAccessor,
   OwnerLinks,
   Param,
   Params,

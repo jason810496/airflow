@@ -25,9 +25,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { LogChannel } from "../coordinator/log-channel.js";
+import type { AssetLike } from "./assets.js";
 import type { JsonValue } from "./client-types.js";
 import type { TaskClient } from "./client.js";
 import type { LoopContext } from "./loop.js";
+import type { OutletEventAccessor } from "./outlet-events.js";
 
 /** How a Dag run was created, as `DagRun.runType` names it. */
 export type DagRunType =
@@ -132,6 +134,17 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
    * `reason` is a {@link TaskTimeoutError}.
    */
   readonly signal: AbortSignal;
+  /**
+   * The accessor that records the asset events of an outlet of this task: an asset, a reference to
+   * one, or an alias.
+   *
+   * ```ts
+   * getContext().outletEvents(orders).setExtra({ rows: 42 });
+   * ```
+   *
+   * @throws when `asset` is not among the task's `outlets`, or is a reference that points at no asset.
+   */
+  outletEvents(asset: AssetLike): OutletEventAccessor;
 }
 
 /**

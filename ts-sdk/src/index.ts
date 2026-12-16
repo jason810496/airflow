@@ -114,6 +114,7 @@ export type {
   TaskStateStoreSetOpts,
 } from "./sdk/client-types.js";
 export type { DagRun, DagRunType, TaskContext, TaskFunction, TaskInstance } from "./sdk/task.js";
+export type { OutletEventAccessor } from "./sdk/outlet-events.js";
 export type { Param, Params } from "./sdk/params.js";
 export type { Timetable } from "./sdk/timetable.js";
 export type {

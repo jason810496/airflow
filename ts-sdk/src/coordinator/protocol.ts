@@ -95,6 +95,15 @@ export type {
   TaskStateStoreResult,
   CreateHITLDetailPayload,
   HITLDetailRequestResult,
+  AssetProfile,
+  AssetResult,
+  GetAssetByName,
+  GetAssetByUri,
+  InactiveAssetsResult,
+  NormalizeAssetUris,
+  NormalizedAssetUris,
+  TaskAssets,
+  ValidateInletsAndOutlets,
 } from "../generated/supervisor.js";
 
 // -------- Frames from supervisor --------

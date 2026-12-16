@@ -40,6 +40,7 @@ import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { ExecutionTimeout } from "./execution-timeout.js";
 import type { LogChannel } from "./log-channel.js";
 import { ArgBindingFailure, type MappedTask } from "./mapped-args.js";
+import type { TaskAssetsState } from "./assets.js";
 import { decodeProviderKwargs, readDateTime, type ProviderKwargs } from "./provider-args.js";
 import type {
   RuntimeRescheduleTask,
@@ -86,6 +87,8 @@ export interface LifecycleHost {
   readonly doXcomPush: boolean;
   /** Set for a mapped instance of a Dag definition's task, whose arguments the sidecar resolves. */
   readonly mapped?: MappedTask;
+  /** The assets the task emits events for. Without it the task reports no outlets. */
+  readonly assets?: TaskAssetsState;
 }
 
 export interface LifecycleOptions {
@@ -116,14 +119,22 @@ const NO_ARG_NAMES: ReadonlyMap<string, string> = new Map();
 /** A task's `SucceedTask` response. Every success the runtime reports is built here. */
 export function buildSucceedTask({
   loopDecision,
-}: { readonly loopDecision?: LoopDecisionPayload | undefined } = {}): RuntimeSucceedTask {
+  assets,
+}: {
+  readonly loopDecision?: LoopDecisionPayload | undefined;
+  readonly assets?: TaskAssetsState | undefined;
+} = {}): RuntimeSucceedTask {
   // The Execution API's TISuccessStatePayload validator rejects null for `task_outlets` and
-  // `outlet_events`, so both are empty lists.
+  // `outlet_events`, so a task without assets sends empty lists.
+  const { task_outlets, outlet_events } = assets?.report() ?? {
+    task_outlets: [],
+    outlet_events: [],
+  };
   return {
     type: "SucceedTask",
     end_date: new Date().toISOString(),
-    task_outlets: [],
-    outlet_events: [],
+    task_outlets,
+    outlet_events,
     ...(loopDecision !== undefined && { loop_decision: loopDecision }),
   };
 }
@@ -274,7 +285,7 @@ async function runSteps(
         client.setXCom({ key: XCOM_RETURN_KEY, value: result as JsonValue }),
       );
     }
-    return buildSucceedTask();
+    return buildSucceedTask({ assets: host.assets });
   } catch (err) {
     // An operator that destructured a bound argument under a name nothing folds to gets no error of
     // its own, so a failing task says what its call actually delivered.

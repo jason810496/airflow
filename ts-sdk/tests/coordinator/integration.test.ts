@@ -38,6 +38,7 @@ import {
 import { CommChannel } from "../../src/coordinator/comm-channel.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BaseOperator } from "../../src/sdk/base-operator.js";
+import { Asset, AssetAlias } from "../../src/sdk/assets.js";
 import { Dag } from "../../src/sdk/dag.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
 import { defineProviderOperator } from "../../src/sdk/operator-task.js";
@@ -4902,6 +4903,374 @@ describe("coordinator runtime integration", () => {
         expect(
           result.logRecords.some((r) => JSON.stringify(r).includes("arrived unresolved")),
         ).toBe(true);
+      });
+    });
+  });
+
+  describe("task assets", () => {
+    const ORDERS = new Asset({ name: "orders", uri: "file:///data/orders" });
+    const CUSTOMERS = new Asset({ name: "customers", uri: "FILE:///data/Customers/" });
+    const EXPORTS = new AssetAlias({ name: "daily_exports" });
+
+    const ORDERS_PROFILE = { name: "orders", uri: "file:///data/orders", type: "Asset" };
+    const CUSTOMERS_PROFILE = { name: "customers", uri: "file:///data/customers", type: "Asset" };
+    const EXPORTS_PROFILE = { name: "daily_exports", type: "AssetAlias" };
+
+    const ORDERS_KEY = { name: "orders", uri: "file:///data/orders" };
+
+    interface AnswerOptions {
+      readonly inactive?: unknown[];
+      readonly assets?: Record<string, unknown>[];
+    }
+
+    /** A supervisor that normalizes by lower-casing and knows the assets in `assets`. */
+    function answers({ inactive = [], assets = [] }: AnswerOptions = {}): Responder {
+      return (msgType, body) => {
+        switch (msgType) {
+          case "ValidateInletsAndOutlets":
+            return { body: { type: "InactiveAssetsResult", inactive_assets: inactive } };
+          case "NormalizeAssetUris":
+            return {
+              body: {
+                type: "NormalizedAssetUris",
+                uris: Object.fromEntries(
+                  (body["uris"] as string[]).map((uri) => [
+                    uri,
+                    uri.toLowerCase().replace(/\/$/, ""),
+                  ]),
+                ),
+              },
+            };
+          case "GetAssetByName":
+          case "GetAssetByUri": {
+            const found = assets.find(
+              (a) =>
+                a[msgType === "GetAssetByName" ? "name" : "uri"] === (body["name"] ?? body["uri"]),
+            );
+            return found
+              ? { body: { type: "AssetResult", group: "asset", ...found } }
+              : { body: null, error: { error: "ASSET_NOT_FOUND", detail: {} } };
+          }
+          default:
+            return null;
+        }
+      };
+    }
+
+    const assetRequests = (result: MockResult) =>
+      result.runtimeRequests
+        .map((r) => r.type)
+        .filter((type) =>
+          [
+            "ValidateInletsAndOutlets",
+            "NormalizeAssetUris",
+            "GetAssetByName",
+            "GetAssetByUri",
+          ].includes(type),
+        );
+
+    it("sends the outlets and the events a Dag definition's task recorded", async () => {
+      testDag.task(
+        async () => {
+          const ctx = getContext();
+          ctx.outletEvents(ORDERS).setExtra({ rows: 42 });
+          ctx.outletEvents(ORDERS).addPartitions(["2026-12-01"]);
+          await ctx
+            .outletEvents(EXPORTS)
+            .add(new Asset({ name: "export_1", uri: "FILE:///data/Exports/1" }), { rows: 7 });
+          return "done";
+        },
+        { taskId: "produce", outlets: [ORDERS, EXPORTS], inlets: [ORDERS] },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("produce", "test_dag", "r1", {
+          task_assets: { inlets: [ORDERS_PROFILE], outlets: [ORDERS_PROFILE, EXPORTS_PROFILE] },
+        }),
+        answers(),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        task_outlets: [ORDERS_PROFILE, EXPORTS_PROFILE],
+        outlet_events: [
+          { dest_asset_key: ORDERS_KEY, extra: { rows: 42 }, partition_key: "2026-12-01" },
+          {
+            source_alias_name: "daily_exports",
+            dest_asset_key: { name: "export_1", uri: "file:///data/exports/1" },
+            dest_asset_extra: {},
+            extra: { rows: 7 },
+          },
+        ],
+      });
+      // The check comes before the handler, and the run context needs no normalizing.
+      expect(assetRequests(result)).toEqual(["ValidateInletsAndOutlets", "NormalizeAssetUris"]);
+      expect(requestsOf(result, "NormalizeAssetUris")).toEqual([
+        { type: "NormalizeAssetUris", uris: ["FILE:///data/Exports/1"] },
+      ]);
+      expect(result.runtimeRequests.map((r) => r.type)).toEqual([
+        "ValidateInletsAndOutlets",
+        "NormalizeAssetUris",
+        "SetXCom",
+      ]);
+    });
+
+    it("sends the events a stub TaskHandler recorded, with the assets of its run context", async () => {
+      bundle.register(
+        new TaskHandler("py_dag", "load", async () => {
+          getContext().outletEvents(ORDERS).setExtra({ rows: 1 });
+        }),
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("load", "py_dag", "r1", {
+          task_assets: { outlets: [ORDERS_PROFILE] },
+        }),
+        answers(),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        task_outlets: [ORDERS_PROFILE],
+        outlet_events: [{ dest_asset_key: ORDERS_KEY, extra: { rows: 1 } }],
+      });
+      expect(assetRequests(result)).toEqual(["ValidateInletsAndOutlets"]);
+    });
+
+    it("sends the assets of an operator the SDK runs itself", async () => {
+      testDag.task(triggerDagRun({ dagId: "downstream", runId: "given" }), {
+        taskId: "trigger",
+        outlets: [ORDERS],
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          task_assets: { outlets: [ORDERS_PROFILE] },
+        }),
+        (msgType, body) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "OKResponse", ok: true } }
+            : answers()(msgType, body),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        task_outlets: [ORDERS_PROFILE],
+      });
+      expect(assetRequests(result)).toEqual(["ValidateInletsAndOutlets"]);
+      expect(result.runtimeRequests[0]!.type).toBe("ValidateInletsAndOutlets");
+    });
+
+    it("sends no asset request for a task without assets", async () => {
+      testDag.task(async () => "plain", { taskId: "plain" })();
+
+      const result = await driveSupervisor(makeStartupDetails("plain"), answers());
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        task_outlets: [],
+        outlet_events: [],
+      });
+      expect(assetRequests(result)).toEqual([]);
+    });
+
+    it("sends no events for a task that fails", async () => {
+      testDag.task(
+        async () => {
+          getContext().outletEvents(ORDERS).setExtra({ rows: 1 });
+          throw new Error("boom");
+        },
+        { taskId: "produce", outlets: [ORDERS] },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("produce", "test_dag", "r1", {
+          task_assets: { outlets: [ORDERS_PROFILE] },
+        }),
+        answers(),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("fails the task without a retry, before its handler, when an asset is inactive", async () => {
+      let ran = false;
+      testDag.task(
+        async () => {
+          ran = true;
+        },
+        { taskId: "produce", outlets: [ORDERS] },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("produce", "test_dag", "r1", {
+          should_retry: true,
+          task_assets: { outlets: [ORDERS_PROFILE] },
+        }),
+        answers({ inactive: [ORDERS_PROFILE] }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(ran).toBe(false);
+      expect(
+        result.logRecords.some((r) =>
+          JSON.stringify(r).includes(
+            "Task has the following inactive assets in its inlets or outlets: Asset(name='orders', uri='file:///data/orders')",
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    it("fails the task, and retries it, when an inlet reference points at no asset", async () => {
+      let ran = false;
+      testDag.task(
+        async () => {
+          ran = true;
+        },
+        { taskId: "plan", inlets: [Asset.ref({ name: "gone" })] },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("plan", "test_dag", "r1", {
+          should_retry: true,
+          task_assets: { inlets: [{ name: "gone", type: "AssetNameRef" }] },
+        }),
+        answers(),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(ran).toBe(false);
+      expect(assetRequests(result)).toEqual(["GetAssetByName"]);
+    });
+
+    it("looks up the asset of an inlet reference before the handler runs", async () => {
+      const order: string[] = [];
+      testDag.task(
+        async () => {
+          order.push("handler");
+        },
+        { taskId: "plan", inlets: [Asset.ref({ name: "orders" })] },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("plan", "test_dag", "r1", {
+          task_assets: { inlets: [{ name: "orders", type: "AssetNameRef" }] },
+        }),
+        (msgType, body) => {
+          order.push(msgType);
+          return answers({ assets: [ORDERS_KEY] })(msgType, body);
+        },
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(order).toEqual(["GetAssetByName", "ValidateInletsAndOutlets", "handler"]);
+    });
+
+    it("fails the task when its handler asks for an asset that is not an outlet", async () => {
+      testDag.task(
+        async () => {
+          getContext().outletEvents(CUSTOMERS);
+        },
+        { taskId: "produce", outlets: [ORDERS] },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("produce", "test_dag", "r1", {
+          task_assets: { outlets: [ORDERS_PROFILE] },
+        }),
+        answers(),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some((r) =>
+          JSON.stringify(r).includes('The asset \\"customers\\" is not an outlet of this task'),
+        ),
+      ).toBe(true);
+    });
+
+    it("normalizes the declared assets first when the run context has no task_assets", async () => {
+      testDag.task(
+        async () => {
+          getContext().outletEvents(CUSTOMERS).setExtra({ rows: 3 });
+        },
+        { taskId: "produce", outlets: [CUSTOMERS, EXPORTS] },
+      )();
+
+      const result = await driveSupervisor(makeStartupDetails("produce"), answers());
+
+      expect(requestsOf(result, "NormalizeAssetUris")).toEqual([
+        { type: "NormalizeAssetUris", uris: ["FILE:///data/Customers/"] },
+      ]);
+      expect(assetRequests(result)).toEqual(["NormalizeAssetUris", "ValidateInletsAndOutlets"]);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        task_outlets: [CUSTOMERS_PROFILE, EXPORTS_PROFILE],
+        outlet_events: [
+          {
+            dest_asset_key: { name: "customers", uri: "file:///data/customers" },
+            extra: { rows: 3 },
+          },
+        ],
+      });
+    });
+
+    it("fails the task when the supervisor rejects a declared URI", async () => {
+      testDag.task(async () => "never", { taskId: "produce", outlets: [CUSTOMERS] })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("produce", "test_dag", "r1", { should_retry: true }),
+        (msgType) =>
+          msgType === "NormalizeAssetUris"
+            ? {
+                body: null,
+                error: {
+                  error: "GENERIC_ERROR",
+                  detail: { message: "Invalid asset URI at position 0" },
+                },
+              }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(
+        result.logRecords.some((r) =>
+          JSON.stringify(r).includes("Invalid asset URI at position 0"),
+        ),
+      ).toBe(true);
+    });
+
+    it("gives a stub TaskHandler without task_assets no assets", async () => {
+      bundle.register(
+        new TaskHandler("py_dag", "load", async () => {
+          getContext().outletEvents(ORDERS);
+        }),
+      );
+
+      const result = await driveSupervisor(makeStartupDetails("load", "py_dag"), answers());
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(assetRequests(result)).toEqual([]);
+    });
+
+    it("sends the outlets for each instance of a mapped task", async () => {
+      bundle.register(
+        new TaskHandler("py_dag", "fan", async ({ n }: { n: number }) => {
+          getContext().outletEvents(ORDERS).setExtra({ n });
+        }),
+      );
+      const details = makeStartupDetails("fan", "py_dag", "r1", {
+        arg_bindings: [{ name: "n", kind: "literal", value: 2 }],
+        task_assets: { outlets: [ORDERS_PROFILE] },
+      }) as { ti: { map_index: number } };
+      details.ti.map_index = 1;
+
+      const result = await driveSupervisor(details, answers());
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        task_outlets: [ORDERS_PROFILE],
+        outlet_events: [{ dest_asset_key: ORDERS_KEY, extra: { n: 2 } }],
       });
     });
   });
