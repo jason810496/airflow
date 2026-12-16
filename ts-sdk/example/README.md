@@ -92,6 +92,7 @@ These Dags are declared entirely in TypeScript:
 | `ts_dag_result`             | `src/features/dag-result.ts`         | Tasks marked with `returnsDagResult`, whose return values are the Dag run's result     |
 | `ts_dag_result_mapped`      | `src/features/dag-result.ts`         | A mapped task marked with `returnsDagResult`, whose result is a list                   |
 | `ts_dag_result_invalid`     | `src/features/dag-result-invalid.ts` | A result task that pushes no value, so the Dag processor refuses the Dag               |
+| `ts_mapped_tasks*`          | `src/features/mapped-tasks.ts`       | Task mapping with `expand`, `expandKwargs`, `partial`, `map`, `zip`, and `concat`      |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -112,6 +113,7 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `typescript_taskflow_example` | `dags/typescript_taskflow_example.py`, `src/taskflow.ts`                | TaskFlow arguments passed from Python to TypeScript handlers                  |
 | `ts_operator_lifecycle_stub`  | `dags/operator_lifecycle_stub.py`, `src/features/operator-lifecycle.ts` | Stub tasks that run through the same lifecycle as an operator class           |
 | `ts_dag_result_stub`          | `dags/dag_result_stub.py`, `src/features/dag-result.ts`                 | A stub task marked with `@result`, whose return value is the Dag run's result |
+| `ts_mapped_tasks_stub`        | `dags/mapped_tasks_stub.py`, `src/features/mapped-stubs.ts`             | Mapped stub tasks, with arguments Airflow resolves before the handler runs    |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
