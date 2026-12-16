@@ -87,6 +87,11 @@ from airflow.sdk.coordinators._sidecar.jobs.xcom import (
 )
 from airflow.sdk.coordinators._sidecar.process import send_unless_exited
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
+from airflow.sdk.coordinators._task_callbacks import (
+    ON_EXECUTE_CALLBACK,
+    STATE_CALLBACK_TYPES,
+    TaskReferenceRunner,
+)
 from airflow.sdk.definitions.mappedoperator import is_mappable_value
 from airflow.sdk.exceptions import (
     AirflowConfigException,
@@ -147,6 +152,7 @@ from airflow.sdk.execution_time.schema import get_schema_version_migrator
 from airflow.sdk.execution_time.supervisor import (
     MIN_HEARTBEAT_INTERVAL,
     SERVER_TERMINATED,
+    TASK_OVERTIME_THRESHOLD,
     ActivitySubprocess,
     NeverRaised,
     ProcessTracker,
@@ -768,6 +774,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         A mapped instance of a Python Dag with a stub TaskHandler has its arguments resolved by the Python
         sidecar before the runtime starts, and the runtime gets the resolved bindings. A Dag definition's
         runtime asks for them with ``ResolveArgBindings`` instead.
+
+        Last, it runs the Python references of the task's ``on_execute_callback``. They need the task
+        instance to be started, and the runtime has not been sent the task yet.
         """
         resolved_params = None
         if ti_context.params is not None:
@@ -849,7 +858,77 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             return None
         self._stored_ti_context = ti_context
         self._render_start_date = ti_context.start_date or datetime.now(tz=UTC)
+        self._run_task_references(ON_EXECUTE_CALLBACK)
+        if self._terminal_state == SERVER_TERMINATED:
+            # The heartbeat learned that the server stopped the task and stopped the runtime. wait() reports it.
+            return None
         return prepared
+
+    def _run_task_references(
+        self, callback_type: str, *, deadline: float | None = None, error: str | None = None
+    ) -> None:
+        """
+        Run the Python references of the task's *callback_type* callbacks, each in a child.
+
+        Nothing runs for a task that never reached its runtime. This never raises: a reference cannot fail
+        the task.
+        """
+        if (ti_context := self._stored_ti_context) is None or self.ti is None:
+            return
+        if not (ti_context.callback_defs or {}).get(callback_type):
+            return
+        try:
+            TaskReferenceRunner(
+                ti=cast("TaskInstance", self.ti),
+                ti_context=ti_context,
+                dag_rel_path=self._dag_rel_path or "",
+                client=self.client,
+                logger=self.process_log,
+                subprocess_logs_to_stdout=self.subprocess_logs_to_stdout,
+                heartbeat=self._send_heartbeat_for_callbacks,
+            ).run(callback_type, deadline=deadline, error=error)
+        except Exception:
+            self.process_log.exception(
+                "Failed to run the Python callback references", callback_type=callback_type
+            )
+
+    def _send_heartbeat_for_callbacks(self) -> bool:
+        """Heartbeat the task while a reference runs. Return False once the server has stopped it."""
+        self._send_heartbeat_if_needed()
+        return self._terminal_state != SERVER_TERMINATED
+
+    def _get_state_callback_type(self) -> str | None:
+        """
+        Return the callback type that runs for the state the task ends in, or None when none does.
+
+        The server's own stop runs none. A state that the runtime did not report has only the failure that
+        the supervisor reports for it: the runtime exited without one and nothing says it should retry.
+        """
+        if self._terminal_state == SERVER_TERMINATED:
+            return None
+        state = self.final_state
+        if not self._has_reported_state and state != TaskInstanceState.FAILED:
+            return None
+        return STATE_CALLBACK_TYPES.get(state)
+
+    def _get_state_error(self) -> str | None:
+        """Return the error of a failed or retried task, masked, or None when there is none."""
+        message = self._pending_terminal_state_msg
+        error = getattr(message, "error", None) or getattr(message, "retry_reason", None)
+        if error is None and not self._has_reported_state:
+            error = f"The runtime exited with code {self._exit_code}"
+        return None if error is None else str(redact(error))
+
+    def update_task_state_if_needed(self):
+        # The references run in what is left of task_success_overtime after the state report, as a Python
+        # task's callbacks do, and before the held state is reported, so a failure callback still sees a
+        # running task instance.
+        if (callback_type := self._get_state_callback_type()) is not None:
+            reported_at = self._task_end_time_monotonic or self._process_exit_monotonic or time.monotonic()
+            self._run_task_references(
+                callback_type, deadline=reported_at + TASK_OVERTIME_THRESHOLD, error=self._get_state_error()
+            )
+        super().update_task_state_if_needed()
 
     def _resolve_arg_bindings(
         self, ti: TaskInstance, ti_context: TIRunContext

@@ -742,6 +742,31 @@ class TestCallbackSubprocessStart:
         self.mock_execute_callback.assert_not_called()
         assert captured_logs[-1]["event"] == "Could not build the callback context"
 
+    def test_builds_the_context_with_the_given_builder_and_reads_no_dag_run(self, base_start_kwargs):
+        context = {"dag_run": DAG_RUN, "callback": CallbackMeta(source=CallbackSource.TASK)}
+        builder = Mock(spec=lambda: None, return_value=context)
+
+        CallbackSubprocess.start(**base_start_kwargs, context_builder=builder)
+        self.mock_super_start.call_args.kwargs["target"]()
+
+        builder.assert_called_once_with()
+        self.mock_comms_decoder.__getitem__.return_value.return_value.send.assert_not_called()
+        call = self.mock_execute_callback.call_args.kwargs
+        assert call["render_kwargs"] is False
+        assert call["callback_kwargs"] == {**base_start_kwargs["callback_kwargs"], "context": context}
+        assert callable(context["xcom_pull"])
+
+    def test_exits_when_the_context_builder_fails(self, base_start_kwargs, captured_logs):
+        builder = Mock(spec=lambda: None, side_effect=RuntimeError("no context"))
+        CallbackSubprocess.start(**base_start_kwargs, context_builder=builder)
+
+        with pytest.raises(SystemExit) as exc_info:
+            self.mock_super_start.call_args.kwargs["target"]()
+
+        assert exc_info.value.code == 1
+        self.mock_execute_callback.assert_not_called()
+        assert captured_logs[-1]["event"] == "Could not build the callback context"
+
     @patch("airflow.sdk.execution_time.callback_supervisor._parse_callback_dag", autospec=True)
     def test_runs_with_unvalidated_params_when_they_do_not_validate(
         self, mock_parse, base_start_kwargs, captured_logs

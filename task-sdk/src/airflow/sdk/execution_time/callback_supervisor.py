@@ -78,13 +78,14 @@ from airflow.sdk.execution_time.supervisor import (
 from airflow.sdk.timezone import utcnow
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from typing import Self
 
     from pydantic import BaseModel
     from structlog.typing import FilteringBoundLogger
 
     from airflow.sdk.api.client import Client
+    from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.execution_time.coordinator import BaseCoordinator
 
@@ -337,9 +338,15 @@ class CallbackSubprocess(WatchedSubprocess):
         bundle_info: _BundleInfoLike | None = None,
         client: Client,
         logger: FilteringBoundLogger | None = None,
+        context_builder: Callable[[], Context] | None = None,
         **kwargs,
     ) -> Self:
-        """Fork and start a new subprocess to execute the given callback."""
+        """
+        Fork and start a new subprocess to execute the given callback.
+
+        :param context_builder: Builds the callback's context in the child, for a callback that does not read
+            one from a Dag run, such as a task's own. It replaces the context that ``dag_id`` and ``run_id`` build.
+        """
 
         # Use a closure to pass callback data to the child process.  Note that this
         # ONLY works because WatchedSubprocess.start() uses os.fork(), so the child
@@ -378,7 +385,13 @@ class CallbackSubprocess(WatchedSubprocess):
                     )
 
             kwargs = callback_kwargs
-            if dag_id and run_id:
+            if context_builder is not None:
+                try:
+                    kwargs = {**callback_kwargs, "context": context_builder()}
+                except Exception:
+                    _log.exception("Could not build the callback context")
+                    sys.exit(1)
+            elif dag_id and run_id:
                 try:
                     dag_run = task_runner.SUPERVISOR_COMMS.send(GetDagRun(dag_id=dag_id, run_id=run_id))
                     if not isinstance(dag_run, DagRunResult):
@@ -446,7 +459,7 @@ class CallbackSubprocess(WatchedSubprocess):
 
         return self._exit_code
 
-    def _get_callback_execution_timeout(self) -> int:
+    def _get_callback_execution_timeout(self) -> float:
         """Read the callback_execution_timeout config value."""
         from airflow.sdk.configuration import conf
 
