@@ -835,7 +835,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``retry-policy`` (MAY)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``task-state-store`` (MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0

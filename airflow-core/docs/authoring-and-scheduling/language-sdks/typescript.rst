@@ -1954,6 +1954,119 @@ A stub TaskHandler has no Dag definition, so the assets of its task are the ``in
 ``triggeringAssetEvents`` gives ``[]`` for one. A handler that records no event still emits one for each asset outlet
 when it succeeds.
 
+.. _typescript-sdk/retry-policies:
+
+Retry policies
+--------------
+
+A retry policy looks at the error a task failed with and decides what happens next. Without one, a failed task runs
+again until it has used its ``retries``, after ``retryDelay``. A Dag definition sets ``retryPolicy`` on the Dag, for each
+task that sets none of its own, or on a task, which replaces the Dag's policy. The two never merge. See
+:ref:`language-sdks/retry-policies` for what a policy can decide and how Airflow applies it in every SDK.
+
+.. code-block:: typescript
+
+    import { Dag, FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "@apache-airflow/ts-sdk";
+    import { retryPolicyRef } from "@apache-airflow/ts-sdk/python";
+
+    const dag = new Dag("orders_sync", {
+      queue: "typescript",
+      retryPolicy: RetryPolicy.chain(
+        RetryPolicy.rules(
+          RetryRule.on(AuthError, RetryDecision.fail("bad credentials")),
+          RetryRule.on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 })),
+        ),
+        retryPolicyRef("airflow.providers.common.ai.policies.retry.LLMRetryPolicy", {
+          llm_conn_id: "pydanticai_default",
+        }),
+      ),
+    });
+
+    dag.task(
+      "fetch_orders",
+      async () => {
+        if (!process.env.REGION) throw new FailTaskError("REGION is not set");
+        return api.orders();
+      },
+      {
+        retries: 5,
+        retryPolicy: async (error, { tryNumber }) => {
+          if (!(error instanceof RateLimitError)) return RetryDecision.default();
+          return tryNumber > 3
+            ? RetryDecision.fail("still rate limited")
+            : RetryDecision.retry({ delay: error.retryAfter, reason: "rate limited" });
+        },
+      },
+    )();
+
+    dag.task("audit", auditLedger, { retries: 2, retryPolicy: RetryPolicy.none() })();
+
+A task with no ``retryPolicy`` uses the Dag's chain. It fails an ``AuthError`` at once, retries a timeout after 30
+seconds, and asks the Python ``LLMRetryPolicy`` about any other error. ``fetch_orders`` uses its own function instead.
+``audit`` opts out of the chain with ``RetryPolicy.none()``, which only a task takes, and uses its ``retries``.
+
+A policy returns a decision. ``RetryDecision`` builds one, with delays and timeouts in seconds. A builder throws for
+what Python's decision rejects, such as a negative delay.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Decision
+     - What happens
+   * - ``RetryDecision.retry({ delay, reason })``
+     - Runs the task again after ``delay``, or after ``retryDelay`` when there is none. A task with no retry left
+       fails.
+   * - ``RetryDecision.fail(reason)``
+     - Fails the task, whatever retries are left.
+   * - ``RetryDecision.reschedule({ delay, reason, maxReschedules, rescheduleTimeout })``
+     - Runs the task again after ``delay`` without using a retry, as for a sensor in ``reschedule`` mode. It needs
+       ``maxReschedules``, ``rescheduleTimeout`` or both, so that it cannot go on forever. Past a bound, the task's
+       ``retries`` apply.
+   * - ``RetryDecision.default()``
+     - Leaves it to ``retries`` and ``retryDelay``.
+
+A ``retryPolicy`` is one of these:
+
+* A function that takes the error and a context. The error is whatever the task threw, typed ``unknown`` since
+  JavaScript can throw any value. The context has ``tryNumber``, which is 1 for the first try, ``maxTries`` and ``ti``,
+  the failed task instance. The function may be async. If it throws, or returns something that is not a decision, the
+  decision is ``default`` and the cause goes to the task log.
+* ``RetryPolicy.rules(...)``, built from ``RetryRule`` values. ``RetryRule.on(ErrorClass, decision)`` takes a class or
+  an array of classes and matches an error with ``instanceof``. With ``{ matchSubclasses: false }`` it matches only an
+  error built by the class itself. ``RetryRule.otherwise(decision)`` matches any thrown value, so put it last. The first
+  matching rule decides, and an error that matches none gets ``default``.
+* ``RetryPolicy.chain(...)``, which asks its policies in order. The first decision other than ``default`` wins. A chain
+  takes functions, rule policies, chains and Python references.
+* ``retryPolicyRef(path, kwargs)``, a Python ``RetryPolicy`` named by its import path, with arguments that are plain
+  JSON. Python evaluates it, so it must be importable on the worker. See :ref:`language-sdks/retry-policies` for what
+  it receives and how :ref:`[sdk] retry_policy_timeout <config:sdk__retry_policy_timeout>` limits it.
+
+``instanceof`` does not match an error from another realm, or one made by a second copy of the same package. A rule
+cannot match such an error, so use a function that checks ``error.name``. A Python reference sees the class names of the
+error, from its own class up to ``Error``, or ``typeof`` for a thrown value that is not an ``Error``, such as
+``string``. Two classes with the same name look the same to it, so tell them apart in an SDK policy.
+
+Throw ``FailTaskError``, or a subclass, to fail the task at once. Airflow does not consult any policy and does not use
+the remaining retries.
+
+The reason of a decision becomes the ``retry_reason`` of the try. A rule with no reason of its own gives
+``Matched rule for <ErrorType>``, and ``default`` sets none. In a chain, the reason starts with the policy that decided
+(``RetryRules``, ``RetryPolicyFunc`` or the class name of a Python reference), and ends with what the earlier policies
+said, as in ``LLMRetryPolicy: schema mismatch (after RetryRules: no decision)``. The error message and stack go only to
+the task log.
+
+A policy runs when the task's code has returned or been stopped, so a task that failed because ``executionTimeout``
+passed gets its policy too.
+
+Two kinds of task take no policy:
+
+* A task of a Python Dag with a stub TaskHandler. ``@task.stub`` rejects its own ``retry_policy``, and the
+  ``TaskHandler`` constructor throws when it gets a fourth argument. The task follows its ``retries`` and
+  ``retryDelay``. To use a policy, declare the task in a Dag definition (see :ref:`language-sdks/retry-policies`).
+* A task that a Python provider operator runs (see :ref:`typescript-sdk/providers`). A ``retryPolicy`` set on the task
+  is an error, and the Dag's policy skips it, since the Python worker applies no other setting of the task.
+
 Logging
 -------
 

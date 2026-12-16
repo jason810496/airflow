@@ -25,7 +25,8 @@ supervisor_schema_version: "2027-02-28"
 
 # The runtime terminates a task with SucceedTask, RetryTask, TaskState (failed/removed), or, for a
 # human-in-the-loop task, AwaitInputTask. TaskState skipped comes from a SkipError or a triggerDagRun
-# task; only a triggerDagRun task emits DeferTask. It does not emit RescheduleTask.
+# task; only a triggerDagRun task emits DeferTask. RescheduleTask comes from a sensor in reschedule
+# mode, or from a retry policy that decides to reschedule.
 states:
   success:
     supported: true
@@ -54,7 +55,7 @@ states:
     supported: true
     since: "3.5.0"
     sdk_version: "1.1.0"
-    note: "sensors in reschedule mode"
+    note: "sensors in reschedule mode, and a retry policy's reschedule decision"
   awaiting_input:
     supported: true
     since: "3.4.0"
@@ -98,8 +99,10 @@ capabilities:
     sdk_version: "1.0.0"
     note: "Airflow metadata embedded in the bundle"
   retry-policy:
-    supported: false
-    note: "no task-facing retry-policy API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "retryPolicy on a Dag or task; SDK policies, and Python policies through retryPolicyRef"
   task-state-store:
     supported: true
     since: "3.4.0"

@@ -81,6 +81,7 @@ The [TypeScript SDK guide][guide] covers:
 | `ObjectStoragePath` and the storage package for S3, Google Cloud Storage and Azure                        | [Object storage][object-storage]                               |
 | Python provider bindings, the TypeScript Amazon provider, and writing a provider                          | [Providers][providers]                                         |
 | Assets, asset schedules and timetables, asset events, and the asset state store                           | [Assets][assets]                                               |
+| `retryPolicy` on a Dag or task, which decides to retry, fail or reschedule from the error                 | [Retry policies][retry-policies]                               |
 | Building a bundle with `airflow-ts-pack`                                                                  | [Building a bundle][building-a-bundle]                         |
 | Where to deploy a bundle, and the `NodeCoordinator` options                                               | [Deploying][deploying]                                         |
 | What a Dag declared in TypeScript cannot do yet                                                           | [Limitations][limitations]                                     |
@@ -96,6 +97,7 @@ See [`example/`](https://github.com/apache/airflow/tree/main/ts-sdk/example) for
 [object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#object-storage
 [providers]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#providers
 [assets]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#assets
+[retry-policies]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#retry-policies
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html#limitations
@@ -169,7 +171,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `connection-read` | MUST | ✓ | 3.4.0 | 1.0.0 | getConnection |
 | capability: `variable-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 | getVariable / setVariable / deleteVariable |
 | capability: `self-contained-bundle` | MUST | ✓ | 3.4.0 | 1.0.0 | Airflow metadata embedded in the bundle |
-| capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
+| capability: `retry-policy` | MAY | ✓ | 3.5.0 | 1.1.0 | retryPolicy on a Dag or task; SDK policies, and Python policies through retryPolicyRef |
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | taskStateStore.get / set / delete / clear |
 | capability: `asset-state-store` | MAY | ✓ | 3.5.0 | 1.1.0 | getClient().assetStateStore(asset) |
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | getContext().outletEvents(asset) |
@@ -182,7 +184,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
 | state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | triggerDagRun, sensors with softFail or neverFail, SkipError |
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with deferrable only; no author-facing deferral |
-| state: `up_for_reschedule` | MAY | ✓ | 3.5.0 | 1.1.0 | sensors in reschedule mode |
+| state: `up_for_reschedule` | MAY | ✓ | 3.5.0 | 1.1.0 | sensors in reschedule mode, and a retry policy's reschedule decision |
 | state: `awaiting_input` | MAY | ✓ | 3.4.0 | 1.0.0 | approval() / hitl() in a Dag definition |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 
