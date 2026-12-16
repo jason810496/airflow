@@ -459,6 +459,30 @@ class AirflowClient:
             params=params,
         )
 
+    def get_deadline_alerts(self, dag_id: str) -> list[dict]:
+        """List the deadline alerts a Dag declares, as the UI reads them."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/deadlineAlerts",
+            base_url=f"http://{DOCKER_COMPOSE_HOST_PORT}/ui",
+        )["deadline_alerts"]
+
+    def get_dag_run_deadlines(self, dag_id: str, run_id: str) -> list[dict]:
+        """List the deadlines of a Dag run, with the state of the callback each one calls when it is missed."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/deadlines",
+            base_url=f"http://{DOCKER_COMPOSE_HOST_PORT}/ui",
+        )["deadlines"]
+
+    def get_callback_logs(self, dag_id: str, run_id: str, callback_id: str):
+        """Get the log of a callback that ran on a worker, such as a deadline callback."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/callbacks/{callback_id}/logs",
+            base_url=f"http://{DOCKER_COMPOSE_HOST_PORT}/ui",
+        )
+
     def get_event_logs(self, dag_id: str, run_id: str, task_id: str | None = None) -> list[dict]:
         """List the audit log events of a Dag run, or of one of its tasks, oldest first."""
         params = {"dag_id": dag_id, "run_id": run_id, "order_by": "event_log_id"}

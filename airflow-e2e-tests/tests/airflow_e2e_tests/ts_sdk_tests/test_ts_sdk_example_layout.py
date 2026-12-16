@@ -157,6 +157,29 @@ def test_the_stack_runs_every_bundle_against_moto(tmp_path, monkeypatch):
     assert (stack / "ts-bundles" / "assets.min.mjs").is_file()
 
 
+def test_the_stack_shares_a_folder_for_the_callback_marks(tmp_path, monkeypatch):
+    example = _write_example(tmp_path, [MAIN_BUNDLE])
+    stack = tmp_path / "stack"
+    (stack / "dags").mkdir(parents=True)
+    build = mock.create_autospec(e2e_conftest._build_ts_sdk_example_bundle)
+    monkeypatch.setattr(e2e_conftest, "_build_ts_sdk_example_bundle", build)
+    monkeypatch.setattr(e2e_conftest, "TS_SDK_EXAMPLE_PATH", example)
+    monkeypatch.setenv("ENV_FILE_PATH", os.environ.get("ENV_FILE_PATH", ""))
+    env_file = stack / ".env"
+
+    e2e_conftest._setup_ts_sdk_integration(env_file, stack)
+
+    assert (stack / "callback-marks").is_dir()
+    assert _read_env(env_file)["CALLBACK_MARK_DIR"] == "/opt/airflow/callback-marks"
+
+
+def test_the_dag_processor_and_the_worker_write_the_callback_marks_to_the_host_folder():
+    services = yaml.safe_load(TS_COMPOSE_PATH.read_text())["services"]
+
+    for service in ("airflow-dag-processor", "airflow-worker"):
+        assert "./callback-marks:/opt/airflow/callback-marks" in services[service]["volumes"]
+
+
 def test_the_mock_llm_service_is_not_in_the_compose_file_other_modes_share():
     ts_services = yaml.safe_load(TS_COMPOSE_PATH.read_text())["services"]
     mock_llm_services = yaml.safe_load(MOCK_LLM_COMPOSE_PATH.read_text())["services"]
@@ -257,3 +280,35 @@ def test_the_tries_of_a_task_instance_are_listed_with_their_reasons():
     assert tries == [{"try_number": 1, "state_reason": "rate limited"}]
     assert request.call_args.kwargs["url"].endswith("/dags/some_dag/dagRuns/run_1/taskInstances/task_a/tries")
     assert request.call_args.kwargs["params"] == {"map_index": -1}
+
+
+def test_the_deadlines_of_a_run_are_read_from_the_ui_route():
+    body = {"deadlines": [{"alert_name": "sla", "callback_state": "success"}], "total_entries": 1}
+
+    with mock.patch("requests.request", autospec=True, return_value=_FakeResponse(body)) as request:
+        deadlines = _client().get_dag_run_deadlines("some_dag", "run_1")
+
+    assert deadlines == [{"alert_name": "sla", "callback_state": "success"}]
+    assert request.call_args.kwargs["url"].endswith("/ui/dags/some_dag/dagRuns/run_1/deadlines")
+
+
+def test_the_deadline_alerts_of_a_dag_are_read_from_the_ui_route():
+    body = {"deadline_alerts": [{"name": "sla", "interval": 5.0}], "total_entries": 1}
+
+    with mock.patch("requests.request", autospec=True, return_value=_FakeResponse(body)) as request:
+        alerts = _client().get_deadline_alerts("some_dag")
+
+    assert alerts == [{"name": "sla", "interval": 5.0}]
+    assert request.call_args.kwargs["url"].endswith("/ui/dags/some_dag/deadlineAlerts")
+
+
+def test_the_log_of_a_callback_is_read_from_the_ui_route():
+    body = {"content": [{"event": "callback: escalate"}]}
+
+    with mock.patch("requests.request", autospec=True, return_value=_FakeResponse(body)) as request:
+        log = _client().get_callback_logs("some_dag", "run_1", "callback-id")
+
+    assert log == body
+    assert request.call_args.kwargs["url"].endswith(
+        "/ui/dags/some_dag/dagRuns/run_1/callbacks/callback-id/logs"
+    )

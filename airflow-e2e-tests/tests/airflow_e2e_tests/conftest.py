@@ -102,6 +102,7 @@ class _E2ETestState:
     compose_instance: DockerCompose | None = None
     airflow_logs_path: Path | None = None
     airflow_dags_path: Path | None = None
+    callback_marks_path: Path | None = None
 
 
 def _is_image_present_locally(image: str) -> bool:
@@ -956,7 +957,8 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
     ``aws_default`` points at the moto server of ``moto.yml`` and ``pydanticai_default`` at the ``mock-llm``
     service of ``mock-llm.yml``. The NodeCoordinator runs the operators that no bundle declares, such as
     those of ``apache-airflow-providers-ts-amazon``, in the provider runner it finds in the example's
-    ``node_modules``.
+    ``node_modules``. The Dag processor and the worker write the callbacks example's marker files to
+    ``callback-marks``, which the host reads.
     """
     _build_ts_sdk_example_bundle(native=LANG_SDK_NATIVE_TOOLCHAIN, all_bundles=True)
 
@@ -967,6 +969,7 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
     # Deliberately no metadata sidecar: the coordinator must resolve the schema
     # version from the metadata airflow-ts-pack embedded in the bundle.
     stage_example_files(TS_SDK_EXAMPLE_PATH, tmp_dir)
+    (tmp_dir / "callback-marks").mkdir(exist_ok=True)
     provider_paths = _write_providers_mount_override(tmp_dir, TS_SDK_PROVIDERS)
 
     dag_bundle_config = _build_dag_bundle_config({"ts-task-handlers": "/opt/airflow/ts-bundles"})
@@ -1016,6 +1019,8 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
         "AIRFLOW__SENSORS__DEFAULT_TIMEOUT=300\n"
         # A task filters asset events by partition key pattern, which the REST API refuses until this is set.
         "AIRFLOW__API__REGEXP_QUERY_TIMEOUT=10\n"
+        # The callbacks example appends a line here for each callback that runs outside a task log.
+        "CALLBACK_MARK_DIR=/opt/airflow/callback-marks\n"
         "AIRFLOW_CONN_TYPESCRIPT_EXAMPLE_HTTP=http://user:pass@example.com/\n"
         "AIRFLOW_VAR_TYPESCRIPT_EXAMPLE_GREETING=greetings from e2e\n"
     )
@@ -1122,6 +1127,7 @@ def spin_up_airflow_environment(tmp_path_factory: pytest.TempPathFactory):
 
     _E2ETestState.airflow_logs_path = tmp_dir / "logs"
     _E2ETestState.airflow_dags_path = tmp_dir / "dags"
+    _E2ETestState.callback_marks_path = tmp_dir / "callback-marks"
 
     # openlineage sources its dags from the provider system tests (via _setup_openlineage_integration),
     # so it must not also load the stock e2e dags, since the harness triggers every dag it finds.
@@ -1278,6 +1284,12 @@ def airflow_logs_path():
 def airflow_dags_path():
     """Host path of the dags served to the stack."""
     return _E2ETestState.airflow_dags_path
+
+
+@pytest.fixture(scope="session")
+def airflow_callback_marks_path():
+    """Host path of the files the callbacks example writes from the Dag processor and the workers."""
+    return _E2ETestState.callback_marks_path
 
 
 def generate_test_report(results):

@@ -26,6 +26,9 @@
 # the bundle itself to parse it, so it gets the same bundle mount and node binary.
 # The API server reads Dag source from the database and needs neither.
 #
+# The callbacks example writes marker files to ./callback-marks from the Dag processor, which runs Dag
+# callbacks, and from the worker, which runs task and deadline callbacks. The test reads them on the host.
+#
 # The example's node_modules is mounted at /opt/airflow/node_modules, where node finds it from the
 # Dags folder and from ts-bundles. It holds the opendal module the bundles load, and it is the
 # node_modules_path of the provider runner. Its packages are symlinks into the workspace's
@@ -47,6 +50,7 @@ services:
       AIRFLOW__SCHEDULER__PARSING_CLEANUP_INTERVAL: '5'
     volumes:
       - ./ts-bundles:/opt/airflow/ts-bundles:ro
+      - ./callback-marks:/opt/airflow/callback-marks
       - nodejs-bin:/opt/nodejs:ro
       - ${TS_EXAMPLE_NODE_MODULES_PATH:-./node_modules}:/opt/airflow/node_modules:ro
       - ${TS_WORKSPACE_NODE_MODULES_PATH:-./node_modules}:/opt/node_modules:ro
@@ -57,6 +61,7 @@ services:
   airflow-worker:
     volumes:
       - ./ts-bundles:/opt/airflow/ts-bundles:ro
+      - ./callback-marks:/opt/airflow/callback-marks
       - nodejs-bin:/opt/nodejs:ro
       - ${TS_EXAMPLE_NODE_MODULES_PATH:-./node_modules}:/opt/airflow/node_modules:ro
       - ${TS_WORKSPACE_NODE_MODULES_PATH:-./node_modules}:/opt/node_modules:ro

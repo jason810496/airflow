@@ -107,6 +107,7 @@ These Dags are declared entirely in TypeScript:
 | `ts_watch_consumer`         | `src/features/assets.ts`             | A Dag that runs when the trigger of an asset watcher fires                             |
 | `ts_assets_invalid`         | `src/features/assets-invalid.ts`     | A timetable class that no plugin registers, so the Dag processor refuses the Dag       |
 | `ts_retry_policy`           | `src/features/retry-policy.ts`       | A Dag policy of SDK rules and a Python policy, which tasks keep, replace, or skip      |
+| `ts_callbacks*`             | `src/features/callbacks.ts`          | Dag, task, and deadline callbacks, as functions and as Python callbacks                |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -146,6 +147,14 @@ into your plugins folder too. It reads the Variables `retry_demo_flag` (`on`), `
 `retry_demo_secret_password`, which you create first. Its `llm_policy` task runs `LLMRetryPolicy` from the Common AI
 provider on the connection `pydanticai_default`. Most of its tasks fail on purpose, and `summary` runs after them.
 
+`ts_callbacks` names Python callbacks in `plugins/callbacks_plugin.py`, which also registers the deadline reference
+`EveryRun`, so copy that file into your plugins folder. `plugins/callbacks_listener.py` is a listener that logs the
+hooks it gets. Trigger `ts_callbacks` with `{"fail": true}` to fail `boom`. A Dag callback and a deadline callback run
+outside the task, so every callback also appends a line to `ts-callbacks.jsonl`, `py-callbacks.jsonl`, or
+`listener.jsonl` in `$CALLBACK_MARK_DIR` (default `/tmp`). Set it where the Dag processor and the workers run.
+`ts_callbacks_deadline` misses a 5 second alert, and `ts_callbacks_interrupt` kills its own supervisor, so Airflow fails
+the task. `ts_callbacks_overtime` has a success callback that outlasts `[core] task_success_overtime`.
+
 ## Python Dag with stub TaskHandler
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
@@ -166,6 +175,8 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `ts_assets_stub*`             | `dags/assets_stub.py`, `src/features/assets.ts`                         | Stub tasks that emit and read assets, and a Dag that runs on their event      |
 | `ts_retry_policy_stub`        | `dags/retry_policy_stub.py`, `src/features/retry-policy.ts`             | Stub tasks that retry by `retries` only, as a handler takes no policy         |
 | `ts_retry_policy_invalid`     | `dags/retry_policy_invalid.py`                                          | A stub task with its own `retry_policy`, so the Dag processor refuses it      |
+| `ts_callbacks_stub`           | `dags/callbacks_stub.py`, `src/features/callbacks.ts`                   | Stub tasks without callbacks, in a Dag with a Python failure callback         |
+| `ts_callbacks_invalid`        | `dags/callbacks_invalid.py`                                             | A stub task with its own callback, so the Dag processor refuses it            |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
