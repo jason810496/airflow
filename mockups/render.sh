@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
 registry="${AIRFLOW_REGISTRY:?set AIRFLOW_REGISTRY to <airflow checkout>/registry}"
 build="$here/.build"
-pages=(providers-list provider-amazon provider-go-helm)
+pages=(providers-list provider-amazon provider-ts-playwright)
 
 rm -rf "$build" && mkdir -p "$build"
 cp -r "$registry/src/css" "$build/css"

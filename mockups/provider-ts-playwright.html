@@ -1,0 +1,97 @@
+<!-- title: Playwright 1.0.0 | main: provider-detail-page -->
+<div class="container">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="#">Home</a> › <a href="#">Providers</a> › <a href="#">Playwright</a> › <span>1.0.0</span></nav>
+
+  <header class="card">
+    <div class="top">
+      <div class="logo"><span class="initial">P</span></div>
+      <div class="details">
+        <div class="title-row">
+          <h1>Playwright</h1>
+          <span class="lang-badge lang-typescript new-callout"><span class="lang-dot"></span>Implemented in TypeScript</span>
+          <span class="lifecycle-badge lifecycle-incubation">incubation</span>
+        </div>
+        <p class="package-name">@apache-airflow/providers-playwright</p>
+        <p class="description">Run Playwright browser scripts and test suites as tasks.</p>
+        <div class="available-in new-callout">
+          <span class="label">Use from:</span>
+          <span class="lang-chip">TypeScript Dag <small>native</small></span>
+          <span class="lang-chip">Python Dag <small>binding</small></span>
+          <span class="lang-chip">Go Dag <small>binding</small></span>
+          <span class="lang-chip">Java Dag <small>binding</small></span>
+        </div>
+      </div>
+    </div>
+    <div class="footer">
+      <div class="downloads"><div class="count">12K</div><div class="label">Monthly Downloads (npm)</div></div>
+      <div class="downloads"><div class="count">3</div><div class="label">Total Modules</div></div>
+      <div class="actions"><a href="#" class="btn-primary">View Docs</a><a href="#" class="btn-secondary">Source</a></div>
+    </div>
+  </header>
+
+  <section class="install card stacked new-callout">
+    <div class="lang-tabs">
+      <button class="lang-tab">TypeScript</button>
+      <button class="lang-tab active">Python</button>
+      <button class="lang-tab">Go</button>
+      <button class="lang-tab">Java</button>
+    </div>
+    <div class="row">
+      <span class="install-label">Install:</span>
+      <div class="command"><code>pip install apache-airflow-providers-ts-playwright==1.0.0</code></div>
+    </div>
+    <p class="install-note">The tasks run on the TypeScript runtime. Install the native package into the coordinator's <code>node_modules_path</code> on every worker that serves the TypeScript queue.</p>
+  </section>
+
+  <div class="modules-layout">
+    <aside class="modules-sidebar">
+      <div class="sidebar-section card">
+        <h3>Module Types</h3>
+        <nav class="category-nav">
+          <button class="category-btn"><span>Operators</span> <span class="count">2</span></button>
+          <button class="category-btn"><span>Hooks</span> <span class="count">1</span></button>
+        </nav>
+      </div>
+    </aside>
+    <section class="modules">
+      <div class="modules-header">
+        <h2>Modules</h2>
+        <div class="lang-tabs new-callout" style="margin:0">
+          <button class="lang-tab">TypeScript</button>
+          <button class="lang-tab active">Python</button>
+          <button class="lang-tab">Go</button>
+          <button class="lang-tab">Java</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="module card">
+          <div class="icon operator"><span>O</span></div>
+          <div class="content">
+            <h3>PlaywrightTestOperator</h3>
+            <p>Run a Playwright test suite against a site and fail the task on any failed test.</p>
+            <div class="import-row"><code class="path">from airflow.providers.ts.playwright.operators.test import PlaywrightTestOperator</code></div>
+            <div class="module-actions"><a href="#" class="docs-link">View Docs</a><a href="#" class="source-link">Source</a></div>
+          </div>
+        </div>
+        <div class="module card">
+          <div class="icon operator"><span>O</span></div>
+          <div class="content">
+            <h3>PlaywrightScriptOperator</h3>
+            <p>Run a browser script and push what it returns as the task result.</p>
+            <div class="import-row"><code class="path">from airflow.providers.ts.playwright.operators.script import PlaywrightScriptOperator</code></div>
+            <div class="module-actions"><a href="#" class="docs-link">View Docs</a><a href="#" class="source-link">Source</a></div>
+          </div>
+        </div>
+        <div class="module card">
+          <div class="icon hook"><span>H</span></div>
+          <div class="content">
+            <h3>PlaywrightHook</h3>
+            <p>Launch a browser with the settings of a Playwright connection.</p>
+            <p class="not-available">Hooks are used only from TypeScript tasks.</p>
+            <div class="module-actions"><a href="#" class="docs-link">View Docs</a><a href="#" class="source-link">Source</a></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
