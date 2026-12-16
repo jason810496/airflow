@@ -98,6 +98,7 @@ These Dags are declared entirely in TypeScript:
 | `ts_object_storage*`        | `src/features/object-storage.ts`     | Paths as XCom values, with reads and writes on local, memory, and S3 files             |
 | `ts_resumable`              | `src/features/resumable.ts`          | A retry that reconnects to a Glue job or an LLM job instead of submitting it again     |
 | `ts_sensors*`               | `src/features/sensors-deferral.ts`   | Sensors that poke or reschedule, back off, time out, or fail softly                    |
+| `ts_providers`              | `src/features/providers.ts`          | Python provider operators, and the TypeScript Amazon provider with its hook and sensor |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -119,6 +120,12 @@ pointing at a moto server, which must move a Glue job run one state per read, an
 `ts_sensors` waits for a Variable that its `arm_flag` task sets after 25 seconds. `ts_sensors_default_timeout` has a sensor
 with no `timeout`, so it fails at `[sensors] default_timeout`, which is 7 days unless you set it lower.
 
+`ts_providers` needs the connection `aws_default`, which points at an S3 and Redshift Data endpoint such as moto, and
+the connection `pydanticai_default`. Its `ts_*` tasks run the TypeScript Amazon provider, which reaches S3 through
+`opendal`. `ts_providers_python` runs the same provider from a Python Dag, so it also needs
+`apache-airflow-providers-ts-amazon` installed and the coordinator's `node_modules_path` set to the `node_modules`
+directory here. `ts_providers_python_unrouted` fails on purpose, because its task has no `queue`.
+
 ## Python Dag with stub TaskHandler
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
@@ -135,6 +142,7 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `ts_object_storage_stub`      | `dags/object_storage_stub.py`, `src/features/object-storage.ts`         | Stub tasks that exchange paths with Python tasks                              |
 | `ts_resumable_stub`           | `dags/resumable_stub.py`, `src/features/resumable.ts`                   | A stub task whose handler reconnects to a Glue job after a crash              |
 | `ts_sensors_stub`             | `dags/sensors_stub.py`, `src/features/sensors-deferral.ts`              | A stub task whose handler is a sensor, rescheduled until a Variable is `yes`  |
+| `ts_providers_python*`        | `dags/providers_python.py`                                              | Operators of the TypeScript Amazon provider, run by the provider runner       |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
