@@ -123,6 +123,15 @@ class AirflowClient:
         """Get a Dag's details: its params, owner links, allowed run types and other settings."""
         return self._make_request(method="GET", endpoint=f"dags/{dag_id}/details")
 
+    def get_dag_structure(self, dag_id: str):
+        """Get the nodes and edges the UI draws for a Dag, with the setup or teardown role of each task."""
+        return self._make_request(
+            method="GET",
+            endpoint="structure/structure_data",
+            base_url=f"http://{DOCKER_COMPOSE_HOST_PORT}/ui",
+            params={"dag_id": dag_id},
+        )
+
     def wait_for_dag(self, dag_id: str, timeout: int = 120, check_interval: int = 3):
         """Poll until *dag_id* is registered (parsed & serialized) and reachable via the API.
 
