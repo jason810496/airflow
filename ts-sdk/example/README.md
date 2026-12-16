@@ -99,6 +99,13 @@ These Dags are declared entirely in TypeScript:
 | `ts_resumable`              | `src/features/resumable.ts`          | A retry that reconnects to a Glue job or an LLM job instead of submitting it again     |
 | `ts_sensors*`               | `src/features/sensors-deferral.ts`   | Sensors that poke or reschedule, back off, time out, or fail softly                    |
 | `ts_providers`              | `src/features/providers.ts`          | Python provider operators, and the TypeScript Amazon provider with its hook and sensor |
+| `ts_sched_*`                | `src/features/assets.ts`             | Schedules as strings: a preset, a cron expression, `@once`, and `@continuous`          |
+| `ts_timetable_*`            | `src/features/assets.ts`             | One builder of `schedules` for each Dag, such as cron, delta, event dates, and assets  |
+| `ts_workday`                | `src/features/assets.ts`             | A timetable class that a plugin registers, with a duration, a date, and a map          |
+| `ts_assets_*`               | `src/features/assets.ts`             | Assets as inlets and outlets, events with extra and partition keys, and Dags on them   |
+| `ts_partition_*`            | `src/features/assets.ts`             | Partition mappers on a partitioned asset schedule                                      |
+| `ts_watch_consumer`         | `src/features/assets.ts`             | A Dag that runs when the trigger of an asset watcher fires                             |
+| `ts_assets_invalid`         | `src/features/assets-invalid.ts`     | A timetable class that no plugin registers, so the Dag processor refuses the Dag       |
 
 `typescript_native_example` triggers `typescript_example`, so set up the [Python Dags](#python-dag-with-stub-taskhandler) too.
 Set the `typescript_native_cadence` Variable to `weekly` to take the other branch of `dag.switch`.
@@ -126,6 +133,13 @@ the connection `pydanticai_default`. Its `ts_*` tasks run the TypeScript Amazon 
 `apache-airflow-providers-ts-amazon` installed and the coordinator's `node_modules_path` set to the `node_modules`
 directory here. `ts_providers_python_unrouted` fails on purpose, because its task has no `queue`.
 
+The `ts_workday` and `ts_partition_plugin` Dags use the plugins in `plugins/`: `ts_example_timetables.py` registers
+`WorkdayTimetable` and `ts_example_partition_mappers.py` registers `FiscalQuarterMapper`. Copy both into your plugins
+folder, so the Dag processor and the API server can load them. `ts_assets_filters` filters events by a partition key
+pattern, which needs `[api] regexp_query_timeout` above 0. `ts_watch_consumer` runs when the file
+`/tmp/airflow-assets/incoming.csv` exists, and the trigger deletes it, so unpause the Dag and run
+`touch /tmp/airflow-assets/incoming.csv` where the triggerer runs.
+
 ## Python Dag with stub TaskHandler
 
 These Dags are declared in Python, and their stub tasks are implemented in TypeScript:
@@ -143,6 +157,7 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | `ts_resumable_stub`           | `dags/resumable_stub.py`, `src/features/resumable.ts`                   | A stub task whose handler reconnects to a Glue job after a crash              |
 | `ts_sensors_stub`             | `dags/sensors_stub.py`, `src/features/sensors-deferral.ts`              | A stub task whose handler is a sensor, rescheduled until a Variable is `yes`  |
 | `ts_providers_python*`        | `dags/providers_python.py`                                              | Operators of the TypeScript Amazon provider, run by the provider runner       |
+| `ts_assets_stub*`             | `dags/assets_stub.py`, `src/features/assets.ts`                         | Stub tasks that emit and read assets, and a Dag that runs on their event      |
 
 Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:

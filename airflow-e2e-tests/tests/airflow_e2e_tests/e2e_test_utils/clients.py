@@ -329,6 +329,37 @@ class AirflowClient:
         lines = [line for line in response.text.splitlines() if line.strip()]
         return loads(lines[-1])
 
+    def _list_all(self, endpoint: str, key: str, **params) -> list[dict]:
+        """Collect every page of a list endpoint; *key* names the list in the response."""
+        limit = 100
+        items: list[dict] = []
+        while True:
+            resp = self._make_request(
+                method="GET", endpoint=endpoint, params={**params, "limit": limit, "offset": len(items)}
+            )
+            items.extend(resp[key])
+            if not resp[key] or len(items) >= resp["total_entries"]:
+                return items
+
+    def list_assets(self, **params) -> list[dict]:
+        """List the assets that match *params*, such as ``name_pattern``."""
+        return self._list_all("assets", "assets", **params)
+
+    def list_asset_events(self, **params) -> list[dict]:
+        """List the asset events that match *params*, such as ``source_run_id``, oldest first."""
+        return self._list_all("assets/events", "asset_events", order_by="timestamp", **params)
+
+    def create_asset_event(self, asset_id: int, partition_key: str | None = None, extra: dict | None = None):
+        """Record an asset event, as a call to the REST API does; it carries ``from_rest_api`` in its extra."""
+        body = {"asset_id": asset_id, "partition_key": partition_key, "extra": extra or {}}
+        return self._make_request(method="POST", endpoint="assets/events", json=body)
+
+    def get_upstream_asset_events(self, dag_id: str, run_id: str) -> list[dict]:
+        """List the asset events that triggered a Dag run."""
+        return self._make_request(
+            method="GET", endpoint=f"dags/{dag_id}/dagRuns/{run_id}/upstreamAssetEvents"
+        )["asset_events"]
+
     def list_import_errors(self) -> list[dict]:
         """List the Dag import errors, each with the file name and the stack trace."""
         errors: list[dict] = []
@@ -391,11 +422,12 @@ class AirflowClient:
             json={"chosen_options": chosen_options, "params_input": params_input or {}},
         )
 
-    def list_dag_runs(self, dag_id: str, limit: int = 100):
-        """List Dag runs for a given Dag."""
+    def list_dag_runs(self, dag_id: str, limit: int = 100, **params):
+        """List Dag runs for a given Dag; *params* are query filters such as ``order_by``."""
         return self._make_request(
             method="GET",
-            endpoint=f"dags/{dag_id}/dagRuns?limit={limit}",
+            endpoint=f"dags/{dag_id}/dagRuns",
+            params={"limit": limit, **params},
         )
 
     def get_task_logs(

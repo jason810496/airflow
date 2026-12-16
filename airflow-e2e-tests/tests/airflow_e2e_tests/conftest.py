@@ -1014,6 +1014,8 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
         # The coordinator gives the runtime this as the timeout of a sensor that sets none, so a stuck sensor
         # fails the run instead of waiting for the seven days of the default.
         "AIRFLOW__SENSORS__DEFAULT_TIMEOUT=300\n"
+        # A task filters asset events by partition key pattern, which the REST API refuses until this is set.
+        "AIRFLOW__API__REGEXP_QUERY_TIMEOUT=10\n"
         "AIRFLOW_CONN_TYPESCRIPT_EXAMPLE_HTTP=http://user:pass@example.com/\n"
         "AIRFLOW_VAR_TYPESCRIPT_EXAMPLE_GREETING=greetings from e2e\n"
     )

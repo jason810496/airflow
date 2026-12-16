@@ -153,6 +153,7 @@ def test_the_stack_runs_every_bundle_against_moto(tmp_path, monkeypatch):
     assert Path(env["TS_MOCK_LLM_SCRIPT_PATH"]).name == "mock-llm-job-server.mjs"
     assert "/opt/airflow-providers/ts-amazon" in env["_PIP_ADDITIONAL_REQUIREMENTS"].split()
     assert float(env["AIRFLOW__SENSORS__DEFAULT_TIMEOUT"]) > 0
+    assert float(env["AIRFLOW__API__REGEXP_QUERY_TIMEOUT"]) > 0
     assert (stack / "ts-bundles" / "assets.min.mjs").is_file()
 
 
@@ -206,3 +207,42 @@ def test_import_errors_are_listed_across_pages():
 
     assert [e["filename"] for e in errors] == ["a.py", "b.py", "c.py"]
     assert [call.kwargs["params"]["offset"] for call in request.call_args_list] == [0, 2]
+
+
+def test_asset_events_are_listed_across_pages_oldest_first():
+    pages = [
+        {"asset_events": [{"id": 1}, {"id": 2}], "total_entries": 3},
+        {"asset_events": [{"id": 3}], "total_entries": 3},
+    ]
+
+    responses = [_FakeResponse(page) for page in pages]
+    with mock.patch("requests.request", autospec=True, side_effect=responses) as request:
+        events = _client().list_asset_events(source_run_id="run_1")
+
+    assert [event["id"] for event in events] == [1, 2, 3]
+    first, second = (call.kwargs["params"] for call in request.call_args_list)
+    assert first == {"source_run_id": "run_1", "order_by": "timestamp", "limit": 100, "offset": 0}
+    assert second["offset"] == 2
+
+
+def test_an_asset_event_is_created_with_its_partition_key_and_extra():
+    with mock.patch("requests.request", autospec=True, return_value=_FakeResponse({"id": 7})) as request:
+        _client().create_asset_event(5, partition_key="2030-01-01T10", extra={"rows": 1})
+
+    assert request.call_args.kwargs["method"] == "POST"
+    assert request.call_args.kwargs["url"].endswith("/assets/events")
+    assert request.call_args.kwargs["json"] == {
+        "asset_id": 5,
+        "partition_key": "2030-01-01T10",
+        "extra": {"rows": 1},
+    }
+
+
+def test_dag_runs_are_listed_with_the_filters_given():
+    with mock.patch(
+        "requests.request", autospec=True, return_value=_FakeResponse({"dag_runs": []})
+    ) as request:
+        _client().list_dag_runs("some_dag", limit=10, order_by="-run_after")
+
+    assert request.call_args.kwargs["url"].endswith("/dags/some_dag/dagRuns")
+    assert request.call_args.kwargs["params"] == {"limit": 10, "order_by": "-run_after"}
