@@ -31,8 +31,11 @@ import {
 } from "../generated/dag-schema-fields.js";
 import { checkTaskAssets, hasAssetBrand } from "./assets.js";
 import { brand, DUPLICATE_COPY_HINT, hasBrand } from "./brand.js";
+import type { Callbacks } from "./callbacks.js";
 import type { JsonCompatible, JsonValue } from "./client-types.js";
+import { checkDagCallbacks, checkTaskCallbacks, isCallbackObject } from "./dag-callbacks.js";
 import { buildDagGraph } from "./dag-graph.js";
+import type { DeadlineAlert } from "./deadlines.js";
 import { errorMessage } from "./error-message.js";
 import type { UntilCallable } from "./loop.js";
 import { createLoopGate } from "./loop-gate.js";
@@ -110,8 +113,14 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   // place, so the recorded spec takes a copy. Freezing would not help:
   // Object.freeze does not stop setFullYear.
   if (value instanceof Date) return new Date(value.getTime());
-  // A Timetable, an asset and a retry policy are immutable, so they are recorded as they are.
-  if (hasTimetableBrand(value) || hasAssetBrand(value) || retryPolicyKind(value) !== undefined) {
+  // A Timetable, an asset, a retry policy and a callback or deadline reference are immutable, so
+  // they are recorded as they are.
+  if (
+    hasTimetableBrand(value) ||
+    hasAssetBrand(value) ||
+    retryPolicyKind(value) !== undefined ||
+    isCallbackObject(value)
+  ) {
     return value;
   }
   if (seen.has(value)) {
@@ -119,7 +128,10 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   }
   seen.add(value);
   if (Array.isArray(value)) {
-    return Object.freeze(value.map((element) => deepFreeze(element, describe, seen)));
+    const frozen = Object.freeze(value.map((element) => deepFreeze(element, describe, seen)));
+    // `seen` holds the objects above this one, so an object that appears twice is not a cycle.
+    seen.delete(value);
+    return frozen;
   }
   if (!isPlainRecord(value)) {
     // Passed through, this would be neither copied nor frozen, so the author
@@ -133,6 +145,7 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   for (const [key, nested] of Object.entries(value)) {
     copy[key] = deepFreeze(nested, describe, seen);
   }
+  seen.delete(value);
   return Object.freeze(copy);
 }
 
@@ -150,6 +163,12 @@ const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
   "allowedRunTypes",
   "rerunWithLatestVersion",
   "retryPolicy",
+  "executor",
+  "onSuccessCallback",
+  "onFailureCallback",
+  "deadline",
+  "callbackQueue",
+  "callbackExecutor",
 ]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
@@ -160,6 +179,11 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
   "params",
   "executorConfig",
   "retryPolicy",
+  "onExecuteCallback",
+  "onSuccessCallback",
+  "onFailureCallback",
+  "onRetryCallback",
+  "onSkippedCallback",
 ]);
 
 /**
@@ -174,7 +198,8 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
  * task of a native Dag runs on the same coordinator, so the queue that routes
  * them there belongs on the Dag rather than on each task. So are `params`,
  * `ownerLinks`, `accessControl`, `allowedRunTypes` and `rerunWithLatestVersion`,
- * which its schema types as objects or as nullable values, and `retryPolicy`, which is code.
+ * which its schema types as objects or as nullable values, and `retryPolicy`, which is code. The
+ * callbacks, `deadline`, `executor`, `callbackQueue` and `callbackExecutor` are hand-written too.
  */
 export interface DagSpec extends GeneratedDagFields {
   /**
@@ -220,6 +245,48 @@ export interface DagSpec extends GeneratedDagFields {
    * ```
    */
   readonly retryPolicy?: RetryPolicy;
+  /**
+   * The executor of the Dag's tasks, unless a task names its own. Airflow keeps it on each task, so
+   * `executor` on a {@link TaskSpec} wins for that task. A callback of the Dag falls back to it, as
+   * `callbackExecutor` does.
+   */
+  readonly executor?: string;
+  /**
+   * What runs when the Dag run succeeds: a function, a `callbackRef()`, or an array of them in the
+   * order they run. The functions run in the SDK runtime and the references in Python. A Dag with a
+   * function needs a `callbackQueue` or a `queue`, which must map to a coordinator.
+   *
+   * ```ts
+   * new Dag("daily_report", {
+   *   queue: "typescript",
+   *   onSuccessCallback: [notifyTeam, callbackRef("my_plugin.alerts.notify", { channel: "#ops" })],
+   * });
+   * ```
+   */
+  readonly onSuccessCallback?: Callbacks;
+  /** What runs when the Dag run fails. Takes what {@link DagSpec.onSuccessCallback} takes. */
+  readonly onFailureCallback?: Callbacks;
+  /**
+   * Alerts that call a callback when a Dag run is still running a set time after a reference. See
+   * {@link DeadlineAlert}.
+   *
+   * ```ts
+   * new Dag("daily_report", {
+   *   queue: "typescript",
+   *   deadline: [
+   *     { name: "sla", reference: deadlines.dagRunQueuedAt(), interval: 3600, callback: escalate },
+   *   ],
+   * });
+   * ```
+   */
+  readonly deadline?: readonly DeadlineAlert[];
+  /**
+   * The queue that Dag and deadline callbacks run on, which must map to a coordinator. Default:
+   * `queue`. A deadline alert's own `queue` wins for its callback.
+   */
+  readonly callbackQueue?: string;
+  /** The executor that Dag and deadline callbacks run on. Default: `executor`. */
+  readonly callbackExecutor?: string;
 }
 
 /**
@@ -266,6 +333,32 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
    * ```
    */
   readonly retryPolicy?: RetryPolicy | NoRetryPolicy;
+  /**
+   * What runs before the task function: a function, a `callbackRef()`, or an array of them. A
+   * callback that throws is logged and the task still runs. A `callbackRef()` takes no `executor`
+   * here.
+   */
+  readonly onExecuteCallback?: Callbacks;
+  /** What runs after the task succeeds. Takes what {@link TaskSpec.onExecuteCallback} takes. */
+  readonly onSuccessCallback?: Callbacks;
+  /**
+   * What runs after the task fails. The callback's `error` is the failure message. Takes what
+   * {@link TaskSpec.onExecuteCallback} takes.
+   *
+   * ```ts
+   * dag.task("load", load, {
+   *   onFailureCallback: [
+   *     pageTask,
+   *     callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", { to: "a@example.com" }),
+   *   ],
+   * });
+   * ```
+   */
+  readonly onFailureCallback?: Callbacks;
+  /** What runs when the task goes up for retry. Takes what {@link TaskSpec.onExecuteCallback} takes. */
+  readonly onRetryCallback?: Callbacks;
+  /** What runs when the task is skipped. Takes what {@link TaskSpec.onExecuteCallback} takes. */
+  readonly onSkippedCallback?: Callbacks;
 }
 
 // Carries a reference's return type without carrying a value. It is only declared, so there is no
@@ -1911,6 +2004,7 @@ export class Dag {
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     checkParams(`task "${taskId}" of Dag "${this.dagId}"`, spec["params"]);
     checkRetryPolicy(`Dag "${this.dagId}" task "${taskId}"`, spec["retryPolicy"], true);
+    checkTaskCallbacks(`Dag "${this.dagId}" task "${taskId}"`, spec);
     checkExecutorConfig(`task "${taskId}" of Dag "${this.dagId}"`, spec["executorConfig"]);
     checkTaskAssets(`task "${taskId}" of Dag "${this.dagId}"`, spec);
     return spec as TaskSpec;
@@ -2788,6 +2882,7 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
   checkParams(`Dag "${dagId}"`, value["params"]);
   checkRetryPolicy(`Dag "${dagId}"`, value["retryPolicy"], false);
+  checkDagCallbacks(`Dag "${dagId}"`, value);
   checkDagFields(`Dag "${dagId}"`, value);
   rejectRequiredParamOnSchedule(dagId, value);
 }

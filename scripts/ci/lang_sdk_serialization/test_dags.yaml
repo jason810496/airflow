@@ -63,6 +63,12 @@
 # - asset_watchers: an asset's `watchers` lists `{name, trigger: {classpath, kwargs}}`. `classpath` names
 #   the Python class of a trigger, and `kwargs` are the arguments of its constructor. A Dag that uses
 #   watchers also requires `assets`.
+# - callbacks: a callback key of a Dag or task `spec`, such as `on_failure_callback`, is `true` for a
+#   callback of that type, which each side builds as a function of its own, so that only the `has_on_*`
+#   flag is compared. A Dag `spec` may hold `deadline`, a list of alerts. An alert has an optional `name`,
+#   a `reference`, an `interval` and a `callback` of a `path` and its `kwargs`, which Python runs. The
+#   `reference` has a `kind` of `dag_run_logical_date`, `dag_run_queued_at`, `fixed_datetime` with its `at`,
+#   or `average_runtime` with its optional `max_runs` and `min_runs`.
 # - params: the `spec` of a Dag or a task may hold `params`, each a `value` or `required: true`, with an
 #   optional `description` and `schema` of JSON Schema keys. A task serializes the Dag's params with its
 #   own on top, and a Dag that is scheduled may not have a required one.
@@ -756,3 +762,44 @@ dags:
       - task_id: bare
         spec:
           executor_config: {}
+
+  # Dag and task callbacks, and the deadline alerts of a Dag with each reference. A Python callback of
+  # an alert is stored as a Python Dag stores it.
+  - dag_id: conformance_callbacks
+    requires: [callbacks]
+    spec:
+      schedule: "@once"
+      on_success_callback: true
+      on_failure_callback: true
+      deadline:
+        - name: sla
+          reference: {kind: dag_run_queued_at}
+          interval: !timedelta 3600
+          callback: {path: os.path.join, kwargs: {a: b}}
+        - reference: {kind: dag_run_logical_date}
+          interval: !timedelta 7200
+          callback: {path: os.path.join}
+        - reference: {kind: fixed_datetime, at: !datetime 2026-12-31T00:00:00+00:00}
+          interval: !timedelta 0
+          callback: {path: os.path.join, kwargs: {n: 1}}
+        - name: slow
+          reference: {kind: average_runtime, max_runs: 5, min_runs: 2}
+          interval: !timedelta 600
+          callback: {path: os.path.join}
+        - reference: {kind: average_runtime}
+          interval: !timedelta 60
+          callback: {path: os.path.join}
+    tasks:
+      - task_id: all_types
+        spec:
+          on_execute_callback: true
+          on_success_callback: true
+          on_failure_callback: true
+          on_retry_callback: true
+          on_skipped_callback: true
+      - task_id: one_type
+        upstream: [all_types]
+        spec:
+          on_failure_callback: true
+      - task_id: none
+        upstream: [one_type]

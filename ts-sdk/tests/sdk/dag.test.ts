@@ -376,6 +376,16 @@ describe("Dag", () => {
     );
   });
 
+  it("accepts an object that a spec holds twice, since that is not a cycle", () => {
+    const permissions = { DAGs: ["can_read"] };
+    const dag = new Dag("shared_dag", {
+      accessControl: { viewers: permissions, admins: permissions },
+    });
+
+    expect(dag.spec.accessControl).toEqual({ viewers: permissions, admins: permissions });
+    expect(dag.spec.accessControl?.["viewers"]).not.toBe(permissions);
+  });
+
   it("accepts the generated Dag and task fields", () => {
     const dag = new Dag("specced_dag", { schedule: "@daily", tags: ["etl"], catchup: false });
     dag.task("extract", async () => undefined, { retries: 2, retryDelay: 30 })();

@@ -83,11 +83,21 @@ FEATURES = frozenset(
         "retry_policy",
         "assets",
         "asset_watchers",
+        "callbacks",
     }
 )
 
 # Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
-DAG_KEYS_NOT_COMPARED = frozenset({"fileloc", "relative_fileloc", "_processor_dags_folder"})
+DAG_KEYS_NOT_COMPARED = frozenset(
+    {
+        "fileloc",
+        "relative_fileloc",
+        "_processor_dags_folder",
+        # Where a language SDK's callback functions run. The Python `DAG` class has no such field (ADR-0022).
+        "callback_queue",
+        "callback_executor",
+    }
+)
 
 # Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
 LOOP_GATE_TASK_TYPE = "LoopGateOperator"

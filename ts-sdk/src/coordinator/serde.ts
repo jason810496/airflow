@@ -41,6 +41,7 @@ import {
 } from "../generated/dag-schema-fields.js";
 import { encodeTaskAssets } from "../sdk/assets.js";
 import { DUPLICATE_COPY_HINT } from "../sdk/brand.js";
+import { DAG_CALLBACK_FIELDS, TASK_CALLBACK_FIELDS } from "../sdk/dag-callbacks.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { CRON_ALIASES, CRON_PRESETS, isCronExpression } from "../sdk/cron.js";
 import {
@@ -70,6 +71,12 @@ import type { Param, Params } from "../sdk/params.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 import { serializeSensorSettings } from "../sdk/sensor-settings.js";
 import { hasTimetableBrand, Timetable, timetableParseForm } from "../sdk/timetable.js";
+import {
+  callbackRoute,
+  hasCallbackFunction,
+  serializeCallbackFields,
+  serializeDeadline,
+} from "./serde-callbacks.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
 type SerializedValue = JsonValue;
@@ -166,24 +173,16 @@ interface FieldRules {
    * `OperatorSerialization._decorated_fields`.
    */
   readonly decorated: ReadonlySet<string>;
-  /** Fields never written, whatever the author set. */
-  readonly omitted: ReadonlySet<string>;
 }
 
 const DAG_FIELD_RULES: FieldRules = {
   fields: DAG_SCHEMA_FIELDS,
   decorated: new Set(["default_args", "access_control"]),
-  omitted: new Set(),
 };
 
 const TASK_FIELD_RULES: FieldRules = {
   fields: TASK_SCHEMA_FIELDS,
   decorated: new Set(["executor_config"]),
-  // Python drops both unless the operator names an email recipient
-  // (`OperatorSerialization._serialize_node`). A TypeScript task has no `email`
-  // field to name one, so writing them would describe a notification that can
-  // never be sent.
-  omitted: new Set(["email_on_failure", "email_on_retry"]),
 };
 
 /** Serialize one Dag to the `dag` object of a DagSerialization v3 payload. */
@@ -214,7 +213,7 @@ export function serializeDag(
         record,
         graph.downstreamTaskIds.get(taskId),
         inputs.get(taskId),
-        dag.spec.queue,
+        dag.spec,
         dag.spec.params,
         mappings.get(taskId),
         getEffectiveRetryPolicy(dag, taskId) !== undefined,
@@ -226,7 +225,7 @@ export function serializeDag(
     params: serializeParams(dag.spec.params, null),
     // Always written by Python's serializer, so a Dag without either still
     // round-trips to the same object.
-    deadline: null,
+    deadline: serializeDeadline(dag.spec),
     allowed_run_types: null,
   };
   // A field the Dag leaves unset stays out, including the ones Python reads from
@@ -234,7 +233,26 @@ export function serializeDag(
   // own config when it receives the Dag.
   applySchemaFields(data, dag.spec, DAG_FIELD_RULES, `Dag "${dag.dagId}"`);
   applyDagFields(data, dag.spec);
+  applyDagCallbacks(data, dag);
   return data;
+}
+
+/**
+ * Write the Dag's callbacks: the flags and Python callbacks of its own, and the queue and executor
+ * that its callback functions run on. A Dag with no callback function leaves the pair out, since
+ * nothing would read it.
+ */
+function applyDagCallbacks(data: Record<string, SerializedValue>, dag: Dag): void {
+  Object.assign(data, serializeCallbackFields(`Dag "${dag.dagId}"`, dag.spec, DAG_CALLBACK_FIELDS));
+  const hasFunction =
+    hasCallbackFunction(dag.spec, DAG_CALLBACK_FIELDS) ||
+    [...getDagTaskRecords(dag).values()].some((record) =>
+      hasCallbackFunction(record.spec, TASK_CALLBACK_FIELDS),
+    );
+  if (!hasFunction) return;
+  const { queue, executor } = callbackRoute(dag.spec);
+  if (queue !== undefined) data["callback_queue"] = queue;
+  if (executor !== undefined) data["callback_executor"] = executor;
 }
 
 /**
@@ -281,15 +299,21 @@ function applyDagFields(data: Record<string, SerializedValue>, spec: DagSpec): v
 }
 
 /**
- * The task's spec with the Dag's queue filled in, when the task named none.
+ * The task's spec with the Dag's queue and executor filled in, where the task named none.
  *
  * Merged before the fields are written rather than after, so a queue that
  * happens to equal the schema default is omitted the way any other defaulted
  * field is.
  */
-function withDagQueue(spec: object, dagQueue: string | undefined): object {
-  if (dagQueue === undefined || ("queue" in spec && spec.queue !== undefined)) return spec;
-  return { ...spec, queue: dagQueue };
+function withDagDefaults(
+  spec: object,
+  defaults: { readonly queue?: string | undefined; readonly executor?: string | undefined },
+): object {
+  const merged: Record<string, unknown> = { ...spec };
+  for (const key of ["queue", "executor"] as const) {
+    if (defaults[key] !== undefined && merged[key] === undefined) merged[key] = defaults[key];
+  }
+  return merged;
 }
 
 /** Serialize one task, with its downstream edges sorted for a stable payload. */
@@ -299,7 +323,7 @@ function serializeTask(
   record: TaskRecord,
   downstream: ReadonlySet<string> | undefined,
   inputs: RecordedInputs | undefined,
-  dagQueue: string | undefined,
+  dagSpec: DagSpec,
   dagParams: Params | undefined,
   mapping: MappingRecord | undefined,
   hasRetryPolicy: boolean,
@@ -362,13 +386,21 @@ function serializeTask(
   applySchemaFields(
     data,
     // A task that Python runs takes the default queue, since no coordinator serves its Python operator.
-    withDagQueue(record.spec, record.operator?.runsInPython ? undefined : dagQueue),
+    withDagDefaults(record.spec, {
+      queue: record.operator?.runsInPython ? undefined : dagSpec.queue,
+      executor: dagSpec.executor,
+    }),
     TASK_FIELD_RULES,
     label,
     partialKwargs,
   );
   // Python's serializer stores a flag in place of the policy, only for a task that has one.
   if (hasRetryPolicy) (partialKwargs ?? data)["has_retry_policy"] = true;
+  // A mapped task keeps the flags and the Python callbacks with its other settings.
+  Object.assign(
+    partialKwargs ?? data,
+    serializeCallbackFields(label, record.spec, TASK_CALLBACK_FIELDS),
+  );
   // Decorated as Python's `executor_config` is, and left out when empty.
   const { executorConfig } = record.spec;
   if (executorConfig !== undefined && Object.keys(executorConfig).length > 0) {
@@ -748,7 +780,7 @@ function applySchemaFields(
   for (const [name, field] of Object.entries(rules.fields)) {
     // A virtual field names a key the serializer derives rather than writes;
     // `schedule` becomes `timetable`.
-    if (field.virtual || rules.omitted.has(field.key)) continue;
+    if (field.virtual) continue;
     const value = values[name];
     // An empty list of assets is the schema's `[]` default, which Python's serializer omits.
     if (value === undefined || value === field.default) continue;

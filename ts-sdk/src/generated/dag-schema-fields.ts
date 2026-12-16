@@ -120,10 +120,6 @@ export interface GeneratedTaskFields {
   readonly doXcomPush?: boolean;
   /** Maps to the schema key `returns_dag_result` (schema default `false`). */
   readonly returnsDagResult?: boolean;
-  /** Maps to the schema key `email_on_failure` (schema default `true`). */
-  readonly emailOnFailure?: boolean;
-  /** Maps to the schema key `email_on_retry` (schema default `true`). */
-  readonly emailOnRetry?: boolean;
   /** Maps to the schema key `doc_md`. */
   readonly docMd?: string;
   /** Assets, aliases and references the task reads. */
@@ -214,8 +210,6 @@ export const TASK_SCHEMA_FIELDS = {
   executor: { key: "executor", type: "string" },
   doXcomPush: { key: "do_xcom_push", type: "boolean", default: true },
   returnsDagResult: { key: "returns_dag_result", type: "boolean", default: false },
-  emailOnFailure: { key: "email_on_failure", type: "boolean", default: true },
-  emailOnRetry: { key: "email_on_retry", type: "boolean", default: true },
   docMd: { key: "doc_md", type: "string" },
   inlets: { key: "inlets", type: "assets" },
   outlets: { key: "outlets", type: "assets" },

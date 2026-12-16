@@ -25,9 +25,19 @@ import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   AccessControl,
   ArgNameMap,
+  Callback,
+  CallbackContext,
+  CallbackFn,
+  Callbacks,
+  CallbackTaskInstance,
   ChainPolicy,
+  DeadlineAlert,
+  DeadlineInfo,
+  DeadlineReference,
   ErrorClass,
   NoRetryPolicy,
+  PythonAsyncCallbackRef,
+  PythonCallbackRef,
   PythonRetryPolicyRef,
   RetryContext,
   RetryPolicyFn,
@@ -1434,6 +1444,70 @@ describe("public API", () => {
       expect(name in sdk).toBe(false);
     }
     expect(dag.taskIds).toEqual(["opted_out"]);
+  });
+
+  it("exports the callback types at the root, and the builders under the python and deadlines subpaths", async () => {
+    const python = await import("../src/sdk/python.js");
+    const deadlines = await import("../src/sdk/deadlines.js");
+    const notify = python.callbackRef("my_plugin.alerts.notify", { channel: "#ops" });
+    const slack = python.asyncCallbackRef("my_plugin.alerts.slack");
+    const landed = python.deadlineReferenceRef("my_plugin.deadlines.Landed");
+    const escalate = (ctx: CallbackContext): void => void ctx.deadline;
+    const dag = new Dag("public_api_callbacks", {
+      queue: "typescript",
+      onSuccessCallback: [escalate, notify],
+      deadline: [
+        { reference: deadlines.dagRunQueuedAt(), interval: 60, callback: escalate },
+        { reference: landed, interval: 60, callback: slack },
+      ],
+    });
+    dag.task("load", async () => undefined, { onFailureCallback: notify });
+
+    expect(Object.keys(deadlines).sort()).toEqual([
+      "averageRuntime",
+      "dagRunLogicalDate",
+      "dagRunQueuedAt",
+      "fixedDatetime",
+    ]);
+    expectTypeOf(notify).toEqualTypeOf<PythonCallbackRef>();
+    expectTypeOf(slack).toEqualTypeOf<PythonAsyncCallbackRef>();
+    expectTypeOf(landed).toEqualTypeOf<DeadlineReference>();
+    expectTypeOf(
+      deadlines.fixedDatetime("2026-12-31T00:00:00Z"),
+    ).toEqualTypeOf<DeadlineReference>();
+    expectTypeOf<Callbacks>().toEqualTypeOf<Callback | readonly Callback[]>();
+    expectTypeOf<Callback>().toEqualTypeOf<CallbackFn | PythonCallbackRef>();
+    expectTypeOf<CallbackFn>().parameter(0).toEqualTypeOf<CallbackContext>();
+    expectTypeOf<CallbackContext["source"]>().toEqualTypeOf<"task" | "dag" | "deadline">();
+    expectTypeOf<CallbackContext["ti"]>().toEqualTypeOf<CallbackTaskInstance | null>();
+    expectTypeOf<CallbackContext["dagRun"]>().toEqualTypeOf<DagRun | null>();
+    expectTypeOf<CallbackTaskInstance["dagRun"]>().toEqualTypeOf<DagRun | null>();
+    expectTypeOf<DeadlineInfo>().toEqualTypeOf<{
+      readonly id: string;
+      readonly deadlineTime: Date;
+    }>();
+    expectTypeOf<DeadlineAlert["callback"]>().toEqualTypeOf<
+      CallbackFn | PythonCallbackRef | PythonAsyncCallbackRef
+    >();
+    expectTypeOf<DagSpec["deadline"]>().toEqualTypeOf<readonly DeadlineAlert[] | undefined>();
+    expectTypeOf<TaskSpec["onExecuteCallback"]>().toEqualTypeOf<Callbacks | undefined>();
+    // An async reference belongs in a deadline alert, so a callback field does not take one.
+    expectTypeOf<Callbacks>().not.toMatchTypeOf<PythonAsyncCallbackRef>();
+    // The email fields are gone, since a Lang SDK task has no email.
+    expectTypeOf<TaskSpec>().not.toHaveProperty("emailOnFailure");
+    expectTypeOf<TaskSpec>().not.toHaveProperty("emailOnRetry");
+    for (const name of [
+      "callbackRef",
+      "asyncCallbackRef",
+      "deadlineReferenceRef",
+      "dagRunQueuedAt",
+      "fixedDatetime",
+      "PythonCallbackRef",
+      "DeadlineReference",
+    ]) {
+      expect(name in sdk).toBe(false);
+    }
+    expect(dag.taskIds).toEqual(["load"]);
   });
 
   it("exports what task mapping needs", () => {

@@ -61,7 +61,7 @@ def main() -> int:
         "--sdk",
         "go",
         "--supports",
-        "all,-loops,-params,-extra_fields,-setup_teardown,-retry_policy,-assets,-asset_watchers",
+        "all,-loops,-params,-extra_fields,-setup_teardown,-retry_policy,-assets,-asset_watchers,-callbacks",
         "--",
         *SERIALIZER,
     ]

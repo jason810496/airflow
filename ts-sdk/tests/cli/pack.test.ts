@@ -42,6 +42,8 @@ const GOLDEN_BUNDLE = fileURLToPath(new URL("fixtures/bundle-v1.min.mjs", import
 const NOISY_ENTRY = fileURLToPath(new URL("fixtures/noisy-entry.ts", import.meta.url));
 const EMPTY_ENTRY = fileURLToPath(new URL("fixtures/empty-entry.ts", import.meta.url));
 const SDK_INDEX = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
+const SDK_SERDE = fileURLToPath(new URL("../../src/coordinator/serde.ts", import.meta.url));
+const SDK_DEADLINES = fileURLToPath(new URL("../../src/sdk/deadlines.ts", import.meta.url));
 const TS_SDK_DIR = fileURLToPath(new URL("../..", import.meta.url));
 const CLI_MAIN = path.join(TS_SDK_DIR, "src/cli/main.ts");
 
@@ -804,6 +806,35 @@ describe("runPack", () => {
       ["extractRows", "loadRows"],
     );
     expect(stderr()).toBe("");
+  });
+
+  it("keeps the name of a deadline callback function, through minification", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "deadline-entry.ts");
+    writeFileSync(
+      entry,
+      [
+        `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+        `import { serializeDag } from ${JSON.stringify(SDK_SERDE)};`,
+        `import { dagRunQueuedAt } from ${JSON.stringify(SDK_DEADLINES)};`,
+        "async function escalate() {}",
+        "const salesDag = new Dag('sales_dag', {",
+        "  queue: 'typescript',",
+        "  deadline: [{ reference: dagRunQueuedAt(), interval: 60, callback: escalate }],",
+        "});",
+        // The packed bundle reports the path it serialized as a task id, which the metadata lists.
+        "const alert = (serializeDag(salesDag, 'f', 'f')['deadline'] as any)[0];",
+        "salesDag.task(`path_${alert.callback.path}`, async () => undefined)();",
+        "await new Bundle(salesDag).serve();",
+      ].join("\n"),
+    );
+
+    await runPack([entry, "--outdir", outdir]);
+
+    expect(JSON.parse(readEmbeddedMetadata(path.join(outdir, "bundle.min.mjs")))).toHaveProperty(
+      "task_handlers.sales_dag.tasks",
+      ["path_escalate"],
+    );
   });
 
   it("fails the pack when a handler is anonymous and names no task", async () => {

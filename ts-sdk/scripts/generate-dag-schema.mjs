@@ -109,6 +109,10 @@ export const EXCLUDED_TASK_FIELDS = {
     "set by the serializer from the hand-written retryPolicy field, so an author cannot set the flag",
   map_index_template:
     "a Jinja template no other language renders; an instance sets its label with getClient().setRenderedMapIndex",
+  email_on_failure:
+    "a Lang SDK task has no email fields; a failure email is a callbackRef to a notifier such as SmtpNotifier",
+  email_on_retry:
+    "a Lang SDK task has no email fields; a retry email is a callbackRef to a notifier such as SmtpNotifier",
 };
 
 /**
@@ -235,7 +239,8 @@ export const UNEXPRESSIBLE_DAG_FIELDS = {
   allowed_run_types:
     "an anyOf the generator cannot narrow to one type; declared by hand in dag.ts, written by serde.ts",
   bundle_name: "an anyOf; the bundle a Dag ships in is chosen when packing",
-  deadline: "an anyOf; Dag-run deadlines, which the SDK does not model yet",
+  deadline:
+    "an anyOf; deadline alerts, declared by hand in dag.ts as DeadlineAlert, written by serde-callbacks.ts",
   default_args: "a dict of arbitrary shape",
   access_control:
     "a dict of arbitrary shape; declared by hand in dag.ts as AccessControl, written by serde.ts",

@@ -30,6 +30,8 @@ import { parse, type ScalarTag } from "yaml";
 
 import { serializeDag } from "../../src/coordinator/serde.js";
 import { finalizeDag } from "../../src/sdk/dag.js";
+import * as deadlines from "../../src/sdk/deadlines.js";
+import { callbackRef } from "../../src/sdk/python.js";
 import {
   DAG_SCHEMA_FIELDS,
   SERIALIZATION_VERSION,
@@ -109,11 +111,19 @@ const DAG_NAMES = new Map([
   ["access_control", "accessControl"],
   ["allowed_run_types", "allowedRunTypes"],
   ["rerun_with_latest_version", "rerunWithLatestVersion"],
+  ["on_success_callback", "onSuccessCallback"],
+  ["on_failure_callback", "onFailureCallback"],
+  ["deadline", "deadline"],
 ]);
 const TASK_NAMES = new Map([
   ...authoringNames(TASK_SCHEMA_FIELDS),
   ["params", "params"],
   ["executor_config", "executorConfig"],
+  ["on_execute_callback", "onExecuteCallback"],
+  ["on_success_callback", "onSuccessCallback"],
+  ["on_failure_callback", "onFailureCallback"],
+  ["on_retry_callback", "onRetryCallback"],
+  ["on_skipped_callback", "onSkippedCallback"],
 ]);
 // A group has no generated table: its options are the keys Python's TaskGroup takes.
 const GROUP_NAMES = new Map([
@@ -125,6 +135,10 @@ const GROUP_NAMES = new Map([
   ["ui_fgcolor", "uiFgColor"],
 ]);
 
+// A task of this SDK has no email fields. Python writes the flags only for a task with a recipient,
+// so leaving them out here matches Python's output for the cases that set them.
+const NO_EMAIL_FIELDS: ReadonlySet<string> = new Set(["email_on_failure", "email_on_retry"]);
+
 function toAuthoringSpec(
   spec: Readonly<Record<string, unknown>>,
   names: Map<string, string>,
@@ -132,11 +146,60 @@ function toAuthoringSpec(
 ): Record<string, unknown> {
   const authoring: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(spec)) {
+    if (names === TASK_NAMES && NO_EMAIL_FIELDS.has(key)) continue;
     const name = names.get(key);
     if (name === undefined) throw new Error(`${label}: "${key}" is not an authoring field`);
     authoring[name] = value;
   }
   return authoring;
+}
+
+interface AlertCase {
+  readonly name?: string;
+  readonly reference: { readonly kind: string; readonly [key: string]: unknown };
+  readonly interval: number;
+  readonly callback: { readonly path: string; readonly kwargs?: Record<string, never> };
+}
+
+function buildReference(reference: AlertCase["reference"]) {
+  switch (reference.kind) {
+    case "dag_run_logical_date":
+      return deadlines.dagRunLogicalDate();
+    case "dag_run_queued_at":
+      return deadlines.dagRunQueuedAt();
+    case "fixed_datetime":
+      return deadlines.fixedDatetime(reference["at"] as Date);
+    case "average_runtime":
+      return deadlines.averageRuntime({
+        ...(reference["max_runs"] !== undefined && { maxRuns: reference["max_runs"] as number }),
+        ...(reference["min_runs"] !== undefined && { minRuns: reference["min_runs"] as number }),
+      });
+    default:
+      throw new Error(`no deadline reference of kind "${reference.kind}"`);
+  }
+}
+
+// A callback key set to true is a function that does nothing, and a deadline alert runs a Python
+// callback. A Dag with a callback function needs a queue for it, which no task shares, so the
+// serialized tasks stay as Python writes them.
+function withCallbacks(spec: Record<string, unknown>, isDag: boolean): Record<string, unknown> {
+  const built = { ...spec };
+  for (const [key, value] of Object.entries(spec)) {
+    if (/^on[A-Za-z]+Callback$/.test(key) && value === true) built[key] = () => undefined;
+  }
+  if (spec["deadline"] !== undefined) {
+    built["deadline"] = (spec["deadline"] as AlertCase[]).map((alert) => ({
+      ...(alert.name !== undefined && { name: alert.name }),
+      reference: buildReference(alert.reference),
+      interval: alert.interval,
+      callback: callbackRef(alert.callback.path, alert.callback.kwargs),
+    }));
+  }
+  const hasFunction = ["onSuccessCallback", "onFailureCallback"].some(
+    (key) => typeof built[key] === "function",
+  );
+  if (isDag && hasFunction) built["callbackQueue"] = "conformance";
+  return built;
 }
 
 function qualifiedTaskId(task: TaskCase): string {
@@ -165,7 +228,7 @@ function isOutsideRead(
 function buildDag(dagCase: DagCase): Dag {
   const dag = new Dag(
     dagCase.dag_id,
-    toAuthoringSpec(dagCase.spec ?? {}, DAG_NAMES, dagCase.dag_id) as DagSpec,
+    withCallbacks(toAuthoringSpec(dagCase.spec ?? {}, DAG_NAMES, dagCase.dag_id), true) as DagSpec,
   );
   const loopGroupIds = new Set((dagCase.loops ?? []).map((loop) => loop.group));
   // A group id is fully qualified, so its parent is whatever comes before the last dot.
@@ -182,7 +245,7 @@ function buildDag(dagCase: DagCase): Dag {
   for (const task of dagCase.tasks) {
     const label = `${dagCase.dag_id}.${qualifiedTaskId(task)}`;
     const spec = {
-      ...toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label),
+      ...withCallbacks(toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label), false),
       ...(task.retry_policy === true && {
         retryPolicy: RetryPolicy.rules(RetryRule.otherwise(RetryDecision.default())),
       }),

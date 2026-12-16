@@ -703,8 +703,11 @@ describe("serializeDag", () => {
       }
     });
 
-    it("never writes the email flags, which have no recipient to reach", () => {
-      const task = taskVar(serializeWith({}, { emailOnFailure: false, emailOnRetry: false }));
+    it("takes no email fields, which no Lang SDK task has", () => {
+      expect(() =>
+        new Dag("d").task("t", async () => undefined, { emailOnFailure: false } as never),
+      ).toThrow('Unknown option "emailOnFailure"');
+      const task = taskVar(serializeWith({}));
       expect(task).not.toHaveProperty("email_on_failure");
       expect(task).not.toHaveProperty("email_on_retry");
     });

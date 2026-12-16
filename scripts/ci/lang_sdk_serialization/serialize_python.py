@@ -65,6 +65,8 @@ from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.parse import ResolveParseRequests, resolve
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
+from airflow.sdk.definitions.callback import SyncCallback
+from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
@@ -145,13 +147,43 @@ def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[s
     return resolved
 
 
+def noop_callback(context) -> None:
+    """Stand in for the callback function of a type that a case sets to ``true``."""
+
+
+def build_deadline_alert(entry: dict[str, Any]) -> DeadlineAlert:
+    """Build an alert of a case's ``deadline``, whose callback runs ``path`` in Python."""
+    reference = dict(entry["reference"])
+    match reference.pop("kind"):
+        case "dag_run_logical_date":
+            built = DeadlineReference.DAGRUN_LOGICAL_DATE
+        case "dag_run_queued_at":
+            built = DeadlineReference.DAGRUN_QUEUED_AT
+        case "fixed_datetime":
+            built = DeadlineReference.FIXED_DATETIME(reference["at"])
+        case "average_runtime":
+            built = DeadlineReference.AVERAGE_RUNTIME(
+                max_runs=reference.get("max_runs", 0), min_runs=reference.get("min_runs")
+            )
+    callback = SyncCallback(entry["callback"]["path"], entry["callback"].get("kwargs", {}))
+    return DeadlineAlert(
+        reference=built, interval=entry["interval"], callback=callback, name=entry.get("name")
+    )
+
+
 def build_spec(spec: dict[str, Any]) -> dict[str, Any]:
     """
     Build the keyword arguments of a case's ``spec``.
 
     ``params`` and ``access_control`` are written as test_dags.yaml has them, and become the types Python takes.
+    A callback key set to ``true`` becomes a function, and ``deadline`` becomes its alerts.
     """
     built = dict(spec)
+    for key, value in spec.items():
+        if key.startswith("on_") and key.endswith("_callback") and value is True:
+            built[key] = noop_callback
+    if "deadline" in spec:
+        built["deadline"] = [build_deadline_alert(entry) for entry in spec["deadline"]]
     if "params" in spec:
         built["params"] = {
             name: Param(

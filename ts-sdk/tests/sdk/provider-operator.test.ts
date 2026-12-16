@@ -90,6 +90,8 @@ function serialize(dag: Dag): Map<string, Json> {
   return new Map(tasks.map(({ __var }) => [__var["task_id"] as string, __var]));
 }
 
+const noopCallback = (): void => undefined;
+
 describe("a provider operator that Python implements", () => {
   it("serializes under the Python class path, as a stub that holds its arguments", () => {
     const dag = new Dag("d");
@@ -327,6 +329,11 @@ describe("a provider operator that Python implements", () => {
       ["doXcomPush", false],
       ["returnsDagResult", true],
       ["retryPolicy", RetryPolicy.rules(RetryRule.otherwise(RetryDecision.default()))],
+      ["onExecuteCallback", noopCallback],
+      ["onSuccessCallback", noopCallback],
+      ["onFailureCallback", noopCallback],
+      ["onRetryCallback", noopCallback],
+      ["onSkippedCallback", noopCallback],
     ] as const)("rejects %s, which the Python worker does not apply", (option, value) => {
       const dag = new Dag("d");
 

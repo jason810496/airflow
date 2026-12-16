@@ -99,7 +99,16 @@ export type ProviderOperator<TArgs extends object | void, TResult = unknown> =
 
 // A Python worker builds the operator from its arguments, and applies no other setting of the task.
 const PYTHON_PROVIDER_UNSUPPORTED_OPTIONS: UnsupportedOptions = {
-  names: ["doXcomPush", "returnsDagResult", "retryPolicy"],
+  names: [
+    "doXcomPush",
+    "returnsDagResult",
+    "retryPolicy",
+    "onExecuteCallback",
+    "onSuccessCallback",
+    "onFailureCallback",
+    "onRetryCallback",
+    "onSkippedCallback",
+  ],
   reason:
     "the Python worker builds the operator from its arguments and applies no other task setting",
 };
