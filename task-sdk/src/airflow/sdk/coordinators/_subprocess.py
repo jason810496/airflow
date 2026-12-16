@@ -67,6 +67,16 @@ from airflow.sdk.coordinators._params import resolve_task_params
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import CUT_SHORT_ERROR, ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.assets import NormalizeAssetUriCall
+from airflow.sdk.coordinators._sidecar.jobs.hooks import (
+    BeforeStopping,
+    OnStarting,
+    OnTaskInstanceFailed,
+    OnTaskInstanceRunning,
+    OnTaskInstanceSkipped,
+    OnTaskInstanceSuccess,
+    SidecarHookCall,
+    TaskInstanceHookCall,
+)
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_bindings
 from airflow.sdk.coordinators._sidecar.jobs.render import RenderedValues, RenderTemplateFieldsCall
 from airflow.sdk.coordinators._sidecar.jobs.retry_policy import SidecarEvaluateRetryPolicy
@@ -755,6 +765,12 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     _rendered_fields: dict[str, JsonValue] = attrs.field(factory=dict, init=False, repr=False)
     _retry_call: SidecarEvaluateRetryPolicy | None = attrs.field(default=None, init=False, repr=False)
     """The retry policy call that the Python sidecar has not answered yet."""
+    _task_started: TaskStarted | None = attrs.field(default=None, init=False, repr=False)
+    """What the runtime said its task is. Set once, by the TaskStarted of a Dag definition's runtime."""
+    _hook_calls: list[SidecarHookCall] = attrs.field(factory=list, init=False, repr=False)
+    """The listener hook calls that the Python sidecar has not answered yet, oldest first."""
+    _succeeded: SucceedTask | None = attrs.field(default=None, init=False, repr=False)
+    """The success that the runtime reported, which the success hook reads the outlet events from."""
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -897,19 +913,20 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._send_heartbeat_if_needed()
         return self._terminal_state != SERVER_TERMINATED
 
-    def _get_state_callback_type(self) -> str | None:
+    def _get_ending_state(self) -> TaskInstanceState | None:
         """
-        Return the callback type that runs for the state the task ends in, or None when none does.
+        Return the state that the task ends in when it runs the callbacks and listener hooks of one, or None.
 
-        The server's own stop runs none. A state that the runtime did not report has only the failure that
-        the supervisor reports for it: the runtime exited without one and nothing says it should retry.
+        The server's own stop runs none, and neither does a state that is not a final one for a callback, such
+        as a deferral. A state that the runtime did not report has only the failure that the supervisor
+        reports for it: the runtime exited without one and nothing says it should retry.
         """
         if self._terminal_state == SERVER_TERMINATED:
             return None
         state = self.final_state
         if not self._has_reported_state and state != TaskInstanceState.FAILED:
             return None
-        return STATE_CALLBACK_TYPES.get(state)
+        return TaskInstanceState(state) if state in STATE_CALLBACK_TYPES else None
 
     def _get_state_error(self) -> str | None:
         """Return the error of a failed or retried task, masked, or None when there is none."""
@@ -919,16 +936,22 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             error = f"The runtime exited with code {self._exit_code}"
         return None if error is None else str(redact(error))
 
-    def update_task_state_if_needed(self):
-        # The references run in what is left of task_success_overtime after the state report, as a Python
-        # task's callbacks do, and before the held state is reported, so a failure callback still sees a
-        # running task instance.
-        if (callback_type := self._get_state_callback_type()) is not None:
-            reported_at = self._task_end_time_monotonic or self._process_exit_monotonic or time.monotonic()
+    def _run_task_end(self) -> None:
+        """
+        Run what follows the runtime's exit, before the held state is reported.
+
+        It is the Python references of the state, then the listener hooks of the state and the hook before
+        stopping, in what is left of task_success_overtime after the state report, as a Python task's
+        ``finalize()`` runs them. A failure callback therefore still sees a running task instance.
+        """
+        reported_at = self._task_end_time_monotonic or self._process_exit_monotonic or time.monotonic()
+        window_end = reported_at + TASK_OVERTIME_THRESHOLD
+        state = self._get_ending_state()
+        if state is not None:
             self._run_task_references(
-                callback_type, deadline=reported_at + TASK_OVERTIME_THRESHOLD, error=self._get_state_error()
+                STATE_CALLBACK_TYPES[state], deadline=window_end, error=self._get_state_error()
             )
-        super().update_task_state_if_needed()
+        self._run_final_hooks(state, window_end)
 
     def _resolve_arg_bindings(
         self, ti: TaskInstance, ti_context: TIRunContext
@@ -1039,6 +1062,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _monitor_subprocess(self):
         try:
             super()._monitor_subprocess()
+            try:
+                # While the sidecar is up, and before ``wait()`` reports the held state.
+                self._run_task_end()
+            except Exception:
+                self.process_log.exception("Failed to run the end of the task")
         finally:
             # Before ``wait()`` closes the selector that the sidecar shares.
             self._sidecar_client.close()
@@ -1226,6 +1254,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     ) -> RequestResult:
         # A consumer would otherwise end up upstream_failed with no reason.
         if self._map_length_failure is None:
+            self._succeeded = msg
             return super()._handle_finished_task(msg, log, req_id)
         reason = f"Cannot map over the return value: {self._map_length_failure}"
         outcome: TaskState | RetryTask
@@ -1362,8 +1391,112 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _handle_task_started(
         self, msg: TaskStarted, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
-        """Accept the runtime's description of its task."""
+        """
+        Accept the runtime's description of its task, and start the task's listener hooks.
+
+        The hooks run in the Python sidecar while the task goes on, and a hook cannot fail the task. The
+        sidecar normalizes the declared assets as it builds the task, so the running hook always sees them
+        in the form that Python stores, whether or not the runtime sends ``NormalizeAssetUris``.
+        """
+        self._start_listener_hooks(msg)
         return OKResponse(ok=True), {}
+
+    def _start_listener_hooks(self, started: TaskStarted) -> None:
+        """
+        Fire ``on_starting`` and ``on_task_instance_running`` for a task of a Dag definition.
+
+        A Python Dag with a stub TaskHandler fires none. The supervisor never loads the listener plugins: the
+        Python sidecar does, and answers each hook at once when no listener is registered.
+        """
+        if not self._is_dag_definition:
+            self.process_log.debug("A stub TaskHandler fires no listener hook")
+            return
+        if self._task_started is not None:
+            self.process_log.warning("The runtime sent TaskStarted more than once; ignoring the later ones")
+            return
+        self._task_started = started
+        self._fire_hook(OnStarting)
+        self._fire_hook(OnTaskInstanceRunning)
+
+    def _fire_hook(self, call_type: type[SidecarHookCall], **fields: Any) -> None:
+        """
+        Queue a listener hook for the Python sidecar, without waiting for it.
+
+        The sidecar runs the hooks one at a time, in the order they are queued. This never raises, since no
+        hook can fail the task.
+        """
+        call: SidecarHookCall | None = None
+        try:
+            if issubclass(call_type, TaskInstanceHookCall):
+                fields = {
+                    "ti": self.ti,
+                    "ti_context": self._stored_ti_context,
+                    "start_date": self._render_start_date,
+                    "dag_rel_path": self._dag_rel_path or "",
+                    "started": self._task_started,
+                    **fields,
+                }
+            call = call_type(timeout_seconds=conf.getfloat("sdk", "sidecar_hook_timeout"), **fields)
+            self._hook_calls.append(call)
+            self._sidecar_client.call(call, lambda _: self._forget_hook(call))
+        except Exception:
+            self.process_log.exception("Failed to call a listener hook", hook=call_type.__name__)
+            if call is not None:
+                self._forget_hook(call)
+
+    def _forget_hook(self, call: SidecarHookCall) -> None:
+        with contextlib.suppress(ValueError):
+            self._hook_calls.remove(call)
+
+    def _run_final_hooks(self, state: TaskInstanceState | None, window_end: float) -> None:
+        """
+        Fire the hook of the final state and ``before_stopping``, then wait for every hook call to be answered.
+
+        The calls queue behind any that the Python sidecar has not run yet, so the listeners see the hooks in
+        the order that Python calls them. The wait ends at *window_end*, a monotonic time, when the server
+        stops the task, or once every call has an answer.
+        """
+        if self._task_started is None:
+            if self._is_dag_definition:
+                self.process_log.debug("The runtime sent no TaskStarted, so no listener hook fires")
+            return
+        if self._terminal_state == SERVER_TERMINATED:
+            return
+        if state is not None:
+            self._fire_state_hook(state)
+        self._fire_hook(BeforeStopping)
+        self._wait_for_hooks(window_end)
+
+    def _fire_state_hook(self, state: TaskInstanceState) -> None:
+        message = self._pending_terminal_state_msg or self._succeeded
+        end_date = getattr(message, "end_date", None) or datetime.now(tz=UTC)
+        match state:
+            case TaskInstanceState.SUCCESS:
+                outlet_events = (self._succeeded.outlet_events if self._succeeded else None) or []
+                self._fire_hook(OnTaskInstanceSuccess, end_date=end_date, outlet_events=outlet_events)
+            case TaskInstanceState.SKIPPED:
+                self._fire_hook(OnTaskInstanceSkipped, end_date=end_date)
+            case TaskInstanceState.FAILED | TaskInstanceState.UP_FOR_RETRY:
+                self._fire_hook(
+                    OnTaskInstanceFailed, state=state, end_date=end_date, error=self._get_state_error()
+                )
+
+    def _wait_for_hooks(self, deadline: float) -> None:
+        """Service the Python sidecar until its hook calls are answered, *deadline* passes or the task is stopped."""
+        while self._hook_calls and (left := deadline - time.monotonic()) > 0:
+            self._service_subprocess(max_wait_time=min(left, MIN_HEARTBEAT_INTERVAL))
+            self._sidecar_client.check_deadlines()
+            if not self._send_heartbeat_for_callbacks():
+                break
+        if not self._hook_calls:
+            return
+        self.process_log.warning(
+            "The listener hooks did not finish within the time left for the callbacks of the task; stopping them",
+            unanswered=[type(call).__name__ for call in self._hook_calls],
+        )
+        # Newest first, so that cancelling the running call does not start the queued ones in a new process.
+        for call in reversed(list(self._hook_calls)):
+            self._sidecar_client.cancel(call, CUT_SHORT_ERROR)
 
     def _call_asset_state_api(
         self, msg: _AssetStateRequest, log: FilteringBoundLogger, req_id: int

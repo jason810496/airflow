@@ -74,6 +74,15 @@ from airflow.sdk.coordinators._sidecar.jobs.assets import (
     NormalizeAssetUriCall,
     NormalizedUris,
 )
+from airflow.sdk.coordinators._sidecar.jobs.hooks import (
+    BeforeStopping,
+    HookDone,
+    OnStarting,
+    OnTaskInstanceFailed,
+    OnTaskInstanceRunning,
+    OnTaskInstanceSkipped,
+    OnTaskInstanceSuccess,
+)
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
 from airflow.sdk.coordinators._sidecar.jobs.render import (
     RenderedValues,
@@ -3650,6 +3659,7 @@ class TestPopenActivitySubprocessTaskStarted:
         )
         proc.ti = ti  # type: ignore[assignment]
         proc._open_sockets[proc.stdin] = "requests"
+        proc._sidecar_client = _HeldSidecar()  # type: ignore[assignment]
         yield proc
         proc.selector.close()
 
@@ -3661,6 +3671,369 @@ class TestPopenActivitySubprocessTaskStarted:
     def test_only_a_language_sdk_supervisor_takes_the_request(self):
         assert TaskStarted in _PopenActivitySubprocess._request_handlers
         assert TaskStarted not in ActivitySubprocess._request_handlers
+
+
+@attrs.define
+class _HeldSidecar:
+    """Keeps every call unanswered until a test answers it, and records the calls and the cancels."""
+
+    answer_on_check: int | None = None
+    calls: list[SidecarCall[Any]] = attrs.field(factory=list)
+    cancelled: list[tuple[str, str]] = attrs.field(factory=list)
+    checks: int = 0
+    _finishes: dict[int, Callable[[Any], None]] = attrs.field(factory=dict)
+
+    def call(self, call, finish):
+        self.calls.append(call)
+        self._finishes[id(call)] = finish
+
+    def answer_all(self):
+        finishes, self._finishes = list(self._finishes.values()), {}
+        for finish in finishes:
+            finish(HookDone())
+
+    def check_deadlines(self):
+        self.checks += 1
+        if self.checks == self.answer_on_check:
+            self.answer_all()
+
+    def cancel(self, call, error):
+        self.cancelled.append((type(call).__name__, error))
+        if (finish := self._finishes.pop(id(call), None)) is not None:
+            finish(HookDone())
+
+    def close(self):
+        pass
+
+
+class TestPopenActivitySubprocessListenerHooks:
+    """The supervisor has the Python sidecar call the listeners at the points where a task runner does."""
+
+    _STARTED = TaskStarted(
+        task_type="Task",
+        owner="bob",
+        dag=PlaceholderDag(owner="alice", timetable={"__type": "x", "__var": {}}),
+    )
+
+    @pytest.fixture
+    def make_proc(self, monkeypatch, make_ti_context):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(
+            *, is_dag_definition: bool = True, sidecar: Any = None
+        ) -> tuple[_PopenActivitySubprocess, _HeldSidecar]:
+            monkeypatch.setattr("airflow.sdk.coordinators._subprocess.MIN_HEARTBEAT_INTERVAL", 0.05)
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=MagicMock(spec=Client),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+                is_dag_definition=is_dag_definition,
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            proc._stored_ti_context = make_ti_context(dag_id=ti.dag_id, run_id=ti.run_id)
+            proc._render_start_date = datetime(2026, 12, 15, 10, tzinfo=UTC)
+            proc._dag_rel_path = "dags/tutorial.native"
+            held = sidecar if sidecar is not None else _HeldSidecar()
+            proc._sidecar_client = held  # type: ignore[assignment]
+            procs.append(proc)
+            return proc, held
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    def _start(self, proc: _PopenActivitySubprocess) -> None:
+        proc._handle_request(self._STARTED, log, 7)
+
+    def test_starts_with_on_starting_and_on_running_and_answers_at_once(self, make_proc):
+        proc, sidecar = make_proc()
+
+        self._start(proc)
+
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+        assert [type(call) for call in sidecar.calls] == [OnStarting, OnTaskInstanceRunning]
+        running = sidecar.calls[1]
+        assert isinstance(running, OnTaskInstanceRunning)
+        assert running.ti == proc.ti
+        assert running.ti_context == proc._stored_ti_context
+        assert running.start_date == proc._render_start_date
+        assert running.dag_rel_path == "dags/tutorial.native"
+        assert running.started == self._STARTED
+
+    @pytest.mark.parametrize(
+        ("config", "expected"),
+        [
+            pytest.param({("sdk", "sidecar_hook_timeout"): "2.5"}, 2.5, id="set"),
+            pytest.param({}, 5.0, id="default"),
+        ],
+    )
+    def test_gives_every_hook_the_timeout_from_the_config(self, make_proc, config, expected):
+        proc, sidecar = make_proc()
+
+        with conf_vars(config):
+            self._start(proc)
+
+        assert [call.timeout_seconds for call in sidecar.calls] == [expected, expected]
+
+    @pytest.mark.parametrize("timeout", ["0", "-1", "nan"])
+    def test_a_timeout_that_is_not_valid_fires_no_hook_and_leaves_the_task_alone(
+        self, make_proc, timeout, captured_logs
+    ):
+        proc, sidecar = make_proc()
+
+        with conf_vars({("sdk", "sidecar_hook_timeout"): timeout}):
+            self._start(proc)
+
+        assert sidecar.calls == []
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+        assert [log["hook"] for log in captured_logs if log["event"] == "Failed to call a listener hook"] == [
+            "OnStarting",
+            "OnTaskInstanceRunning",
+        ]
+
+    def test_a_sidecar_that_refuses_a_call_leaves_the_task_alone(self, make_proc, captured_logs):
+        class Refusing:
+            def call(self, call, finish):
+                raise RuntimeError("no sidecar")
+
+        proc, _ = make_proc(sidecar=Refusing())
+
+        self._start(proc)
+
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+        assert proc._hook_calls == []
+        assert any(log["event"] == "Failed to call a listener hook" for log in captured_logs)
+
+    def test_fires_nothing_for_a_stub_task_handler(self, make_proc):
+        proc, sidecar = make_proc(is_dag_definition=False)
+
+        self._start(proc)
+
+        assert sidecar.calls == []
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+
+    def test_never_loads_the_listener_plugins_in_the_supervisor(self, make_proc):
+        proc, sidecar = make_proc()
+        proc._terminal_state = TaskInstanceState.SUCCESS
+        proc._exit_code = 0
+
+        with patch("airflow.sdk.listener.get_listener_manager", autospec=True) as load:
+            self._start(proc)
+            proc._run_final_hooks(TaskInstanceState.SUCCESS, time.monotonic())
+
+        load.assert_not_called()
+        assert [type(call) for call in sidecar.calls] == [
+            OnStarting,
+            OnTaskInstanceRunning,
+            OnTaskInstanceSuccess,
+            BeforeStopping,
+        ]
+
+    def test_ignores_a_task_started_that_comes_again(self, make_proc, captured_logs):
+        proc, sidecar = make_proc()
+
+        self._start(proc)
+        self._start(proc)
+
+        assert [type(call) for call in sidecar.calls] == [OnStarting, OnTaskInstanceRunning]
+        assert any(
+            log["event"].startswith("The runtime sent TaskStarted more than once") for log in captured_logs
+        )
+
+    @pytest.mark.parametrize(
+        ("pending", "succeeded", "expected"),
+        [
+            pytest.param(
+                None,
+                SucceedTask(
+                    end_date=datetime(2026, 12, 15, 10, 5, tzinfo=UTC),
+                    outlet_events=[{"dest_asset_key": {"name": "a", "uri": "gs://b/a"}, "extra": {"n": 1}}],
+                ),
+                [OnTaskInstanceSuccess, BeforeStopping],
+                id="success",
+            ),
+            pytest.param(
+                TaskState(
+                    state=TaskInstanceState.FAILED,
+                    end_date=datetime(2026, 12, 15, 10, 5, tzinfo=UTC),
+                    error="no rows",
+                ),
+                None,
+                [OnTaskInstanceFailed, BeforeStopping],
+                id="failed",
+            ),
+            pytest.param(
+                RetryTask(end_date=datetime(2026, 12, 15, 10, 5, tzinfo=UTC), error="again"),
+                None,
+                [OnTaskInstanceFailed, BeforeStopping],
+                id="retry",
+            ),
+            pytest.param(
+                TaskState(
+                    state=TaskInstanceState.SKIPPED, end_date=datetime(2026, 12, 15, 10, 5, tzinfo=UTC)
+                ),
+                None,
+                [OnTaskInstanceSkipped, BeforeStopping],
+                id="skipped",
+            ),
+        ],
+    )
+    def test_fires_the_hook_of_the_final_state_then_before_stopping(
+        self, make_proc, pending, succeeded, expected
+    ):
+        proc, sidecar = make_proc()
+        self._start(proc)
+        sidecar.calls.clear()
+        proc._pending_terminal_state_msg = pending
+        proc._succeeded = succeeded
+        proc._terminal_state = (pending or succeeded).state
+        proc._exit_code = 0
+
+        proc._run_final_hooks(proc._get_ending_state(), time.monotonic())
+
+        assert [type(call) for call in sidecar.calls] == expected
+        assert getattr(sidecar.calls[0], "end_date") == datetime(2026, 12, 15, 10, 5, tzinfo=UTC)
+
+    @pytest.mark.enable_redact
+    def test_gives_the_success_hook_the_outlet_events_and_the_failed_hook_the_masked_error(self, make_proc):
+        _secrets_masker().add_mask("hunter2", None)
+        events = [{"dest_asset_key": {"name": "a", "uri": "gs://b/a"}, "extra": {"n": 1}}]
+        proc, sidecar = make_proc()
+        self._start(proc)
+        proc._succeeded = SucceedTask(end_date=datetime.now(tz=UTC), outlet_events=events)
+        proc._terminal_state = TaskInstanceState.SUCCESS
+        proc._exit_code = 0
+        proc._run_final_hooks(TaskInstanceState.SUCCESS, time.monotonic())
+        proc._succeeded = None
+        proc._pending_terminal_state_msg = TaskState(
+            state=TaskInstanceState.FAILED, end_date=datetime.now(tz=UTC), error="login hunter2 refused"
+        )
+        proc._terminal_state = TaskInstanceState.FAILED
+        proc._run_final_hooks(TaskInstanceState.FAILED, time.monotonic())
+
+        success = next(call for call in sidecar.calls if isinstance(call, OnTaskInstanceSuccess))
+        failed = next(call for call in sidecar.calls if isinstance(call, OnTaskInstanceFailed))
+        assert success.outlet_events == events
+        assert (failed.state, failed.error) == (TaskInstanceState.FAILED, "login *** refused")
+
+    def test_fires_only_before_stopping_for_a_task_that_has_not_ended(self, make_proc):
+        proc, sidecar = make_proc()
+        self._start(proc)
+        sidecar.calls.clear()
+
+        proc._run_final_hooks(None, time.monotonic())
+
+        assert [type(call) for call in sidecar.calls] == [BeforeStopping]
+
+    def test_fires_nothing_at_the_end_for_the_servers_own_stop(self, make_proc):
+        proc, sidecar = make_proc()
+        self._start(proc)
+        sidecar.calls.clear()
+        proc._terminal_state = SERVER_TERMINATED
+
+        proc._run_final_hooks(TaskInstanceState.FAILED, time.monotonic())
+
+        assert sidecar.calls == []
+
+    @pytest.mark.log_level(logging.DEBUG)
+    @pytest.mark.parametrize(
+        ("is_dag_definition", "logged"),
+        [
+            pytest.param(True, True, id="dag-definition"),
+            pytest.param(False, False, id="stub-task-handler"),
+        ],
+    )
+    def test_says_that_a_runtime_without_task_started_fires_no_hook(
+        self, make_proc, captured_logs, is_dag_definition, logged
+    ):
+        proc, sidecar = make_proc(is_dag_definition=is_dag_definition)
+
+        proc._run_final_hooks(TaskInstanceState.SUCCESS, time.monotonic())
+
+        assert sidecar.calls == []
+        assert (
+            any(
+                log["event"] == "The runtime sent no TaskStarted, so no listener hook fires"
+                for log in captured_logs
+            )
+            is logged
+        )
+
+    def test_does_not_say_it_for_a_runtime_that_sent_task_started(self, make_proc, captured_logs):
+        proc, _ = make_proc()
+        self._start(proc)
+
+        proc._run_final_hooks(TaskInstanceState.SUCCESS, time.monotonic())
+
+        assert not any(log["event"].startswith("The runtime sent no TaskStarted") for log in captured_logs)
+
+    def test_waits_until_every_hook_is_answered(self, make_proc):
+        proc, sidecar = make_proc(sidecar=_HeldSidecar(answer_on_check=2))
+        self._start(proc)
+
+        proc._wait_for_hooks(time.monotonic() + 30)
+
+        assert sidecar.checks == 2
+        assert sidecar.cancelled == []
+        assert proc._hook_calls == []
+
+    def test_cancels_the_unanswered_hooks_newest_first_at_the_deadline(self, make_proc, captured_logs):
+        proc, sidecar = make_proc()
+        self._start(proc)
+
+        proc._wait_for_hooks(time.monotonic() + 0.1)
+
+        assert sidecar.cancelled == [
+            ("OnTaskInstanceRunning", CUT_SHORT_ERROR),
+            ("OnStarting", CUT_SHORT_ERROR),
+        ]
+        assert proc._hook_calls == []
+        [warning] = [
+            log for log in captured_logs if log["event"].startswith("The listener hooks did not finish")
+        ]
+        assert warning["unanswered"] == ["OnStarting", "OnTaskInstanceRunning"]
+
+    def test_stops_waiting_once_the_server_stopped_the_task(self, make_proc):
+        proc, sidecar = make_proc()
+        self._start(proc)
+
+        started = time.monotonic()
+        with patch.object(
+            _PopenActivitySubprocess, "_send_heartbeat_for_callbacks", autospec=True, return_value=False
+        ):
+            proc._wait_for_hooks(started + 30)
+
+        assert time.monotonic() - started < 10
+        assert len(sidecar.cancelled) == 2
+
+    def test_keeps_the_task_heartbeating_while_it_waits(self, make_proc):
+        proc, _ = make_proc()
+        self._start(proc)
+
+        with patch.object(
+            _PopenActivitySubprocess, "_send_heartbeat_for_callbacks", autospec=True, return_value=True
+        ) as heartbeats:
+            proc._wait_for_hooks(time.monotonic() + 0.3)
+
+        heartbeats.assert_called()
+
+    def test_fires_a_hook_that_the_state_gives_no_hook_to_as_nothing(self, make_proc):
+        proc, sidecar = make_proc()
+        self._start(proc)
+        sidecar.calls.clear()
+
+        proc._fire_state_hook(TaskInstanceState.DEFERRED)
+
+        assert sidecar.calls == []
 
 
 def slow_down_policy() -> RetryPolicy:

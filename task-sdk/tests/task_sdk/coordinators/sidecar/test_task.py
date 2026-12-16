@@ -23,7 +23,15 @@ import pytest
 
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
-from airflow.sdk.coordinators._sidecar.jobs import assets, mapping, render, retry_policy, state_store, xcom
+from airflow.sdk.coordinators._sidecar.jobs import (
+    assets,
+    hooks,
+    mapping,
+    render,
+    retry_policy,
+    state_store,
+    xcom,
+)
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -36,7 +44,7 @@ class _TaskXCom(BaseXCom):
     pass
 
 
-def test_the_task_sidecar_runs_the_xcom_mapping_render_asset_state_store_and_retry_policy_jobs():
+def test_the_task_sidecar_runs_the_xcom_mapping_render_asset_state_store_retry_policy_and_hook_jobs():
     assert dict(build_task_sidecar_app().handlers) == {
         **xcom.router.handlers,
         **mapping.router.handlers,
@@ -44,6 +52,7 @@ def test_the_task_sidecar_runs_the_xcom_mapping_render_asset_state_store_and_ret
         **assets.router.handlers,
         **state_store.router.handlers,
         **retry_policy.router.handlers,
+        **hooks.router.handlers,
     }
 
 

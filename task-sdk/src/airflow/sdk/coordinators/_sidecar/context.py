@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 import attrs
 
 if TYPE_CHECKING:
+    from airflow.sdk._shared.listeners.listener import ListenerManager
     from airflow.sdk.bases.xcom import BaseXCom
     from airflow.sdk.definitions.retry_policy import RetryPolicy
 
@@ -43,6 +44,9 @@ class SidecarContext:
     retry_policies: dict[tuple[str, str], RetryPolicy] = attrs.field(factory=dict)
     """The retry policies built so far, by the import path and the sorted JSON kwargs of their reference."""
 
+    listener_manager: ListenerManager | None = None
+    """The listeners that the hook job calls. A sidecar loads them on its first hook call, not at start."""
+
     def get_xcom(self) -> type[BaseXCom]:
         """
         Return the XCom backend of the task.
@@ -52,3 +56,11 @@ class SidecarContext:
         if self.xcom is None:
             raise RuntimeError("This Python sidecar has no XCom backend")
         return self.xcom
+
+    def get_listener_manager(self) -> ListenerManager:
+        """Return the listeners of the task, loading the listener plugins on the first call."""
+        if self.listener_manager is None:
+            from airflow.sdk.listener import get_listener_manager
+
+            self.listener_manager = get_listener_manager()
+        return self.listener_manager

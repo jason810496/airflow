@@ -2311,6 +2311,16 @@ sdk:
       type: float
       example: ~
       default: "60.0"
+    sidecar_hook_timeout:
+      description: |
+        Seconds that one listener hook of a language SDK task may run in the Python sidecar. A task in a Dag
+        that a language SDK defines fires the task instance hooks of the registered listeners there, since the
+        SDK has no listener API of its own. A hook that raises or runs longer is logged and stops, and the
+        task is not affected.
+      version_added: 3.5.0
+      type: float
+      example: ~
+      default: "5.0"
 api_auth:
   description: Settings relating to authentication on the Airflow APIs
   options:

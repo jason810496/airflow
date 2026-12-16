@@ -21,7 +21,15 @@ from __future__ import annotations
 
 from airflow.sdk.coordinators._sidecar.app import SidecarApp
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
-from airflow.sdk.coordinators._sidecar.jobs import assets, mapping, render, retry_policy, state_store, xcom
+from airflow.sdk.coordinators._sidecar.jobs import (
+    assets,
+    hooks,
+    mapping,
+    render,
+    retry_policy,
+    state_store,
+    xcom,
+)
 from airflow.sdk.coordinators._sidecar.process import serve
 
 
@@ -34,6 +42,7 @@ def build_task_sidecar_app() -> SidecarApp:
         assets.router,
         state_store.router,
         retry_policy.router,
+        hooks.router,
     )
 
 
