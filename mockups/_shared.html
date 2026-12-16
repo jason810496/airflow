@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en" class="js" style="color-scheme: light">
+<head>
+  <meta charset="utf-8">
+  <title>{{TITLE}} | Airflow Registry (mockup)</title>
+  <link rel="stylesheet" href="css/main.css">
+  <style>
+    /* New elements proposed by the AIP. Everything else is the Registry's own CSS. */
+    .lang-badge { display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .55rem; border-radius: 999px;
+      font-size: .72rem; font-weight: 600; letter-spacing: .02em; border: 1px solid transparent; white-space: nowrap; }
+    .lang-python { background: #e8f0fb; color: #2b5b9a; border-color: #c6d8f2; }
+    .lang-typescript { background: #e6f1fb; color: #1f5f99; border-color: #bcd6ef; }
+    .lang-go { background: #e3f6f8; color: #0f6b78; border-color: #b6e3e9; }
+    .lang-java { background: #fcefe3; color: #9a4f12; border-color: #f1d2b5; }
+    .lang-dot { width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; display: inline-block; }
+    .available-in { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .6rem; font-size: .8rem; }
+    .available-in .label { color: var(--color-text-muted, #6b7280); margin-right: .2rem; }
+    .lang-chip { padding: .1rem .5rem; border-radius: 6px; border: 1px solid var(--color-border, #e5e7eb); font-size: .75rem; }
+    .lang-chip small { opacity: .65; margin-left: .25rem; }
+    .lang-tabs { display: flex; gap: .25rem; margin-bottom: .6rem; }
+    .lang-tab { padding: .3rem .75rem; border-radius: 6px; font-size: .8rem; border: 1px solid var(--color-border, #e5e7eb);
+      background: transparent; color: inherit; cursor: pointer; }
+    .lang-tab.active { background: var(--color-cyan-500); border-color: var(--color-cyan-500); color: var(--color-navy-900); font-weight: 500; }
+    .install.stacked { display: block; }
+    .install.stacked .row { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    .install-note { margin: .6rem 0 0; font-size: .8rem; color: var(--color-text-muted, #6b7280); }
+    .new-callout { outline: 2px dashed #e5487a; outline-offset: 4px; border-radius: 10px; position: relative; }
+    .new-callout::after { content: "NEW"; position: absolute; top: -.7rem; right: .6rem; background: #e5487a; color: #fff;
+      font-size: .65rem; font-weight: 700; padding: .05rem .4rem; border-radius: 4px; letter-spacing: .05em; }
+    .module .not-available { font-size: .78rem; color: var(--color-text-muted, #6b7280); font-style: italic; }
+    .provider-card .langs { display: flex; gap: .3rem; flex-wrap: wrap; margin: .35rem 0 .2rem; }
+    .provider-card .langs .lang-chip { font-size: .68rem; padding: 0 .4rem; }
+  </style>
+</head>
+<body>
+  <header id="site-header">
+    <div class="container">
+      <a href="#">
+        <img class="logo-light" src="airflow_logo_light.svg" alt="Apache Airflow">
+        <span class="wordmark">Registry</span>
+      </a>
+      <nav>
+        <a href="#">Providers</a>
+        <a href="#">Durable Execution</a>
+        <a href="#">Stats</a>
+        <a href="#">Explore</a>
+        <a href="#">API Explorer</a>
+        <a href="#">Docs</a>
+      </nav>
+      <button id="search-trigger" class="search"><span>Search...</span><span class="kbd">⌘K</span></button>
+    </div>
+  </header>
+  <main id="main-content" class="{{MAIN_CLASS}}">
+{{BODY}}
+  </main>
+</body>
+</html>

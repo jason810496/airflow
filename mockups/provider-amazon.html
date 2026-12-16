@@ -1,0 +1,97 @@
+<!-- title: Amazon 9.42.0 | main: provider-detail-page -->
+<div class="container">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="#">Home</a> › <a href="#">Providers</a> › <a href="#">Amazon</a> › <span>9.42.0</span></nav>
+
+  <header class="card">
+    <div class="top">
+      <div class="logo"><span class="initial">A</span></div>
+      <div class="details">
+        <div class="title-row">
+          <h1>Amazon</h1>
+          <span class="lang-badge lang-python new-callout"><span class="lang-dot"></span>Implemented in Python</span>
+        </div>
+        <p class="package-name">apache-airflow-providers-amazon</p>
+        <p class="description">Amazon integration (including Amazon Web Services (AWS)).</p>
+        <div class="available-in new-callout">
+          <span class="label">Use from:</span>
+          <span class="lang-chip">Python Dag</span>
+          <span class="lang-chip">TypeScript Dag <small>binding</small></span>
+          <span class="lang-chip">Go Dag <small>binding</small></span>
+          <span class="lang-chip">Java Dag <small>binding</small></span>
+        </div>
+      </div>
+    </div>
+    <div class="footer">
+      <div class="downloads"><div class="count">4.1M</div><div class="label">Monthly Downloads</div></div>
+      <div class="downloads"><div class="count">312</div><div class="label">Total Modules</div></div>
+      <div class="actions"><a href="#" class="btn-primary">View Docs</a><a href="#" class="btn-secondary">Source</a></div>
+    </div>
+  </header>
+
+  <section class="install card stacked new-callout">
+    <div class="lang-tabs">
+      <button class="lang-tab">Python</button>
+      <button class="lang-tab active">TypeScript</button>
+      <button class="lang-tab">Go</button>
+      <button class="lang-tab">Java</button>
+    </div>
+    <div class="row">
+      <span class="install-label">Install:</span>
+      <div class="command"><code>npm install @apache-airflow/providers-python-amazon@9.42.0</code></div>
+    </div>
+    <p class="install-note">Add the binding to the Dag project. The tasks run on a Python worker, so the worker image needs <code>pip install apache-airflow-providers-amazon==9.42.0</code>.</p>
+  </section>
+
+  <div class="modules-layout">
+    <aside class="modules-sidebar">
+      <div class="sidebar-section card">
+        <h3>Module Types</h3>
+        <nav class="category-nav">
+          <button class="category-btn"><span>Operators</span> <span class="count">118</span></button>
+          <button class="category-btn"><span>Hooks</span> <span class="count">64</span></button>
+          <button class="category-btn"><span>Sensors</span> <span class="count">52</span></button>
+        </nav>
+      </div>
+    </aside>
+    <section class="modules">
+      <div class="modules-header">
+        <h2>Modules</h2>
+        <div class="lang-tabs new-callout" style="margin:0">
+          <button class="lang-tab">Python</button>
+          <button class="lang-tab active">TypeScript</button>
+          <button class="lang-tab">Go</button>
+          <button class="lang-tab">Java</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="module card">
+          <div class="icon operator"><span>O</span></div>
+          <div class="content">
+            <h3>S3CreateObjectOperator</h3>
+            <p>Create a new object from data as string or bytes.</p>
+            <div class="import-row"><code class="path">import { S3CreateObjectOperator } from "@apache-airflow/providers-python-amazon/aws/operators/s3";</code></div>
+            <div class="module-actions"><a href="#" class="docs-link">View Docs</a><a href="#" class="source-link">Source</a></div>
+          </div>
+        </div>
+        <div class="module card">
+          <div class="icon operator"><span>O</span></div>
+          <div class="content">
+            <h3>S3ListOperator</h3>
+            <p>List all objects from the bucket with the given string prefix in name.</p>
+            <div class="import-row"><code class="path">import { S3ListOperator } from "@apache-airflow/providers-python-amazon/aws/operators/s3";</code></div>
+            <div class="module-actions"><a href="#" class="docs-link">View Docs</a><a href="#" class="source-link">Source</a></div>
+          </div>
+        </div>
+        <div class="module card">
+          <div class="icon hook"><span>H</span></div>
+          <div class="content">
+            <h3>S3Hook</h3>
+            <p>Interact with Amazon Simple Storage Service (S3).</p>
+            <p class="not-available">Hooks are used only from Python. A TypeScript task reads the same <code>aws</code> connection through a TypeScript hook.</p>
+            <div class="module-actions"><a href="#" class="docs-link">View Docs</a><a href="#" class="source-link">Source</a></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>

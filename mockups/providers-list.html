@@ -1,0 +1,107 @@
+<!-- title: Providers | main: providers-page -->
+<div class="container">
+  <header class="page-header">
+    <h1>Providers</h1>
+    <p>Browse official and community providers, in every language Airflow supports</p>
+  </header>
+
+  <div class="filters">
+    <div class="search-wrapper">
+      <svg class="search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+      <input id="provider-search" type="text" placeholder="Search providers..." aria-label="Search providers">
+    </div>
+    <div class="filter-group new-callout">
+      <label>Language:</label>
+      <div class="lifecycle-buttons" role="group">
+        <button class="lifecycle-btn active">All</button>
+        <button class="lifecycle-btn">Python</button>
+        <button class="lifecycle-btn">TypeScript</button>
+        <button class="lifecycle-btn">Go</button>
+        <button class="lifecycle-btn">Java</button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <label>Lifecycle:</label>
+      <div class="lifecycle-buttons" role="group">
+        <button class="lifecycle-btn active">All</button>
+        <button class="lifecycle-btn">Stable</button>
+        <button class="lifecycle-btn">Incubation</button>
+      </div>
+    </div>
+  </div>
+
+  <ul id="provider-grid" class="provider-grid">
+    <li class="provider-item">
+      <a href="#" class="provider-card">
+        <div class="logo"><span class="initial">A</span></div>
+        <div class="details">
+          <div class="title-row"><h3>Amazon</h3><span class="lang-badge lang-python"><span class="lang-dot"></span>Python</span></div>
+          <p class="package">apache-airflow-providers-amazon</p>
+          <div class="langs new-callout"><span class="lang-chip">Python</span><span class="lang-chip">TypeScript</span><span class="lang-chip">Go</span><span class="lang-chip">Java</span></div>
+          <p class="description">Amazon integration (including Amazon Web Services (AWS)).</p>
+          <div class="meta"><div class="downloads"><span>4.1M/mo</span></div></div>
+        </div>
+      </a>
+    </li>
+    <li class="provider-item">
+      <a href="#" class="provider-card">
+        <div class="logo"><span class="initial">H</span></div>
+        <div class="details">
+          <div class="title-row"><h3>Helm</h3><span class="lang-badge lang-go"><span class="lang-dot"></span>Go</span><span class="badge lifecycle-incubation">incubation</span></div>
+          <p class="package">github.com/apache/airflow/go-sdk/providers/helm</p>
+          <div class="langs"><span class="lang-chip">Go</span><span class="lang-chip">Python</span><span class="lang-chip">TypeScript</span><span class="lang-chip">Java</span></div>
+          <p class="description">Install, upgrade, test and roll back Helm releases with the Helm SDK.</p>
+          <div class="meta"><div class="downloads"><span>n/a</span></div></div>
+        </div>
+      </a>
+    </li>
+    <li class="provider-item">
+      <a href="#" class="provider-card">
+        <div class="logo"><span class="initial">P</span></div>
+        <div class="details">
+          <div class="title-row"><h3>Playwright</h3><span class="lang-badge lang-typescript"><span class="lang-dot"></span>TypeScript</span><span class="badge lifecycle-incubation">incubation</span></div>
+          <p class="package">@apache-airflow/providers-playwright</p>
+          <div class="langs"><span class="lang-chip">TypeScript</span><span class="lang-chip">Python</span><span class="lang-chip">Go</span><span class="lang-chip">Java</span></div>
+          <p class="description">Run Playwright browser scripts and test suites as tasks.</p>
+          <div class="meta"><div class="downloads"><span>12K/mo (npm)</span></div></div>
+        </div>
+      </a>
+    </li>
+    <li class="provider-item">
+      <a href="#" class="provider-card">
+        <div class="logo"><span class="initial">J</span></div>
+        <div class="details">
+          <div class="title-row"><h3>JDBC</h3><span class="lang-badge lang-java"><span class="lang-dot"></span>Java</span><span class="badge lifecycle-incubation">incubation</span></div>
+          <p class="package">org.apache.airflow:airflow-provider-jdbc</p>
+          <div class="langs"><span class="lang-chip">Java</span><span class="lang-chip">Python</span><span class="lang-chip">TypeScript</span><span class="lang-chip">Go</span></div>
+          <p class="description">Query any database with its vendor JDBC driver.</p>
+          <div class="meta"><div class="downloads"><span>n/a</span></div></div>
+        </div>
+      </a>
+    </li>
+    <li class="provider-item">
+      <a href="#" class="provider-card">
+        <div class="logo"><span class="initial">J</span></div>
+        <div class="details">
+          <div class="title-row"><h3>Java Database Connectivity (JDBC)</h3><span class="lang-badge lang-python"><span class="lang-dot"></span>Python</span></div>
+          <p class="package">apache-airflow-providers-jdbc</p>
+          <div class="langs"><span class="lang-chip">Python</span><span class="lang-chip">TypeScript</span><span class="lang-chip">Go</span><span class="lang-chip">Java</span></div>
+          <p class="description">Java Database Connectivity (JDBC) through JayDeBeApi.</p>
+          <div class="meta"><div class="downloads"><span>310K/mo</span></div></div>
+        </div>
+      </a>
+    </li>
+    <li class="provider-item">
+      <a href="#" class="provider-card">
+        <div class="logo"><span class="initial">C</span></div>
+        <div class="details">
+          <div class="title-row"><h3>Common AI</h3><span class="lang-badge lang-python"><span class="lang-dot"></span>Python</span></div>
+          <p class="package">apache-airflow-providers-common-ai</p>
+          <div class="langs"><span class="lang-chip">Python</span><span class="lang-chip">TypeScript</span><span class="lang-chip">Go</span><span class="lang-chip">Java</span></div>
+          <p class="description">LLM and agent operators built on pydantic-ai.</p>
+          <div class="meta"><div class="downloads"><span>95K/mo</span></div></div>
+        </div>
+      </a>
+    </li>
+  </ul>
+</div>
