@@ -86,6 +86,11 @@ const MAX_SECONDS = 86_400_000_000_000;
 const MIN_EPOCH_MS = -62_135_596_800_000;
 const MAX_EPOCH_MS = 253_402_300_799_999;
 
+/** Internal: whether `epochMs` is an instant Python's `datetime` can hold. */
+export function isPythonDatetimeInstant(epochMs: number): boolean {
+  return epochMs >= MIN_EPOCH_MS && epochMs <= MAX_EPOCH_MS;
+}
+
 /** A duration, as Python's `timedelta(days=..., hours=..., ...)` makes one. */
 export function timedelta(parts: TimedeltaParts): Timedelta {
   if (!isPlainRecord(parts)) {
@@ -196,7 +201,7 @@ function encodeValue(
 
 function encodeDate(date: Date, label: string, path: string): JsonValue {
   const time = date.getTime();
-  if (!(time >= MIN_EPOCH_MS && time <= MAX_EPOCH_MS)) {
+  if (!isPythonDatetimeInstant(time)) {
     throw new Error(
       `${label} argument ${path} is a Date Python cannot hold; use a valid Date from the year 1 to 9999`,
     );

@@ -671,11 +671,32 @@ describe("public API", () => {
     dag.task("producer", async () => undefined, { inlets: [raw], outlets: [orders, exports] });
 
     const schedules = await import("../src/sdk/schedules.js");
-    expect(Object.keys(schedules)).toEqual(["asset"]);
+    expect(Object.keys(schedules).sort()).toEqual([
+      "asset",
+      "assetAndTime",
+      "assetOrTime",
+      "continuous",
+      "cron",
+      "cronDataInterval",
+      "cronPartition",
+      "delta",
+      "deltaDataInterval",
+      "events",
+      "multipleCron",
+      "none",
+      "once",
+      "partitionedAtRuntime",
+    ]);
     expect(new Dag("asset_schedule", { schedule: schedules.asset(orders) }).dagId).toBe(
       "asset_schedule",
     );
-    expect("asset" in sdk).toBe(false);
+    for (const name of Object.keys(schedules)) expect(name in sdk).toBe(false);
+    expectTypeOf(schedules.cron("0 3 * * *", "UTC", { interval: 3600 })).toEqualTypeOf<Timetable>();
+    expectTypeOf(schedules.assetOrTime(orders, schedules.once())).toEqualTypeOf<Timetable>();
+    expect(() =>
+      // @ts-expect-error a cron string is not a Timetable.
+      schedules.assetOrTime(orders, "0 3 * * *"),
+    ).toThrow("use schedules.cron()");
   });
 
   it("exports AssetWatcher and timedelta, and leaves the Python references to the python subpath", async () => {

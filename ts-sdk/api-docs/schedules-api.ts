@@ -19,5 +19,27 @@
 
 /** @module Schedules */
 
-export { asset } from "../src/sdk/schedules.js";
-export type { AssetScheduleOptions } from "../src/sdk/schedules.js";
+export {
+  asset,
+  assetAndTime,
+  assetOrTime,
+  continuous,
+  cron,
+  cronDataInterval,
+  cronPartition,
+  delta,
+  deltaDataInterval,
+  events,
+  multipleCron,
+  none,
+  once,
+  partitionedAtRuntime,
+} from "../src/sdk/schedules.js";
+export type {
+  AssetScheduleOptions,
+  CronOptions,
+  CronPartitionOptions,
+  DeltaOptions,
+  EventsOptions,
+  RunImmediately,
+} from "../src/sdk/schedules.js";

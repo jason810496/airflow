@@ -42,6 +42,7 @@ import {
 import { encodeTaskAssets } from "../sdk/assets.js";
 import { DUPLICATE_COPY_HINT } from "../sdk/brand.js";
 import type { JsonValue } from "../sdk/client-types.js";
+import { CRON_ALIASES, CRON_PRESETS, isCronExpression } from "../sdk/cron.js";
 import {
   DOWNSTREAM_JOIN_SUFFIX,
   getAllIterationsRead,
@@ -710,53 +711,6 @@ function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
       `preset (${[...new Set([...CRON_PRESETS, ...CRON_ALIASES])].join(", ")}, @once, ` +
       "@continuous); a schedule the scheduler cannot parse would leave the Dag unschedulable",
   );
-}
-
-/** The presets Airflow expands to a cron expression, which includes `@quarterly` croniter lacks. */
-const CRON_PRESETS: ReadonlySet<string> = new Set([
-  "@hourly",
-  "@daily",
-  "@weekly",
-  "@monthly",
-  "@quarterly",
-  "@yearly",
-]);
-
-/** Aliases croniter accepts in any case, such as `@Daily`, which Airflow passes to it unexpanded. */
-const CRON_ALIASES: ReadonlySet<string> = new Set([
-  "@midnight",
-  "@hourly",
-  "@daily",
-  "@weekly",
-  "@monthly",
-  "@yearly",
-  "@annually",
-]);
-
-/**
- * One value in a cron field: a number, `*`, `?`, croniter's `L` and `W`
- * qualifiers, its random `R` with or without a range such as `R(0-29)`, or a
- * three-letter month or weekday name.
- */
-const CRON_VALUE = String.raw`(?:\d+[LW]?|[LW]\d+|[*?LWR]|R\(\d+-\d+\)|[A-Z]{3})`;
-
-/** One comma-separated item of a cron field: values joined by `-`, `/` or `#`. */
-const CRON_ITEM = new RegExp(`^${CRON_VALUE}(?:[-/#]${CRON_VALUE})*$`, "i");
-
-/**
- * Whether `expression` has the shape croniter accepts: five or six
- * space-separated fields of cron characters, or an `@` alias.
- *
- * A shape check, not a parse: croniter validates the ranges, and repeating that
- * here would be a second implementation to keep in step. What it does catch is
- * prose — `"every tuesday"` — which would otherwise be written into a Dag that
- * the scheduler then fails to build a timetable for.
- */
-function isCronExpression(expression: string): boolean {
-  if (CRON_PRESETS.has(expression) || CRON_ALIASES.has(expression.toLowerCase())) return true;
-  const fields = expression.trim().split(/\s+/);
-  if (fields.length !== 5 && fields.length !== 6) return false;
-  return fields.every((field) => field.split(",").every((item) => CRON_ITEM.test(item)));
 }
 
 /**

@@ -253,6 +253,22 @@ spelled in camelCase, and a misspelled one is a compile error:
 it out for a Dag that only runs when triggered. A cron schedule runs in UTC. Airflow builds the timetable as it
 does for a Python Dag, so ``[scheduler] create_cron_data_intervals`` applies to it.
 
+To read a cron expression in another timezone, or to use a timetable a string cannot name, pass a builder from
+``@apache-airflow/ts-sdk/schedules``:
+
+.. code-block:: typescript
+
+    import * as schedules from "@apache-airflow/ts-sdk/schedules";
+
+    const dag = new Dag("ts_report", {
+      schedule: schedules.cron("0 3 * * *", "Europe/Amsterdam", { interval: 3600 }),
+    });
+
+The builders are ``cron``, ``cronDataInterval``, ``multipleCron``, ``cronPartition``, ``delta``,
+``deltaDataInterval``, ``events``, ``once``, ``continuous``, ``none`` and ``partitionedAtRuntime``. Each builds
+the Airflow timetable of the same name and takes its options by their Python names in camel case. Durations are
+seconds. ``events`` takes ``Date`` values or ISO 8601 strings with an offset, and sorts them.
+
 Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
 each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
