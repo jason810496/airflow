@@ -54,6 +54,14 @@ describe("protocol decode", () => {
     expect(asMsgFromSupervisor(raw).type).toBe("DagFileParseRequest");
   });
 
+  it.each([
+    "TaskCallbackStartupDetails",
+    "DagCallbackStartupDetails",
+    "DeadlineCallbackStartupDetails",
+  ])("accepts %s", (type) => {
+    expect(asMsgFromSupervisor({ type, dag_id: "d", run_id: "r" }).type).toBe(type);
+  });
+
   it("rejects missing type", () => {
     expect(() => asMsgFromSupervisor({ ti: {} })).toThrow(/missing string 'type'/);
   });

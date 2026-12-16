@@ -105,7 +105,16 @@ export const XCOM_RETURN_KEY = "return_value";
 
 type XComTargetOpts = Pick<SetXComOpts, "key" | "dagId" | "runId" | "taskId" | "mapIndex">;
 
-function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
+/**
+ * The task instance a client acts for. A task's own {@link TaskContext} is one. A callback outside a
+ * task's own run names its Dag run and has no task, so it passes an empty `taskId` and reads XComs
+ * of the tasks it names.
+ */
+export interface ClientTarget {
+  readonly ti: Pick<TaskContext["ti"], "dagId" | "runId" | "taskId" | "mapIndex" | "tryNumber">;
+}
+
+function resolveXComTarget(opts: XComTargetOpts, ctx: ClientTarget) {
   // The supervisor never replies to a frame with a wrongly typed field, so the
   // task would hang instead of failing fast.
   const key = opts.key ?? XCOM_RETURN_KEY;
@@ -477,7 +486,7 @@ function retryDecisionFromWire(body: Record<string, unknown>): RetryDecision {
 
 export function createCoordinatorClient(
   comm: CommChannel,
-  ctx: TaskContext,
+  ctx: ClientTarget,
   tiId: string,
   logs: LogChannel | null = null,
   { returnsDagResult = false, assets }: CoordinatorClientOptions = {},

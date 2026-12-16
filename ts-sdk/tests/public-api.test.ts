@@ -128,6 +128,7 @@ import {
   BaseOperator,
   BaseSensor,
   Bundle,
+  CallbackClientError,
   ConnectionNotFoundError,
   Dag,
   defineProviderOperator,
@@ -871,6 +872,11 @@ describe("public API", () => {
     expect(connErr).toBeInstanceOf(Error);
     expect(connErr.name).toBe("ConnectionNotFoundError");
     expect(connErr.connId).toBe("missing_conn");
+
+    const callbackErr = new CallbackClientError("setXCom()");
+    expect(callbackErr).toBeInstanceOf(Error);
+    expect(callbackErr.name).toBe("CallbackClientError");
+    expect(callbackErr.call).toBe("setXCom()");
 
     const timeoutErr = new TaskTimeoutError(30);
     expect(timeoutErr).toBeInstanceOf(Error);

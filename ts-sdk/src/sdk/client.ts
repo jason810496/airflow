@@ -338,3 +338,18 @@ export class ConnectionNotFoundError extends Error {
     this.name = "ConnectionNotFoundError";
   }
 }
+
+/**
+ * Error thrown by a {@link TaskClient} call that a callback outside a task's own run cannot make.
+ * Such a callback, run for a Dag, an interrupted task or a missed deadline, can read Variables,
+ * Connections and XComs. It has no task instance to write for, so the rest of the client throws this.
+ */
+export class CallbackClientError extends Error {
+  constructor(public readonly call: string) {
+    super(
+      `${call} is not available in a callback that runs outside a task's own run. ` +
+        "Such a callback can read Variables, Connections and XComs",
+    );
+    this.name = "CallbackClientError";
+  }
+}

@@ -39,7 +39,11 @@ export {
   StorageError,
   StorageNotFoundError,
 } from "./sdk/storage.js";
-export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
+export {
+  CallbackClientError,
+  ConnectionNotFoundError,
+  VariableNotFoundError,
+} from "./sdk/client.js";
 export { FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "./sdk/retry.js";
 export { SensorTimeoutError } from "./sdk/signals.js";
 export { SkipError } from "./sdk/skip.js";

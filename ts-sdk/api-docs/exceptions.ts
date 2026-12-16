@@ -20,6 +20,7 @@
 /** @module Exceptions */
 
 export {
+  CallbackClientError,
   ConnectionNotFoundError,
   FailTaskError,
   NoStorageBackendError,

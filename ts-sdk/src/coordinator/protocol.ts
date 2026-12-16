@@ -26,13 +26,16 @@
 import type {
   AwaitInputTask,
   StartupDetails,
+  DagCallbackStartupDetails,
   DagFileParseRequest,
+  DeadlineCallbackStartupDetails,
   ErrorResponse,
   DagFileParsingResult,
   DeferTask,
   RescheduleTask,
   RetryTask,
   SucceedTask,
+  TaskCallbackStartupDetails,
   TaskState,
 } from "../generated/supervisor.js";
 
@@ -42,8 +45,11 @@ export { SUPERVISOR_API_VERSION } from "../generated/supervisor.js";
 
 export type {
   StartupDetails,
+  DagCallbackStartupDetails,
   DagFileParseRequest,
+  DeadlineCallbackStartupDetails,
   ErrorResponse,
+  TaskCallbackStartupDetails,
 } from "../generated/supervisor.js";
 
 // -------- Re-exports — runtime responses --------
@@ -119,10 +125,17 @@ type WithRequiredType<T extends { type?: unknown }> = Omit<T, "type"> & {
   type: NonNullable<T["type"]>;
 };
 
+/** The startup message of a run that executes callbacks outside a task's own run. */
+export type CallbackStartupDetails =
+  | WithRequiredType<TaskCallbackStartupDetails>
+  | WithRequiredType<DagCallbackStartupDetails>
+  | WithRequiredType<DeadlineCallbackStartupDetails>;
+
 export type MsgFromSupervisor =
   | WithRequiredType<StartupDetails>
   | WithRequiredType<DagFileParseRequest>
-  | WithRequiredType<ErrorResponse>;
+  | WithRequiredType<ErrorResponse>
+  | CallbackStartupDetails;
 
 // -------- Frames to supervisor --------
 
@@ -145,6 +158,9 @@ export function asMsgFromSupervisor(raw: unknown): MsgFromSupervisor {
     case "StartupDetails":
     case "DagFileParseRequest":
     case "ErrorResponse":
+    case "TaskCallbackStartupDetails":
+    case "DagCallbackStartupDetails":
+    case "DeadlineCallbackStartupDetails":
       return body as unknown as MsgFromSupervisor;
     default:
       throw new Error(`Unsupported supervisor message type: ${JSON.stringify(body.type)}`);

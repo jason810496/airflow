@@ -35,6 +35,8 @@
 //   3. Read the first frame from comm:
 //        - DagFileParseRequest → respond with DagFileParsingResult, exit
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
+//        - Task, Dag or DeadlineCallbackStartupDetails → run the callback functions, exit
+//          non-zero when one fails; no response is sent
 //
 import {
   createTaskAssets,
@@ -42,8 +44,10 @@ import {
   type DeclaredAssets,
   type TaskAssetsState,
 } from "./assets.js";
+import { runCallbackRequest } from "./callback-runner.js";
 import { createCoordinatorClient, parseFrameError } from "./client.js";
 import { CommChannel } from "./comm-channel.js";
+import { buildDagRun, toDate } from "./dag-run.js";
 import { LogChannel } from "./log-channel.js";
 import {
   AIRFLOW_METADATA_FLAG,
@@ -82,7 +86,7 @@ import { getProviderOperator } from "../sdk/operator-task.js";
 import type { ProviderRegistry } from "../provider/registry.js";
 import type { ProviderKwargs } from "./provider-args.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
-import type { DagRun, SensorRunState, TaskContext, TaskInstance, TaskScope } from "../sdk/task.js";
+import type { SensorRunState, TaskContext, TaskInstance, TaskScope } from "../sdk/task.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 
@@ -199,6 +203,7 @@ export async function startCoordinator(
   let runtimeAbort: RuntimeAbort | null = null;
   let timeout: ExecutionTimeout | null = null;
   let reported = false;
+  let callbackFailed = false;
 
   try {
     // Records emitted before the `--logs` socket connects are buffered and
@@ -267,8 +272,26 @@ export async function startCoordinator(
       } else if (response.type === "AwaitInputTask") {
         runtimeLogs.info("Task awaiting input", { task_id: body.ti.task_id });
       }
+    } else if (
+      body.type === "TaskCallbackStartupDetails" ||
+      body.type === "DagCallbackStartupDetails" ||
+      body.type === "DeadlineCallbackStartupDetails"
+    ) {
+      runtimeLogs.info("Received callback startup details", {
+        type: body.type,
+        dag_id: body.type === "TaskCallbackStartupDetails" ? body.ti.dag_id : body.dag_id,
+        bundle: body.bundle_info.name,
+      });
+      callbackFailed = !(await runCallbackRequest(
+        body,
+        bundle,
+        comm,
+        runtimeLogs,
+        logs.child("client"),
+        runtimeAbort.signal,
+      ));
     } else {
-      const errMsg = `First frame must be DagFileParseRequest or StartupDetails, got ${body.type}`;
+      const errMsg = `First frame must be DagFileParseRequest, StartupDetails or a callback request, got ${body.type}`;
       runtimeLogs.error("Unexpected first frame", { type: body.type });
       await sendSupervisorResponse(firstFrame.id, null, comm, runtimeLogs, {
         error: "protocol_error",
@@ -285,6 +308,8 @@ export async function startCoordinator(
       const exitProcess = opts.exitProcess ?? process.exit;
       exitProcess(reported ? 0 : 1);
     }
+    // A callback run reports through its exit code alone.
+    if (callbackFailed) (opts.exitProcess ?? process.exit)(1);
   }
 }
 
@@ -718,14 +743,6 @@ function responseType(body: unknown): string {
   return "unknown";
 }
 
-function toDate(value: string | null | undefined, logs: LogChannel): Date | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (!Number.isNaN(date.getTime())) return date;
-  logs.warning("Ignoring unparsable date-time in run context", { value });
-  return null;
-}
-
 /**
  * The param values the supervisor resolved. A param still marked `required` was not resolved, which
  * only an older supervisor leaves, so the task fails instead of running without a value it needs.
@@ -752,23 +769,7 @@ export function buildContext(
   assets: TaskAssetsState = createTaskAssets(details),
 ): TaskContext {
   const { ti_context: tiContext } = details;
-  const run = tiContext.dag_run;
-  const dagRun: DagRun = Object.freeze({
-    dagId: run.dag_id,
-    runId: run.run_id,
-    logicalDate: toDate(run.logical_date, logs),
-    dataIntervalStart: toDate(run.data_interval_start, logs),
-    dataIntervalEnd: toDate(run.data_interval_end, logs),
-    runAfter: new Date(run.run_after),
-    runType: run.run_type,
-    conf: (run.conf ?? {}) as DagRun["conf"],
-    startDate: toDate(run.start_date, logs),
-    clearNumber: run.clear_number ?? 0,
-    partitionKey: run.partition_key ?? null,
-    partitionDate: toDate(run.partition_date, logs),
-    triggeringUserName: run.triggering_user_name ?? null,
-    note: run.note ?? null,
-  });
+  const dagRun = buildDagRun(tiContext.dag_run, logs);
   const ti: TaskInstance = Object.freeze({
     taskId: details.ti.task_id,
     mapIndex: details.ti.map_index ?? -1,

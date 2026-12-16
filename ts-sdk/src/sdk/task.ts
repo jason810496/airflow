@@ -213,6 +213,23 @@ function scopeStorage(): AsyncLocalStorage<TaskScope> {
   return (holder[SCOPE_STORAGE] ??= new AsyncLocalStorage<TaskScope>());
 }
 
+// What the runtime puts in scope for a callback that runs outside a task's own run. It has a client
+// and no task, so `getContext()` and the other task readers throw there.
+const CALLBACK_STORAGE = Symbol.for("airflow.ts-sdk.callback-scope");
+
+function callbackStorage(): AsyncLocalStorage<TaskClient> {
+  const holder = globalThis as unknown as Record<symbol, AsyncLocalStorage<TaskClient> | undefined>;
+  return (holder[CALLBACK_STORAGE] ??= new AsyncLocalStorage<TaskClient>());
+}
+
+/**
+ * Internal: call `fn` with `client` as what `getClient()` returns, as the runtime does for a callback
+ * that has no task. Not re-exported from the package root.
+ */
+export function runInCallbackScope<T>(client: TaskClient, fn: () => T): T {
+  return callbackStorage().run(client, fn);
+}
+
 /**
  * Internal: call `fn` with `scope` in place, as the runtime does per task.
  *
@@ -232,6 +249,12 @@ type ScopeAccessor =
 export function getTaskScope(accessor: ScopeAccessor): TaskScope {
   const scope = scopeStorage().getStore();
   if (!scope) {
+    if (callbackStorage().getStore() !== undefined) {
+      throw new Error(
+        `${accessor}() is not available in a callback that runs outside a task's own run. ` +
+          "Read the CallbackContext the callback is given",
+      );
+    }
     throw new Error(
       `${accessor}() is only available inside a task handler. ` +
         "The scope is in place only for the duration of the handler call, so " +
@@ -320,10 +343,14 @@ export function getParams<TParams extends object = Readonly<Record<string, JsonV
  * but it runs after the task's terminal state has been reported and writes to
  * a finished task. Await everything a handler starts.
  *
- * @throws when called outside a task handler.
+ * A callback gets the same client. One that Airflow runs for a Dag, an interrupted task or a missed
+ * deadline has no task instance to write for, so it can read Variables, Connections and XComs, and
+ * any other call throws {@link Exceptions!CallbackClientError | CallbackClientError}.
+ *
+ * @throws when called outside a task handler or a callback.
  */
 export function getClient(): TaskClient {
-  return getTaskScope("getClient").client;
+  return callbackStorage().getStore() ?? getTaskScope("getClient").client;
 }
 
 /**
