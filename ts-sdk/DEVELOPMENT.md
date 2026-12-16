@@ -49,6 +49,11 @@ spec also generates the Python wrapper `providers/ts/amazon` at the repository r
 `python3 scripts/ci/lang_sdk_providers/generate_python_wrappers.py --spec ts-sdk/providers/amazon/operator-spec.json`
 from the repository root. Its `--check` mode and a unit test in `scripts/tests/ci/lang_sdk_providers` fail on drift.
 
+The Dags in `example/` import `storage` and the provider packages, which the example installs as
+`file:` copies. After `pnpm run build`, run `pnpm run build:packages` to build them, then
+`pnpm install` in `example` to refresh the copies. `pnpm run build:all` in `example` packs every
+example bundle.
+
 The committed lockfile and `pnpm-workspace.yaml` define the dependency security
 policy. Newly released dependency versions must age for 14 days before they
 can enter the lockfile, transitive dependencies cannot use Git or arbitrary

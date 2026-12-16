@@ -35,6 +35,7 @@
       "@apache-airflow/ts-sdk/python": ["./src/sdk/python.ts"],
       "@apache-airflow/ts-sdk/schedules": ["./src/sdk/schedules.ts"],
       "@apache-airflow/ts-sdk/hitl": ["./src/hitl/index.ts"],
+      "@apache-airflow/providers-amazon/*": ["./providers/amazon/src/*.ts"],
       "@apache-airflow/providers-python-amazon/*": ["./providers/python/amazon/src/*.ts"],
       "@apache-airflow/providers-python-common-ai/*": ["./providers/python/common-ai/src/*.ts"]
     },

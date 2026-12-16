@@ -45,6 +45,10 @@ export default defineConfig({
       "@apache-airflow/ts-sdk/schedules": fileURLToPath(
         new URL("./src/sdk/schedules.ts", import.meta.url),
       ),
+      // The TypeScript amazon provider, read from its sources like the SDK.
+      "@apache-airflow/providers-amazon": fileURLToPath(
+        new URL("./providers/amazon/src", import.meta.url),
+      ),
       // The generated Python provider bindings, read from their sources like the SDK.
       "@apache-airflow/providers-python-amazon": fileURLToPath(
         new URL("./providers/python/amazon/src", import.meta.url),

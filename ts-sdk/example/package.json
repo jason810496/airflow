@@ -8,12 +8,19 @@
     "build": "airflow-ts-pack src/main.ts --outdir dist",
     "typecheck": "tsc --noEmit",
     "build:hitl": "airflow-ts-pack src/hitl.ts --outfile dist/hitl.min.mjs",
-    "build:ai-approval": "airflow-ts-pack src/ai-approval.ts --outfile dist/ai-approval.min.mjs"
+    "build:ai-approval": "airflow-ts-pack src/ai-approval.ts --outfile dist/ai-approval.min.mjs",
+    "build:features": "node scripts/build-features.mjs",
+    "build:all": "pnpm run build && pnpm run build:hitl && pnpm run build:ai-approval && pnpm run build:features"
   },
   "dependencies": {
-    "@apache-airflow/ts-sdk": "file:.."
+    "@apache-airflow/providers-amazon": "file:../providers/amazon",
+    "@apache-airflow/providers-python-amazon": "file:../providers/python/amazon",
+    "@apache-airflow/providers-python-common-ai": "file:../providers/python/common-ai",
+    "@apache-airflow/ts-sdk": "file:..",
+    "@apache-airflow/ts-sdk-storage": "file:../storage"
   },
   "devDependencies": {
+    "@aws-sdk/client-glue": "^3.1181.0",
     "@types/node": "^26.1.2",
     "esbuild": "^0.28.2",
     "js-yaml": "^5.4.1",

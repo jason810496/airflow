@@ -25,19 +25,35 @@ Example Dags for the Apache Airflow TypeScript SDK. See the [TypeScript SDK guid
 
 ## Build
 
-Build the SDK, then the example bundles into `dist/`:
+Build the SDK and the packages the examples import, then the example bundles into `dist/`:
 
 ```bash
 cd ts-sdk
 pnpm install
 pnpm run build
+pnpm run build:packages
 
 cd example
 pnpm install
 pnpm run build               # dist/bundle.min.mjs
 pnpm run build:hitl          # dist/hitl.min.mjs
 pnpm run build:ai-approval   # dist/ai-approval.min.mjs
+pnpm run build:features      # dist/<feature>.min.mjs for each file in src/features
+pnpm run build:all           # every bundle above
 ```
+
+Pass feature names to pack only some of them, for example `pnpm run build:features assets callbacks`.
+
+## Layout
+
+| Path                        | Holds                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------- |
+| `src/*.ts`                  | The first examples: `main.ts`, `hitl.ts`, and `ai-approval.ts`                         |
+| `src/features/<feature>.ts` | One bundle per feature. A file registers its Dags and ends with `await bundle.serve()` |
+| `dags/`                     | Python Dag files with a stub TaskHandler, to copy into your Dags folder                |
+| `plugins/`                  | Python plugins that examples use, to copy into your plugins folder                     |
+
+Every file in `src/features` is packed. Start the name of a scratch file with `_` to leave it out.
 
 ## Configure Airflow
 
