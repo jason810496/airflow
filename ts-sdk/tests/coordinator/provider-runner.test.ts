@@ -389,10 +389,8 @@ describe("a task that no bundle declares", () => {
       { registry },
     );
 
-    expect(outcome.response).toMatchObject({
-      type: "RetryTask",
-      retry_reason: "service unavailable",
-    });
+    expect(outcome.response).toMatchObject({ type: "RetryTask" });
+    expect(outcome.response).not.toHaveProperty("retry_reason");
   });
 
   it("fails without a retry when no provider registers the class path, and says where to install it", async () => {

@@ -22,7 +22,7 @@
 
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { getArgNames } from "./arg-names.js";
-import { errorMessage, errorStack } from "./error-message.js";
+import { errorMessage } from "./error-message.js";
 import type { LoopDecision, UntilCallable } from "./loop.js";
 import {
   brandOperator,
@@ -80,7 +80,7 @@ async function executeLoopGate(
     try {
       args = await op.resolveArgs(getArgNames(until));
     } catch (err) {
-      return op.fail(errorMessage(err), {
+      return op.fail(err, {
         logEvent: "Cannot bind this task's call arguments",
       });
     }
@@ -90,8 +90,8 @@ async function executeLoopGate(
     } catch (err) {
       // A handler that destructured an argument under a name nothing folds to gets no error of its
       // own, so say what it was called with.
-      return op.fail(errorMessage(err), {
-        logFields: { stack: errorStack(err), bound_args: Object.keys(args) },
+      return op.fail(err, {
+        logFields: { bound_args: Object.keys(args) },
       });
     }
     try {

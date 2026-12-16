@@ -24,7 +24,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import { createExecutionTimeout } from "../../src/coordinator/execution-timeout.js";
 import {
-  buildFailureResponse,
   buildSucceedTask,
   runLifecycle,
   TaskOperator,
@@ -734,10 +733,10 @@ describe("runLifecycle", () => {
         },
       });
 
-      expect(await runLifecycle(host, new Seen(), { params, templateFields })).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "render failed",
-      });
+      const outcome = await runLifecycle(host, new Seen(), { params, templateFields });
+
+      expect(outcome).toMatchObject({ type: "RetryTask" });
+      expect(outcome).not.toHaveProperty("retry_reason");
     });
 
     it("fails the task when the supervisor leaves out a field it was asked to render", async () => {
@@ -1249,29 +1248,6 @@ describe("buildSucceedTask", () => {
   });
 });
 
-describe("buildFailureResponse", () => {
-  const details = (shouldRetry: boolean) =>
-    ({ ti_context: { should_retry: shouldRetry } }) as unknown as StartupDetails;
-
-  it("asks for a retry when Airflow allows one, with the reason cut to 500 characters", () => {
-    expect(buildFailureResponse(details(true), "x".repeat(600))).toMatchObject({
-      type: "RetryTask",
-      retry_reason: "x".repeat(500),
-    });
-  });
-
-  it("fails the task when it must not retry or has no tries left", () => {
-    expect(buildFailureResponse(details(true), "no", { retry: false })).toMatchObject({
-      type: "TaskState",
-      state: "failed",
-    });
-    expect(buildFailureResponse(details(false), "no")).toMatchObject({
-      type: "TaskState",
-      state: "failed",
-    });
-  });
-});
-
 describe("a task that ends before it has run to the end", () => {
   const SKIPPED = { type: "TaskState", state: "skipped" };
 
@@ -1410,10 +1386,8 @@ describe("a task that ends before it has run to the end", () => {
 
       const outcome = await runLifecycle(host, new Recording(calls));
 
-      expect(outcome).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Failed to resolve the task's arguments: no row at this index",
-      });
+      expect(outcome).toMatchObject({ type: "RetryTask" });
+      expect(outcome).not.toHaveProperty("retry_reason");
       expect(calls).toEqual([]);
       expect(error).toHaveBeenCalledWith(
         "Cannot bind this task's call arguments",

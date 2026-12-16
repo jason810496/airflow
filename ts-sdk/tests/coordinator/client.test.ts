@@ -771,6 +771,20 @@ describe("getTaskRescheduleStartDate", () => {
     ]);
   });
 
+  it("asks for the try it is given in place of the current one", async () => {
+    const ctx: TaskContext = { ...FAKE_CTX, ti: { ...FAKE_CTX.ti, tryNumber: 3 } };
+    const { client: c, sent } = recordingClient(
+      { type: "TaskRescheduleStartDate", start_date: null },
+      ctx,
+    );
+
+    await expect(c.getTaskRescheduleStartDate(2)).resolves.toBeNull();
+
+    expect(sent).toEqual([
+      { type: "GetTaskRescheduleStartDate", ti_id: FAKE_TI_ID, try_number: 2 },
+    ]);
+  });
+
   it("reads the msgpack timestamp the supervisor sends for a date-time", async () => {
     // msgspec encodes a datetime as the msgpack timestamp extension, which decodes to a Date.
     const frame = decodePayload(

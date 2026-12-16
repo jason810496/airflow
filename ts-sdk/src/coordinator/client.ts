@@ -279,10 +279,11 @@ export interface CoordinatorClient extends TaskClient {
   isDagPaused(dagId: string): Promise<boolean>;
 
   /**
-   * When the task instance first asked to be rescheduled, or `null` when it never has. Airflow also
-   * sends it with the task's run context, so this is the read for a run that lacks it.
+   * When the task instance first asked to be rescheduled in try `tryNumber`, which defaults to the
+   * current try, or `null` when it never has. Airflow also sends it with the task's run context, so
+   * this is the read for a run that lacks it.
    */
-  getTaskRescheduleStartDate(): Promise<Date | null>;
+  getTaskRescheduleStartDate(tryNumber?: number): Promise<Date | null>;
 
   /**
    * Write the Human-in-the-loop request of a task instance. Writing it again replaces the
@@ -842,11 +843,11 @@ export function createCoordinatorClient(
       return paused!;
     },
 
-    async getTaskRescheduleStartDate(): Promise<Date | null> {
+    async getTaskRescheduleStartDate(tryNumber?: number): Promise<Date | null> {
       const msg: GetTaskRescheduleStartDate = {
         type: "GetTaskRescheduleStartDate",
         ti_id: tiId,
-        try_number: ctx.ti.tryNumber,
+        try_number: tryNumber ?? ctx.ti.tryNumber,
       };
       return rpc(
         "GetTaskRescheduleStartDate",

@@ -24,10 +24,10 @@
 //
 // An operator class's template fields render once the arguments are bound, through the supervisor's
 // Python sidecar, so `preExecute` already sees the rendered values. An error in `render`,
-// `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry, and pushes
-// no XCom. A `SkipError` skips the task instead, and a `RescheduleSignal` ends the run so Airflow runs
-// the task again later, with no `postExecute` and no XCom. A result of `undefined` or `null` is not
-// pushed, as Python does not push `None`.
+// `preExecute`, `execute` or `postExecute` fails the task, or hands it back for retry, as the task's
+// retry policy decides, and pushes no XCom. A `SkipError` skips the task instead, and a
+// `RescheduleSignal` ends the run so Airflow runs the task again later, with no `postExecute` and no
+// XCom. A result of `undefined` or `null` is not pushed, as Python does not push `None`.
 //
 // A task that starts with a `next_method` fails before any step runs, without retry: only a
 // deferral sets one, and no task function or operator class here defers or resumes.
@@ -38,17 +38,13 @@
 import { foldArgName, resolveArgs, type BoundArgs } from "./arg-binding.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { ExecutionTimeout } from "./execution-timeout.js";
+import { handleFailure, type FailureHost } from "./failure.js";
 import type { LogChannel } from "./log-channel.js";
 import { ArgBindingFailure, type MappedTask } from "./mapped-args.js";
 import type { TaskAssetsState } from "./assets.js";
 import { decodeProviderKwargs, readDateTime, type ProviderKwargs } from "./provider-args.js";
-import type {
-  RuntimeRescheduleTask,
-  RuntimeRetryTask,
-  RuntimeSucceedTask,
-  RuntimeTaskState,
-  StartupDetails,
-} from "./protocol.js";
+import type { RuntimeSucceedTask, RuntimeTaskState, StartupDetails } from "./protocol.js";
+import { buildFailedState, buildRescheduleTask, type FailureOutcome } from "./retry-eval.js";
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { BaseOperator } from "../sdk/base-operator.js";
 import type { JsonValue } from "../sdk/client-types.js";
@@ -89,6 +85,8 @@ export interface LifecycleHost {
   readonly mapped?: MappedTask;
   /** The assets the task emits events for. Without it the task reports no outlets. */
   readonly assets?: TaskAssetsState;
+  /** What ends a failed task. Without it, no retry policy applies and the task's `retries` decide. */
+  readonly failure?: FailureHost;
 }
 
 export interface LifecycleOptions {
@@ -139,22 +137,15 @@ export function buildSucceedTask({
   };
 }
 
-type LifecycleOutcome =
-  RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState | RuntimeRescheduleTask;
+type LifecycleOutcome = RuntimeSucceedTask | FailureOutcome;
 
 /** The response that ends a task as skipped, which pushes no XCom. */
 function buildSkippedTask(): RuntimeTaskState {
   return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
 }
 
-/** The response that ends the run and has Airflow run the task again at `date`. */
-export function buildRescheduleTask(date: Date): RuntimeRescheduleTask {
-  return {
-    type: "RescheduleTask",
-    state: "up_for_reschedule",
-    reschedule_date: date.toISOString(),
-    end_date: new Date().toISOString(),
-  };
+function failureOf(host: LifecycleHost): FailureHost {
+  return host.failure ?? { details: host.details, logs: host.logs };
 }
 
 function runStep<T>(
@@ -265,7 +256,11 @@ async function runSteps(
       error: message,
       stack: errorStack(err instanceof ArgBindingFailure ? (err.cause ?? err) : err),
     });
-    return buildFailureResponse(details, message, { retry: outcome !== "fail_without_retry" });
+    return handleFailure(
+      failureOf(host),
+      err,
+      outcome === "fail_without_retry" ? { retry: false } : {},
+    );
   }
 
   try {
@@ -289,7 +284,7 @@ async function runSteps(
   } catch (err) {
     // An operator that destructured a bound argument under a name nothing folds to gets no error of
     // its own, so a failing task says what its call actually delivered.
-    return outcomeOfThrown(details, logs, err, { bound_args: bound.names });
+    return outcomeOfThrown(failureOf(host), err, { bound_args: bound.names });
   }
 }
 
@@ -385,7 +380,7 @@ export function cannotResume(
   details: StartupDetails,
   logs: LogChannel,
   nextMethod: string,
-): RuntimeRetryTask | RuntimeTaskState {
+): RuntimeTaskState {
   const nextKwargs = details.ti_context.next_kwargs;
   const message =
     nextMethod === TRIGGER_FAIL
@@ -396,20 +391,21 @@ export function cannotResume(
     next_method: nextMethod,
     error: message,
   });
-  return buildFailureResponse(details, message, { retry: false });
+  return buildFailedState();
 }
 
 /**
  * The response for an error a task's work ended with. A `RescheduleSignal` asks Airflow to run the
  * task again, a `SkipError` skips it, and a `SensorTimeoutError` fails it without retry. Any other
- * error fails the task, or hands it back for retry. None of the first three pushes an XCom.
+ * error fails the task, or hands it back for retry, as its retry policy decides. None of the first
+ * three pushes an XCom.
  */
-export function outcomeOfThrown(
-  details: StartupDetails,
-  logs: LogChannel,
+export async function outcomeOfThrown(
+  host: FailureHost,
   err: unknown,
   fields: Record<string, unknown> = {},
-): RuntimeRetryTask | RuntimeTaskState | RuntimeRescheduleTask {
+): Promise<LifecycleOutcome> {
+  const { details, logs } = host;
   const taskId = details.ti.task_id;
   if (err instanceof RescheduleSignal) {
     logs.info("Sensor not done, rescheduling", {
@@ -424,49 +420,22 @@ export function outcomeOfThrown(
   }
   if (err instanceof SensorTimeoutError) {
     logs.error("Sensor timed out", { task_id: taskId, error: err.message });
-    return buildFailureResponse(details, err.message, { retry: false });
+    return buildFailedState();
   }
-  return failTask(details, logs, err, fields);
+  return failTask(host, err, fields);
 }
 
 /** Log the error a task's work ended with, and build the response that fails the task. */
 export function failTask(
-  details: StartupDetails,
-  logs: LogChannel,
+  host: FailureHost,
   err: unknown,
   fields: Record<string, unknown> = {},
-): RuntimeRetryTask | RuntimeTaskState {
-  const message = errorMessage(err);
-  logs.error(err instanceof TaskTimeoutError ? "Task timed out" : "Task failed", {
-    task_id: details.ti.task_id,
-    error: message,
+): Promise<FailureOutcome> {
+  host.logs.error(err instanceof TaskTimeoutError ? "Task timed out" : "Task failed", {
+    task_id: host.details.ti.task_id,
+    error: errorMessage(err),
     stack: errorStack(err),
     ...fields,
   });
-  return buildFailureResponse(details, message);
-}
-
-/** The response that ends a failed task: retry when it has tries left, else failed. */
-export function buildFailureResponse(
-  details: StartupDetails,
-  message: string,
-  {
-    retry = true,
-    loopDecision,
-  }: { readonly retry?: boolean; readonly loopDecision?: LoopDecisionPayload } = {},
-): RuntimeRetryTask | RuntimeTaskState {
-  const endDate = new Date().toISOString();
-  if (retry && details.ti_context.should_retry) {
-    return {
-      type: "RetryTask",
-      end_date: endDate,
-      retry_reason: message.slice(0, 500),
-    };
-  }
-  return {
-    type: "TaskState",
-    state: "failed",
-    end_date: endDate,
-    ...(loopDecision !== undefined && { loop_decision: loopDecision }),
-  };
+  return handleFailure(host, err);
 }

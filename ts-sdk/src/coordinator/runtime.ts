@@ -74,13 +74,8 @@ import type { PokeFunction, ResolvedSensorSettings } from "../sdk/sensor-setting
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag, serializeDagForSupervisor } from "./serde.js";
 import type { MappedTask } from "./mapped-args.js";
-import {
-  buildFailureResponse,
-  outcomeOfThrown,
-  runLifecycle,
-  TaskOperator,
-  type LifecycleHost,
-} from "./lifecycle.js";
+import { handleFailure, retrySettingsOf, type FailureHost } from "./failure.js";
+import { outcomeOfThrown, runLifecycle, TaskOperator, type LifecycleHost } from "./lifecycle.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import type { OperatorContext, OperatorLifecycle, OperatorOutcome } from "../sdk/operator.js";
 import { getProviderOperator } from "../sdk/operator-task.js";
@@ -423,28 +418,28 @@ async function handleTask(
   registry?: ProviderRegistry,
 ): Promise<OperatorOutcome> {
   const ti = details.ti;
-  // How a task ends as a failure: log the reason, then report the task as failed (or for retry, if
-  // it has retries left). Each operator gets this, and the catches below use it for any error
-  // reading the Dag or an operator throws.
-  const fail = (
-    message: string,
-    options?: Parameters<OperatorContext["fail"]>[1],
-    stack?: string | null,
-  ) => {
+  // What ends a failed task. The task's retry policy needs its context, so a failure before that
+  // exists takes the standard logic.
+  let failureHost: FailureHost = { details, logs };
+  // How a task ends as a failure: log the reason, then report what its retry policy decides. Each
+  // operator gets this, and the catches below use it for any error reading the Dag or an operator
+  // throws.
+  const fail: OperatorContext["fail"] = (error, options) => {
     const { logEvent = "Task failed", logFields, ...ending } = options ?? {};
+    const thrown = typeof error === "string" ? new Error(error) : error;
     logs.error(logEvent, {
       ...logFields,
       task_id: ti.task_id,
-      error: message,
-      ...(stack !== undefined && { stack }),
+      error: errorMessage(thrown),
+      ...(typeof error !== "string" && { stack: errorStack(thrown) }),
     });
-    return buildFailureResponse(details, message, ending);
+    return handleFailure(failureHost, thrown, ending);
   };
   let task: BundleTask | ProvidedOperator | undefined;
   try {
     task = getBundleTask(bundle, ti.dag_id, ti.task_id);
   } catch (err) {
-    return fail(errorMessage(err), undefined, errorStack(err));
+    return fail(err);
   }
 
   if (!task) {
@@ -468,7 +463,7 @@ async function handleTask(
     try {
       task = await findProvidedOperator(details, registry);
     } catch (err) {
-      return fail(errorMessage(err), { retry: false }, errorStack(err));
+      return fail(err, { retry: false });
     }
   }
 
@@ -478,13 +473,15 @@ async function handleTask(
     assets = createTaskAssets(details, declaredAssets(task.dag, ti.task_id));
     ctx = buildContext(details, timeout.signal, logs, assets);
   } catch (err) {
-    return fail(errorMessage(err), undefined, errorStack(err));
+    return fail(err);
   }
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
     returnsDagResult: details.ti_context.returns_dag_result === true,
     assets,
   });
   assets.connect(client);
+  const settings = retrySettingsOf(task.dag, ti.task_id);
+  failureHost = { details, logs, ctx, client, ...(settings && { settings }) };
   const loop = details.ti_context.loop;
   const sensor: SensorRunState = {
     rescheduleCount: ctx.ti.taskRescheduleCount,
@@ -508,17 +505,17 @@ async function handleTask(
     timeout,
     doXcomPush,
     assets,
+    failure: failureHost,
     ...(mapped && { mapped }),
   };
   try {
     await assets.prepare();
   } catch (err) {
     if (err instanceof InactiveAssetsError) {
-      logs.error("Task has inactive assets", { task_id: ti.task_id, error: err.message });
       // Python fails this without a retry, since the asset stays inactive.
-      return buildFailureResponse(details, err.message, { retry: false });
+      return fail(err, { retry: false, logEvent: "Task has inactive assets" });
     }
-    return outcomeOfThrown(details, logs, err);
+    return outcomeOfThrown(failureHost, err);
   }
   if (task.kind === BundleTaskKind.HANDLER) {
     // A sensor's function is its poke, which the poke loop of `FunctionSensor` calls.
@@ -566,7 +563,7 @@ async function handleTask(
       }
     }
   } catch (err) {
-    return outcomeOfThrown(details, logs, err);
+    return outcomeOfThrown(failureHost, err);
   }
 }
 

@@ -124,6 +124,25 @@ describe("CommChannel", () => {
     expect(rejection).toHaveBeenCalledOnce();
   });
 
+  it("waits for as long as the reply takes when the timeout is null", async () => {
+    vi.useFakeTimers();
+    const sock = new FakeSocket();
+    const channel = createChannel(sock);
+
+    const request = channel.request({ type: "GetVariable", key: "greeting" }, { timeoutMs: null });
+    const settled = vi.fn();
+    request.then(settled, settled);
+
+    await vi.advanceTimersByTimeAsync(COORDINATOR_REQUEST_TIMEOUT_MS * 10);
+    expect(settled).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    sock.emit("data", encodeResponse(0, { type: "VariableResult", value: "hello" }));
+    await expect(request).resolves.toMatchObject({
+      body: { type: "VariableResult", value: "hello" },
+    });
+  });
+
   it("clears the request timeout when the response arrives", async () => {
     vi.useFakeTimers();
     const sock = new FakeSocket();

@@ -55,7 +55,8 @@ export interface SendResponseOptions {
 }
 
 export interface RequestOptions {
-  timeoutMs?: number;
+  /** How long to wait for the reply. `null` waits as long as the supervisor takes. */
+  timeoutMs?: number | null;
 }
 
 export const COORDINATOR_REQUEST_TIMEOUT_MS = 30_000;
@@ -105,15 +106,18 @@ export class CommChannel {
 
     const id = this.nextId++;
     const type = describeFrameType(body);
-    const timeoutMs = opts.timeoutMs ?? COORDINATOR_REQUEST_TIMEOUT_MS;
+    const timeoutMs =
+      opts.timeoutMs === undefined ? COORDINATOR_REQUEST_TIMEOUT_MS : opts.timeoutMs;
 
-    // A reply that times out on its own and removes its pending entry once done.
-    const reply = new Deferred<Frame>()
-      .rejectAfter(
+    // A reply that times out on its own, unless it may take as long as it likes, and removes its
+    // pending entry once done.
+    const reply = new Deferred<Frame>().onSettle(() => this.pendingReplies.delete(id));
+    if (timeoutMs !== null) {
+      reply.rejectAfter(
         timeoutMs,
         () => new Error(`Timed out waiting for ${type} response after ${timeoutMs} ms`),
-      )
-      .onSettle(() => this.pendingReplies.delete(id));
+      );
+    }
 
     // How the reply gets fulfilled: the reader matches this id and calls us.
     this.pendingReplies.set(id, (frame) => {

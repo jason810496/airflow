@@ -22,13 +22,7 @@
 import { resolveArgs } from "./arg-binding.js";
 import type { TaskAssetsState } from "./assets.js";
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
-import {
-  buildRescheduleTask,
-  buildSucceedTask,
-  cannotResume,
-  logResumeFailure,
-  TRIGGER_FAIL,
-} from "./lifecycle.js";
+import { buildSucceedTask, cannotResume, logResumeFailure, TRIGGER_FAIL } from "./lifecycle.js";
 import type { LogChannel } from "./log-channel.js";
 import type {
   RuntimeAwaitInputTask,
@@ -36,6 +30,7 @@ import type {
   RuntimeSucceedTask,
   StartupDetails,
 } from "./protocol.js";
+import { buildRescheduleTask } from "./retry-eval.js";
 import { isPlainRecord, skipTasks, type Dag } from "../sdk/dag.js";
 import { getBooleanEnv } from "../sdk/env.js";
 import type { Operator, OperatorContext, OperatorOutcome } from "../sdk/operator.js";

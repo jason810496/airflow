@@ -326,7 +326,8 @@ describe("BaseSensor through the lifecycle runner", () => {
       }
     }
     const outcome = await runLifecycle(host, new Broken());
-    expect(outcome).toMatchObject({ type: "RetryTask", retry_reason: "backend down" });
+    expect(outcome).toMatchObject({ type: "RetryTask" });
+    expect(outcome).not.toHaveProperty("retry_reason");
     expect(setXCom).not.toHaveBeenCalled();
   });
 
