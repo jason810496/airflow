@@ -197,7 +197,7 @@ describe("Asset", () => {
     ],
     ["an extra with a Date", { name: "a", extra: { at: new Date() } }, "which JSON cannot carry"],
     ["an extra with NaN", { name: "a", extra: { n: NaN } }, "NaN"],
-    ["an unknown option", { name: "a", watchers: [] }, 'Unknown option "watchers" for Asset'],
+    ["an unknown option", { name: "a", owner: "x" }, 'Unknown option "owner" for Asset'],
     [
       "a blank producer team",
       { name: "a", accessControl: { producerTeams: [" "] } },

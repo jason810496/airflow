@@ -51,6 +51,7 @@ import type {
   OwnerLinks,
   Param,
   Params,
+  PartitionMapper,
   PokeFunction,
   PokeResult,
   PreviousSuccessfulDagRun,
@@ -58,6 +59,8 @@ import type {
   ProviderInfo,
   ProviderOperator,
   ProviderOperatorMeta,
+  PythonKwargs,
+  PythonValue,
   ResumableJob,
   ResumableOptions,
   SensorOptions,
@@ -81,7 +84,10 @@ import type {
   TaskSpec,
   TaskStateStore,
   TaskStateStoreSetOpts,
+  Timedelta,
+  TimedeltaParts,
   Timetable,
+  TriggerRef,
   TriggerRule,
   WeightRule,
   XComSequence,
@@ -90,6 +96,7 @@ import * as sdk from "../src/index.js";
 import {
   Asset,
   AssetAlias,
+  AssetWatcher,
   BaseOperator,
   BaseSensor,
   Bundle,
@@ -117,6 +124,7 @@ import {
   SUPERVISOR_API_VERSION,
   TaskHandler,
   TaskTimeoutError,
+  timedelta,
   VariableNotFoundError,
   withArgNames,
 } from "../src/index.js";
@@ -668,6 +676,55 @@ describe("public API", () => {
       "asset_schedule",
     );
     expect("asset" in sdk).toBe(false);
+  });
+
+  it("exports AssetWatcher and timedelta, and leaves the Python references to the python subpath", async () => {
+    const python = await import("../src/sdk/python.js");
+    expect(Object.keys(python).sort()).toEqual([
+      "partitionMapperRef",
+      "timetableRef",
+      "triggerRef",
+    ]);
+    for (const name of Object.keys(python)) expect(name in sdk).toBe(false);
+
+    const trigger = python.triggerRef("my_plugin.triggers.Incoming", {
+      wait: timedelta({ hours: 1 }),
+    });
+    const watched = new Asset({
+      name: "incoming",
+      watchers: [new AssetWatcher({ name: "incoming_file", trigger })],
+    });
+    new Dag("watched_dag").task("watch", async () => undefined, { outlets: [watched] });
+    const workday = python.timetableRef("my_plugin.timetables.Workday", {
+      holidays: "us",
+      since: new Date("2026-12-01T00:00:00Z"),
+      assets: [new Asset({ name: "orders" }).or(new AssetAlias({ name: "exports" }))],
+      options: { retries: [1, 2], grace: timedelta({ days: 1, hours: 2, milliseconds: 5 }) },
+    });
+
+    expectTypeOf(trigger).toEqualTypeOf<TriggerRef>();
+    expectTypeOf(workday).toEqualTypeOf<Timetable>();
+    expectTypeOf(
+      python.partitionMapperRef("my_plugin.mappers.Fiscal"),
+    ).toEqualTypeOf<PartitionMapper>();
+    expectTypeOf(timedelta({ hours: 1 })).toEqualTypeOf<Timedelta>();
+    expectTypeOf<Parameters<typeof timedelta>[0]>().toEqualTypeOf<TimedeltaParts>();
+    expectTypeOf<PythonKwargs>().toEqualTypeOf<{ readonly [name: string]: PythonValue }>();
+    expect(timedelta({ hours: 1 }).totalSeconds).toBe(3600);
+    // Each is made by a builder, so there is no constructor to import.
+    for (const name of ["TriggerRef", "PartitionMapper", "Timedelta", "Timetable"]) {
+      expect(name in sdk).toBe(false);
+    }
+    // A value Python has no counterpart for is a type error, and the SDK checks it again at run time.
+    expect(() =>
+      // @ts-expect-error a Map is not a Python value.
+      python.timetableRef("my_plugin.timetables.Workday", { calendars: new Map() }),
+    ).toThrow("which a Python reference cannot take");
+    expect(() =>
+      // @ts-expect-error undefined is not a Python value.
+      python.triggerRef("my_plugin.triggers.Incoming", { wait: undefined }),
+    ).toThrow("argument wait holds undefined");
+    expect(new Dag("python_schedule", { schedule: workday }).dagId).toBe("python_schedule");
   });
 
   it("exports public error classes", () => {

@@ -30,6 +30,7 @@
     "paths": {
       "@apache-airflow/ts-sdk": ["./src/index.ts"],
       "@apache-airflow/ts-sdk/coordinator": ["./src/coordinator/index.ts"],
+      "@apache-airflow/ts-sdk/python": ["./src/sdk/python.ts"],
       "@apache-airflow/ts-sdk/schedules": ["./src/sdk/schedules.ts"],
       "@apache-airflow/ts-sdk/hitl": ["./src/hitl/index.ts"],
       "@apache-airflow/providers-python-amazon/*": ["./providers/python/amazon/src/*.ts"],

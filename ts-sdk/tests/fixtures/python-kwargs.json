@@ -1,0 +1,392 @@
+{
+  "assets": "orders = Asset(name='orders', uri='file:///tmp/orders', group='sales', extra={'owner': 'ts'}); customers = Asset(name='customers', uri='file:///tmp/customers'); daily = AssetAlias(name='daily_exports', group='sales')",
+  "generated_with": "BaseSerialization.serialize of each kwarg value, encode_asset_like for assets, and encode_trigger of a trigger dict, in Airflow's own serializer",
+  "cases": [
+    {
+      "name": "scalars",
+      "python": "{'text': 'us', 'count': 3, 'ratio': 2.5, 'flag': True, 'off': False, 'nothing': None, 'negative': -7}",
+      "kwargs": {
+        "text": "us",
+        "count": 3,
+        "ratio": 2.5,
+        "flag": true,
+        "off": false,
+        "nothing": null,
+        "negative": -7
+      }
+    },
+    {
+      "name": "empty containers",
+      "python": "{'items': [], 'options': {}}",
+      "kwargs": {
+        "items": [],
+        "options": {
+          "__var": {},
+          "__type": "dict"
+        }
+      }
+    },
+    {
+      "name": "list of mixed values",
+      "python": "{'items': [1, 'a', None, [2.5, True], {'k': 'v'}]}",
+      "kwargs": {
+        "items": [
+          1,
+          "a",
+          null,
+          [2.5, true],
+          {
+            "__var": {
+              "k": "v"
+            },
+            "__type": "dict"
+          }
+        ]
+      }
+    },
+    {
+      "name": "nested map",
+      "python": "{'options': {'a': 1, 'nested': {'b': [1, {'c': None}], 'd': {}}}}",
+      "kwargs": {
+        "options": {
+          "__var": {
+            "a": 1,
+            "nested": {
+              "__var": {
+                "b": [
+                  1,
+                  {
+                    "__var": {
+                      "c": null
+                    },
+                    "__type": "dict"
+                  }
+                ],
+                "d": {
+                  "__var": {},
+                  "__type": "dict"
+                }
+              },
+              "__type": "dict"
+            }
+          },
+          "__type": "dict"
+        }
+      }
+    },
+    {
+      "name": "datetime with milliseconds",
+      "python": "{'since': datetime.datetime(2026, 12, 1, 8, 30, 0, 123000, tzinfo=datetime.timezone.utc)}",
+      "kwargs": {
+        "since": {
+          "__var": 1796113800.123,
+          "__type": "datetime"
+        }
+      }
+    },
+    {
+      "name": "datetime at the epoch",
+      "python": "{'since': datetime.datetime(1970, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)}",
+      "kwargs": {
+        "since": {
+          "__var": 0.0,
+          "__type": "datetime"
+        }
+      }
+    },
+    {
+      "name": "datetime before the epoch",
+      "python": "{'since': datetime.datetime(1969, 7, 20, 20, 17, 40, tzinfo=datetime.timezone.utc)}",
+      "kwargs": {
+        "since": {
+          "__var": -14182940.0,
+          "__type": "datetime"
+        }
+      }
+    },
+    {
+      "name": "datetime at the first instant Python holds",
+      "python": "{'since': datetime.datetime(1, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)}",
+      "kwargs": {
+        "since": {
+          "__var": -62135596800.0,
+          "__type": "datetime"
+        }
+      }
+    },
+    {
+      "name": "datetime at the last instant Python holds",
+      "python": "{'since': datetime.datetime(9999, 12, 31, 23, 59, 59, 999000, tzinfo=datetime.timezone.utc)}",
+      "kwargs": {
+        "since": {
+          "__var": 253402300799.999,
+          "__type": "datetime"
+        }
+      }
+    },
+    {
+      "name": "timedelta of an hour",
+      "python": "{'grace': datetime.timedelta(seconds=3600)}",
+      "kwargs": {
+        "grace": {
+          "__var": 3600.0,
+          "__type": "timedelta"
+        }
+      }
+    },
+    {
+      "name": "timedelta of every part",
+      "python": "{'grace': datetime.timedelta(days=1, seconds=7384, microseconds=5000)}",
+      "kwargs": {
+        "grace": {
+          "__var": 93784.005,
+          "__type": "timedelta"
+        }
+      }
+    },
+    {
+      "name": "negative timedelta",
+      "python": "{'grace': datetime.timedelta(days=-1, seconds=81000)}",
+      "kwargs": {
+        "grace": {
+          "__var": -5400.0,
+          "__type": "timedelta"
+        }
+      }
+    },
+    {
+      "name": "timedelta of a millisecond",
+      "python": "{'grace': datetime.timedelta(microseconds=1000)}",
+      "kwargs": {
+        "grace": {
+          "__var": 0.001,
+          "__type": "timedelta"
+        }
+      }
+    },
+    {
+      "name": "timedelta whose parts do not add exactly in floating point",
+      "python": "{'grace': datetime.timedelta(microseconds=300000)}",
+      "kwargs": {
+        "grace": {
+          "__var": 0.3,
+          "__type": "timedelta"
+        }
+      }
+    },
+    {
+      "name": "zero timedelta",
+      "python": "{'grace': datetime.timedelta(0)}",
+      "kwargs": {
+        "grace": {
+          "__var": 0.0,
+          "__type": "timedelta"
+        }
+      }
+    },
+    {
+      "name": "typed values in containers",
+      "python": "{'windows': [datetime.timedelta(seconds=3600), datetime.timedelta(seconds=7200)], 'bounds': {'from': datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.timezone.utc), 'every': datetime.timedelta(days=1)}}",
+      "kwargs": {
+        "windows": [
+          {
+            "__var": 3600.0,
+            "__type": "timedelta"
+          },
+          {
+            "__var": 7200.0,
+            "__type": "timedelta"
+          }
+        ],
+        "bounds": {
+          "__var": {
+            "from": {
+              "__var": 1767225600.0,
+              "__type": "datetime"
+            },
+            "every": {
+              "__var": 86400.0,
+              "__type": "timedelta"
+            }
+          },
+          "__type": "dict"
+        }
+      }
+    },
+    {
+      "name": "asset",
+      "python": "{'asset': orders}",
+      "kwargs": {
+        "asset": {
+          "__type": "asset",
+          "name": "orders",
+          "uri": "file:///tmp/orders",
+          "group": "sales",
+          "extra": {
+            "owner": "ts"
+          }
+        }
+      }
+    },
+    {
+      "name": "asset reference by name",
+      "python": "{'asset': Asset.ref(name='customers')}",
+      "kwargs": {
+        "asset": {
+          "__type": "asset_ref",
+          "name": "customers"
+        }
+      }
+    },
+    {
+      "name": "asset reference by uri",
+      "python": "{'asset': Asset.ref(uri='file:///tmp/customers')}",
+      "kwargs": {
+        "asset": {
+          "__type": "asset_ref",
+          "uri": "file:///tmp/customers"
+        }
+      }
+    },
+    {
+      "name": "alias",
+      "python": "{'asset': daily}",
+      "kwargs": {
+        "asset": {
+          "__type": "asset_alias",
+          "name": "daily_exports",
+          "group": "sales"
+        }
+      }
+    },
+    {
+      "name": "condition",
+      "python": "{'asset': orders | customers}",
+      "kwargs": {
+        "asset": {
+          "__type": "asset_any",
+          "objects": [
+            {
+              "__type": "asset",
+              "name": "orders",
+              "uri": "file:///tmp/orders",
+              "group": "sales",
+              "extra": {
+                "owner": "ts"
+              }
+            },
+            {
+              "__type": "asset",
+              "name": "customers",
+              "uri": "file:///tmp/customers",
+              "group": "asset",
+              "extra": {}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "nested condition in a list and a map",
+      "python": "{'conditions': [(orders & customers) | daily], 'by_name': {'first': orders & customers}}",
+      "kwargs": {
+        "conditions": [
+          {
+            "__type": "asset_any",
+            "objects": [
+              {
+                "__type": "asset_all",
+                "objects": [
+                  {
+                    "__type": "asset",
+                    "name": "orders",
+                    "uri": "file:///tmp/orders",
+                    "group": "sales",
+                    "extra": {
+                      "owner": "ts"
+                    }
+                  },
+                  {
+                    "__type": "asset",
+                    "name": "customers",
+                    "uri": "file:///tmp/customers",
+                    "group": "asset",
+                    "extra": {}
+                  }
+                ]
+              },
+              {
+                "__type": "asset_alias",
+                "name": "daily_exports",
+                "group": "sales"
+              }
+            ]
+          }
+        ],
+        "by_name": {
+          "__type": "dict",
+          "__var": {
+            "first": {
+              "__type": "asset_all",
+              "objects": [
+                {
+                  "__type": "asset",
+                  "name": "orders",
+                  "uri": "file:///tmp/orders",
+                  "group": "sales",
+                  "extra": {
+                    "owner": "ts"
+                  }
+                },
+                {
+                  "__type": "asset",
+                  "name": "customers",
+                  "uri": "file:///tmp/customers",
+                  "group": "asset",
+                  "extra": {}
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "name": "trigger with arguments and a queue",
+      "python": "{'classpath': 'airflow.providers.standard.triggers.file.FileDeleteTrigger', 'kwargs': {'filepath': '/tmp/airflow-assets/incoming.csv', 'poke_interval': 2}, 'queue': 'default'}",
+      "trigger": {
+        "classpath": "airflow.providers.standard.triggers.file.FileDeleteTrigger",
+        "kwargs": {
+          "filepath": "/tmp/airflow-assets/incoming.csv",
+          "poke_interval": 2
+        },
+        "queue": "default"
+      }
+    },
+    {
+      "name": "trigger without a queue",
+      "python": "{'classpath': 'my_plugin.triggers.OrdersQueueTrigger', 'kwargs': {'queue_name': 'orders', 'wait': datetime.timedelta(seconds=30), 'tags': ['a', 'b']}}",
+      "trigger": {
+        "classpath": "my_plugin.triggers.OrdersQueueTrigger",
+        "kwargs": {
+          "queue_name": "orders",
+          "wait": {
+            "__var": 30.0,
+            "__type": "timedelta"
+          },
+          "tags": ["a", "b"]
+        }
+      }
+    },
+    {
+      "name": "trigger without arguments",
+      "python": "{'classpath': 'my_plugin.triggers.NoArguments', 'kwargs': {}}",
+      "trigger": {
+        "classpath": "my_plugin.triggers.NoArguments",
+        "kwargs": {}
+      }
+    }
+  ]
+}

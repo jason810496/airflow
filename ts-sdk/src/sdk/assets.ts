@@ -27,6 +27,7 @@ import type { JsonObject, JsonValue } from "./client-types.js";
 import { isPlainRecord } from "./dag.js";
 import { deepFreezeJson } from "./frozen-json.js";
 import { describeType, toPlainJson } from "./plain-json.js";
+import { readTriggerRef, type TriggerRef } from "./trigger-ref.js";
 
 /** The `extra` of an asset: a JSON object of anything worth knowing about it. */
 export type AssetExtra = JsonObject;
@@ -48,7 +49,17 @@ export interface AssetOptions {
   /** Default: `"asset"`. */
   readonly group?: string;
   readonly extra?: AssetExtra;
+  /** Triggers that queue an asset event when they fire, with no task producing it. */
+  readonly watchers?: readonly AssetWatcher[];
   readonly accessControl?: AssetAccessControl;
+}
+
+/** What `new AssetWatcher()` takes. */
+export interface AssetWatcherOptions {
+  /** Names the watch. It identifies the watcher among those of one asset. */
+  readonly name: string;
+  /** The Python trigger to wait on, from `triggerRef()`. It must be a `BaseEventTrigger`. */
+  readonly trigger: TriggerRef;
 }
 
 /** What `new AssetAlias()` takes. */
@@ -92,6 +103,9 @@ export interface AssetForm {
 
 // Keyed by the object, so a class from another copy of this package finds nothing.
 const records = new WeakMap<object, AssetRecord>();
+
+// What each AssetWatcher sends: its name and the form of its trigger.
+const watcherForms = new WeakMap<object, JsonObject>();
 
 /** Shared by every asset-like class and by conditions, which Python also writes with `&` and `|`. */
 export abstract class BaseAsset {
@@ -152,6 +166,29 @@ export class AssetAlias extends BaseAsset {
 
   constructor(options: AssetAliasOptions) {
     super("asset_alias", buildAlias(options));
+  }
+}
+
+/**
+ * A Python trigger that queues an asset event whenever it fires, so a Dag scheduled on the asset
+ * runs without a task producing it. Pass it in the `watchers` of an asset.
+ */
+export class AssetWatcher {
+  constructor(options: AssetWatcherOptions) {
+    const { name, trigger } = checkOptions("AssetWatcher", options, ["name", "trigger"]);
+    const { classpath, kwargs, queue } = readTriggerRef(trigger, "AssetWatcher trigger");
+    brand(this, "AssetWatcher");
+    watcherForms.set(
+      this,
+      deepFreezeJson({
+        name: checkText("AssetWatcher", "name", name),
+        trigger: {
+          classpath,
+          kwargs: kwargs as JsonObject,
+          ...(queue !== undefined && { queue }),
+        },
+      }),
+    );
   }
 }
 
@@ -234,8 +271,8 @@ function readItems(kind: ConditionKind, items: readonly AssetExpression[]): Asse
 
 function buildAsset(options: AssetOptions): JsonObject {
   const owner = "Asset";
-  const known = ["name", "uri", "group", "extra", "accessControl"];
-  const { name, uri, group, extra, accessControl } = checkOptions(owner, options, known);
+  const known = ["name", "uri", "group", "extra", "watchers", "accessControl"];
+  const { name, uri, group, extra, watchers, accessControl } = checkOptions(owner, options, known);
   if (name === undefined && uri === undefined) {
     throw new Error("Asset requires either a name or a uri");
   }
@@ -248,11 +285,13 @@ function buildAsset(options: AssetOptions): JsonObject {
     throw new Error("Asset scheme 'airflow' is reserved");
   }
   const control = buildAccessControl(accessControl);
+  const watcherList = watchers === undefined ? [] : readWatchers(watchers);
   return {
     ...(name !== undefined && { name: name as string }),
     ...(uri !== undefined && { uri: uri as string }),
     group: group === undefined ? "asset" : checkText(owner, "group", group, true),
     extra: extra === undefined ? {} : buildExtra(extra),
+    ...(watcherList.length > 0 && { watchers: watcherList }),
     ...(control !== undefined && { access_control: control }),
   };
 }
@@ -278,6 +317,22 @@ function buildAlias(options: AssetAliasOptions): JsonObject {
     name: checkText("AssetAlias", "name", name),
     group: group === undefined ? "asset" : checkText("AssetAlias", "group", group, true),
   };
+}
+
+function readWatchers(watchers: unknown): JsonObject[] {
+  if (!Array.isArray(watchers)) {
+    throw new Error(
+      `Asset watchers must be an array of AssetWatcher objects, not ${describeType(watchers)}`,
+    );
+  }
+  return watchers.map((watcher: unknown, index) => {
+    const form =
+      typeof watcher === "object" && watcher !== null ? watcherForms.get(watcher) : undefined;
+    if (form !== undefined) return form;
+    const label = `Item ${index} of the watchers of an Asset`;
+    if (hasBrand(watcher, "AssetWatcher")) throw new Error(`${label} ${DUPLICATE_COPY_HINT}`);
+    throw new Error(`${label} must be an AssetWatcher, not ${describeType(watcher)}`);
+  });
 }
 
 // A team list or the allow-global flag, written only when it differs from Python's default.
@@ -320,8 +375,11 @@ function buildExtra(extra: unknown): JsonObject {
   return toPlainJson(extra, "Asset extra") as JsonObject;
 }
 
-/** A spec object, rejected unless it is a plain object with only the `known` keys. */
-function checkOptions(
+/**
+ * Internal: an options object, rejected unless it is a plain object with only the `known` keys.
+ * `owner` names the function or class that takes it in an error.
+ */
+export function checkOptions(
   owner: string,
   options: unknown,
   known: readonly string[],

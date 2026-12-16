@@ -18,7 +18,8 @@
  */
 
 export { Dag, isTriggerRule, isWeightRule, Label } from "./sdk/dag.js";
-export { Asset, AssetAlias } from "./sdk/assets.js";
+export { Asset, AssetAlias, AssetWatcher } from "./sdk/assets.js";
+export { timedelta } from "./sdk/python-kwargs.js";
 export { triggerDagRun } from "./sdk/trigger-dag-run.js";
 export { BaseOperator } from "./sdk/base-operator.js";
 export { BaseSensor } from "./sdk/sensor.js";
@@ -125,7 +126,11 @@ export type {
   AssetOptions,
   AssetRef,
   AssetRefKey,
+  AssetWatcherOptions,
 } from "./sdk/assets.js";
+export type { PartitionMapper } from "./sdk/partition-mapper.js";
+export type { PythonKwargs, PythonValue, Timedelta, TimedeltaParts } from "./sdk/python-kwargs.js";
+export type { TriggerRef } from "./sdk/trigger-ref.js";
 export type { AccessControl, ExecutorConfig, OwnerLinks } from "./sdk/dag-fields.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
 export type { ResumableJob, ResumableOptions } from "./sdk/resumable.js";
