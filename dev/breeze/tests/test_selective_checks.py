@@ -889,6 +889,18 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
         ),
         (
             pytest.param(
+                ("airflow-e2e-tests/docker/mock-llm.yml",),
+                {
+                    "prod-image-build": "true",
+                    "run-ts-sdk-e2e-tests": "true",
+                    "run-go-sdk-e2e-tests": "false",
+                    "full-tests-needed": "false",
+                },
+                id="The mock LLM compose file of the ts_sdk e2e mode changed - TS SDK e2e tests should run",
+            )
+        ),
+        (
+            pytest.param(
                 ("ts-sdk/README.md",),
                 {
                     "prod-image-build": "false",

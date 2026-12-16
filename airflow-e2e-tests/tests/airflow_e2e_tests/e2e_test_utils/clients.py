@@ -57,6 +57,17 @@ def get_moto_s3_client():
     )
 
 
+def get_moto_glue_client():
+    """Return a boto3 Glue client configured to use the moto server of the ts_sdk stack."""
+    return boto3.client(
+        "glue",
+        endpoint_url=MOTO_ENDPOINT_URL,
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+        region_name="us-east-1",
+    )
+
+
 def create_request_session_with_retries(status_forcelist: list[int]):
     """Create a requests Session with retry logic for handling transient errors."""
     Retry.DEFAULT_BACKOFF_MAX = 32
@@ -240,6 +251,15 @@ class AirflowClient:
         if key is not None:
             endpoint = f"{endpoint}/{key}"
         return self._make_request(method="GET", endpoint=f"{endpoint}?map_index={map_index}")
+
+    def get_durable_execution(self, dag_id: str, run_id: str, task_id: str, map_index: int = -1):
+        """Get what each try of a resumable task did with its external job, as the logs banner reads it."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/durable",
+            base_url=f"http://{DOCKER_COMPOSE_HOST_PORT}/ui",
+            params={"map_index": map_index},
+        )
 
     def set_variable(self, key: str, value: str, description: str | None = None):
         """Create or replace an Airflow Variable via API."""

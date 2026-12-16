@@ -35,9 +35,10 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import yaml
 
 from airflow_e2e_tests import conftest as e2e_conftest
-from airflow_e2e_tests.constants import MOTO_COMPOSE_PATH
+from airflow_e2e_tests.constants import MOCK_LLM_COMPOSE_PATH, MOTO_COMPOSE_PATH, TS_COMPOSE_PATH
 from airflow_e2e_tests.e2e_test_utils.clients import AirflowClient
 from airflow_e2e_tests.e2e_test_utils.ts_sdk_example import MAIN_BUNDLE, MAIN_BUNDLE_AS, stage_example_files
 
@@ -142,14 +143,25 @@ def test_the_stack_runs_every_bundle_against_moto(tmp_path, monkeypatch):
 
     assert build.call_args.kwargs["all_bundles"] is True
     assert (stack / "moto.yml").read_text() == MOTO_COMPOSE_PATH.read_text()
+    assert (stack / "mock-llm.yml").read_text() == MOCK_LLM_COMPOSE_PATH.read_text()
     assert (stack / "providers-mount.yml").is_file()
     env = _read_env(env_file)
     kwargs = json.loads(env["AIRFLOW__SDK__COORDINATORS"])["ts"]["kwargs"]
     assert kwargs["node_modules_path"] == "/opt/airflow/node_modules"
     assert json.loads(env["AIRFLOW_CONN_AWS_DEFAULT"])["extra"]["endpoint_url"] == "http://moto:5000"
+    assert json.loads(env["AIRFLOW_CONN_PYDANTICAI_DEFAULT"])["host"] == "http://mock-llm:8787"
+    assert Path(env["TS_MOCK_LLM_SCRIPT_PATH"]).name == "mock-llm-job-server.mjs"
     assert "/opt/airflow-providers/ts-amazon" in env["_PIP_ADDITIONAL_REQUIREMENTS"].split()
     assert float(env["AIRFLOW__SENSORS__DEFAULT_TIMEOUT"]) > 0
     assert (stack / "ts-bundles" / "assets.min.mjs").is_file()
+
+
+def test_the_mock_llm_service_is_not_in_the_compose_file_other_modes_share():
+    ts_services = yaml.safe_load(TS_COMPOSE_PATH.read_text())["services"]
+    mock_llm_services = yaml.safe_load(MOCK_LLM_COMPOSE_PATH.read_text())["services"]
+
+    assert "mock-llm" not in ts_services
+    assert "mock-llm" in mock_llm_services
 
 
 class _FakeResponse:

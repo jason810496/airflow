@@ -134,6 +134,11 @@ TS_SDK_EXAMPLE_NODE_MODULES_PATH = TS_SDK_EXAMPLE_PATH / "node_modules"
 TS_NODE_MODULES_CONTAINER_PATH = "/opt/airflow/node_modules"
 # Python providers the example Dags import that the PROD image does not ship; installed from the tree.
 TS_SDK_PROVIDERS = ["ts.amazon", "common.ai"]
+# The mock background LLM job API of the resumable example runs as the ``mock-llm`` service of mock-llm.yml. The
+# host reaches it on a published port.
+MOCK_LLM_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "mock-llm.yml"
+TS_MOCK_LLM_SCRIPT_PATH = TS_SDK_EXAMPLE_PATH / "tools" / "mock-llm-job-server.mjs"
+MOCK_LLM_URL = os.environ.get("MOCK_LLM_URL", "http://localhost:8787")
 
 # An in-memory AWS API server in the stack. ``aws_default`` points at it, and the host reaches it on a published port.
 MOTO_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "moto.yml"

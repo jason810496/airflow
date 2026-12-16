@@ -67,6 +67,7 @@ from airflow_e2e_tests.constants import (
     LANG_SDK_XCOM_OBJECT_STORAGE_COMPOSE_PATH,
     LOCALSTACK_PATH,
     LOGS_FOLDER,
+    MOCK_LLM_COMPOSE_PATH,
     MOTO_COMPOSE_PATH,
     NODE_IMAGE,
     OPENLINEAGE_COMPAT_DB_COMPOSE_PATH,
@@ -78,6 +79,7 @@ from airflow_e2e_tests.constants import (
     SCALA_SPARK_EXAMPLE_LIBS_PATH,
     TEST_REPORT_FILE,
     TS_COMPOSE_PATH,
+    TS_MOCK_LLM_SCRIPT_PATH,
     TS_NODE_MODULES_CONTAINER_PATH,
     TS_SDK_BUILD_HOME_PATH,
     TS_SDK_EXAMPLE_NODE_MODULES_PATH,
@@ -951,14 +953,16 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
     Set up the ts_sdk E2E test mode.
 
     Builds the TypeScript SDK example and puts every bundle, Python Dag and plugin into the stack.
-    ``aws_default`` points at the moto server of ``moto.yml``. The NodeCoordinator runs the operators that no
-    bundle declares, such as those of ``apache-airflow-providers-ts-amazon``, in the provider runner it
-    finds in the example's ``node_modules``.
+    ``aws_default`` points at the moto server of ``moto.yml`` and ``pydanticai_default`` at the ``mock-llm``
+    service of ``mock-llm.yml``. The NodeCoordinator runs the operators that no bundle declares, such as
+    those of ``apache-airflow-providers-ts-amazon``, in the provider runner it finds in the example's
+    ``node_modules``.
     """
     _build_ts_sdk_example_bundle(native=LANG_SDK_NATIVE_TOOLCHAIN, all_bundles=True)
 
     copyfile(TS_COMPOSE_PATH, tmp_dir / "ts.yml")
     copyfile(MOTO_COMPOSE_PATH, tmp_dir / "moto.yml")
+    copyfile(MOCK_LLM_COMPOSE_PATH, tmp_dir / "mock-llm.yml")
 
     # Deliberately no metadata sidecar: the coordinator must resolve the schema
     # version from the metadata airflow-ts-pack embedded in the bundle.
@@ -991,16 +995,22 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
         }
     )
 
+    pydanticai_default_conn = json.dumps(
+        {"conn_type": "pydanticai", "host": "http://mock-llm:8787", "password": "test-key"}
+    )
+
     dot_env_file.write_text(
         f"AIRFLOW_UID={os.getuid()}\n"
         f"NODE_IMAGE={NODE_IMAGE}\n"
         f"{_TS_NODE_MODULES_ENV}"
+        f"TS_MOCK_LLM_SCRIPT_PATH={TS_MOCK_LLM_SCRIPT_PATH}\n"
         f"_PIP_ADDITIONAL_REQUIREMENTS={' '.join(provider_paths)}\n"
         # single-quoted so Docker Compose reads the JSON literally
         f"AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST='{dag_bundle_config}'\n"
         f"AIRFLOW__SDK__COORDINATORS='{coordinator_config}'\n"
         f"AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{queue_to_coordinator}'\n"
         f"AIRFLOW_CONN_AWS_DEFAULT='{aws_default_conn}'\n"
+        f"AIRFLOW_CONN_PYDANTICAI_DEFAULT='{pydanticai_default_conn}'\n"
         # The coordinator gives the runtime this as the timeout of a sensor that sets none, so a stuck sensor
         # fails the run instead of waiting for the seven days of the default.
         "AIRFLOW__SENSORS__DEFAULT_TIMEOUT=300\n"
@@ -1150,7 +1160,7 @@ def spin_up_airflow_environment(tmp_path_factory: pytest.TempPathFactory):
         compose_file_names.append("openlineage.yml")
         _setup_openlineage_integration(dot_env_file, tmp_dir, compose_file_names)
     elif E2E_TEST_MODE == "ts_sdk":
-        compose_file_names.extend(["ts.yml", "moto.yml", "providers-mount.yml"])
+        compose_file_names.extend(["ts.yml", "moto.yml", "mock-llm.yml", "providers-mount.yml"])
         _setup_ts_sdk_integration(dot_env_file, tmp_dir)
     elif E2E_TEST_MODE == "yaml_dag":
         compose_file_names.extend(["localstack.yml", "yaml-dag.yml"])
