@@ -91,12 +91,12 @@ The Python class only serializes its arguments. The TypeScript coordinator runs 
 ### Candidate providers
 
 A Lang SDK provider is worth adding only when that language's library gives users something the Python provider
-cannot. Airflow does not port its Python providers. Candidates:
+cannot. Airflow does not re-implement its Python providers in other languages. Candidates:
 
 | SDK | Provider (library) | Why users care |
 | --- | --- | --- |
 | TypeScript | Playwright | Reuse existing browser test suites and page objects for scraping, synthetic checks or deploy gates |
-| TypeScript | AI agents (Vercel AI SDK) | Schedule the agents and tools an app team already wrote in TypeScript, with no port to Python |
+| TypeScript | AI agents (Vercel AI SDK) | Schedule the agents and tools an app team already wrote in TypeScript, with no re-implementation in Python |
 | Java | JDBC (vendor drivers) | Oracle, DB2 on z/OS, Teradata and SAP HANA with the vendor driver jar, and no Python-to-JVM bridge |
 | Java | Kafka (kafka-clients, Schema Registry serdes) | Typed, schema-checked, exactly-once produce with built-in Avro and Protobuf serdes |
 | Go | Helm (Helm SDK) | Install, upgrade, test and roll back releases in process, with no `helm` CLI in the image |
@@ -107,8 +107,10 @@ A native package has no language segment. A binding names the language that impl
 
 | Implemented in | Python | TypeScript | Go | Java |
 | --- | --- | --- | --- | --- |
-| Python (`amazon`) | `apache-airflow-providers-amazon` | `@apache-airflow/providers-python-amazon` | `github.com/apache/airflow/go-sdk/providers/python/amazon` | `org.apache.airflow:airflow-provider-python-amazon` |
-| TypeScript (`playwright`) | `apache-airflow-providers-ts-playwright` | `@apache-airflow/providers-playwright` | `github.com/apache/airflow/go-sdk/providers/ts/playwright` | `org.apache.airflow:airflow-provider-ts-playwright` |
+| Python (`amazon`) | `apache-airflow-providers-amazon`<br>(native, no `python` segment) | `@apache-airflow/providers-python-amazon` | `github.com/apache/airflow/go-sdk/providers/python/amazon` | `org.apache.airflow:airflow-provider-python-amazon` |
+| TypeScript (`playwright`) | `apache-airflow-providers-ts-playwright` | `@apache-airflow/providers-playwright`<br>(native, no `ts` segment) | `github.com/apache/airflow/go-sdk/providers/ts/playwright` | `org.apache.airflow:airflow-provider-ts-playwright` |
+
+The bindings in each row carry the implementing language, `python` or `ts`.
 
 ### Installation
 
@@ -117,41 +119,66 @@ Users install each half where it runs:
 | Used from | Install |
 | --- | --- |
 | A Dag in the implementing language | A dependency of the Dag project. Workers need nothing more |
-| A Dag in another language | The binding in the Dag project, plus the provider where its tasks run: pip for a Python provider, or the coordinator's providers path for a Lang SDK provider |
+| A Dag in another language | The binding in the Dag project, plus the provider on the workers that run its tasks (see below) |
+
+For a Python provider, the Python workers need the provider, as they do today:
+
+```bash
+pip install apache-airflow-providers-amazon==9.42.0
+```
+
+For a Lang SDK provider, the workers that serve its language's queue need the native package in the coordinator's
+providers path, and `[sdk] coordinators` names that path:
+
+- TypeScript:
+
+  ```bash
+  npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-playwright
+  ```
+
+  ```json
+  {"ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator",
+          "kwargs": {"node_modules_path": "/opt/airflow/ts/node_modules"}}}
+  ```
+
+- Go: copy the SDK's `airflow-provider-runner` to the root of the path, and each provider's executable into a
+  directory named after the provider.
+
+  ```
+  /opt/airflow/go-providers/airflow-provider-runner
+  /opt/airflow/go-providers/helm/airflow-provider-helm
+  ```
+
+  ```json
+  {"go": {"classpath": "airflow.sdk.coordinators.executable.ExecutableCoordinator",
+          "kwargs": {"go_providers_path": "/opt/airflow/go-providers"}}}
+  ```
+
+- Java: copy the SDK jars to `sdk/`, and each provider's jars into a directory named after the provider.
+
+  ```
+  /opt/airflow/java-providers/sdk/...
+  /opt/airflow/java-providers/jdbc/airflow-provider-jdbc-<version>.jar
+  ```
+
+  ```json
+  {"java": {"classpath": "airflow.sdk.coordinators.java.JavaCoordinator",
+            "kwargs": {"java_providers_path": "/opt/airflow/java-providers"}}}
+  ```
+
+`[sdk] queue_to_coordinator` routes the language's queue to that coordinator, as it does for any Lang SDK task.
 
 Hooks do not cross languages. A task in any language reads the same Airflow connection through a hook in its own
 language. Connection types and their UI forms stay in Python, so a Lang SDK provider that adds a connection type
-declares it in its Python binding.
+declares it in its Python binding. The API server shows that connection form only when the Python binding is
+installed there. The binding is optional: without it, users still create the connection with the CLI, the REST API or
+an environment variable, and tasks read it as usual.
 
 ## Provider Registry
 
-The [Provider Registry](https://airflow.apache.org/registry/) lists Python providers only today. Its data model has
-one PyPI package per provider, and each module has a Python import path. This AIP extends the model so that a
-provider can be implemented in any language and used from every language. Lines marked `+` are new, and `~` is an
-existing field with a new source:
-
-```
-  Provider                     one entry per provider, id "amazon" or "ts.playwright"
-+   implementation_language    python | typescript | go | java
-+   packages[]                 language, kind (native | binding), package name, index URL, version, install command
-    Module                     id is the Python class path
-      type                     operator | hook | sensor | ...
-+     languages                import statement per language where the module is usable
-~     parameters               read from operator-spec.json, with types shown per language
-```
-
-The extraction pipeline reads two new inputs next to `provider.yaml`:
-
-```
-providers/*/provider.yaml           (Python providers and Python bindings) ┐
-providers/**/operator-spec.json                                            ├─> extract ─> providers.json   + implementation_language, packages[]
-generated bindings in each SDK                                             ┘              modules.json     + languages
-                                                                                          versions/{id}/{version}/parameters.json
-                                                                         ─> site: language filter, language tabs for install and imports
-```
-
-Every Lang SDK provider has a `provider.yaml` through its generated Python binding, so `provider.yaml` stays the
-Registry's single source of providers.
+The [Provider Registry](https://airflow.apache.org/registry/) lists Python providers only today. With this AIP it
+lists every provider once, shows the language it is implemented in, and shows how to install and import it from each
+language. ADR-0026 has the data model and the steps to get there.
 
 The provider list gets a language filter, and each card shows the languages a provider can be used from:
 
@@ -164,16 +191,6 @@ A Python provider's page shows the TypeScript, Go and Java bindings, with instal
 A Lang SDK provider's page shows the native package and the generated bindings:
 
 ![Playwright provider page with the Python tab selected](images/registry-provider-ts-playwright.png)
-
-Steps to fill the gap:
-
-1. Add `implementation_language`, `packages[]` and `Module.languages` to the Registry contract models.
-2. Read `operator-spec.json` and the generated bindings in the extraction scripts to fill in per-language imports and
-   parameters.
-3. Match the release filter, which keeps only versions with a `providers-<id>/<version>` tag today, to the tags of
-   bindings and native packages. This depends on the release cadence below.
-4. Add the language filter and the language tabs to the site.
-5. Show download counts where the package index has a stats API (PyPI and npm). Maven Central and Go modules show none.
 
 ## Open item: release cadence
 
@@ -208,7 +225,7 @@ Execution API run context gets one optional field that carries the operator's cl
 
 - YAML Dags. They can already `$import` any Python provider, and a Lang SDK provider's Python binding works with the
   same `$import`.
-- Porting Python providers to TypeScript, Go or Java.
+- Re-implementing Python providers in TypeScript, Go or Java. Generated bindings cover using them from those languages.
 
 ## What defines this AIP as "done"?
 
