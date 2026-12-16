@@ -91,21 +91,23 @@ The Python class only serializes its arguments. The TypeScript coordinator runs 
 ### Escape hatch: any operator by its class path
 
 Bindings cover the operators of released providers. For an operator without a binding, such as one from a newer
-provider version or a custom operator in the worker image, each SDK can name the operator by its Python class path:
+provider version or a custom operator in the worker image, each SDK can name the operator by its Python class path.
+The class path can point to an operator implemented in any language, so a Go Dag can use an operator implemented in
+TypeScript the same way. Each SDK has `useOperator` in its root package:
 
 | Dag in | Escape hatch |
 | --- | --- |
-| TypeScript | `python.useOperator(classpath, kwargs)` from `@apache-airflow/ts-sdk/python` |
-| Go | `python.UseOperator(classpath, kwargs)` from `github.com/apache/airflow/go-sdk/python` |
-| Java | `Python.useOperator(classpath, kwargs)` from `org.apache.airflow.sdk.python` |
-| Python | `LangSdkOperator(operator=classpath, operator_kwargs=kwargs, ...)` from `airflow.sdk`, for an operator implemented in a Lang SDK |
+| TypeScript | `useOperator(classpath, kwargs)` from `@apache-airflow/ts-sdk` |
+| Go | `airflow.UseOperator(classpath, kwargs)` from `github.com/apache/airflow/go-sdk/airflow` |
+| Java | `OperatorTask.useOperator(classpath, kwargs)` from `org.apache.airflow.sdk` |
+| Python | `use_operator(classpath, kwargs, task_id=..., ...)` from `airflow.sdk`, for an operator implemented in a Lang SDK |
 
 ```ts
-import * as python from "@apache-airflow/ts-sdk/python";
+import { useOperator } from "@apache-airflow/ts-sdk";
 
 dag.task(
   "write_report",
-  python.useOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator", {
+  useOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator", {
     s3_bucket: "reports",
     s3_key: "runs/{{ run_id }}.json",
     data: report,
@@ -114,12 +116,12 @@ dag.task(
 ```
 
 ```python
-from airflow.sdk import LangSdkOperator
+from airflow.sdk import use_operator
 
-LangSdkOperator(
+use_operator(
+    "airflow.providers.ts.playwright.operators.test.PlaywrightTestOperator",
+    {"test_dir": "e2e", "grep": "@checkout"},
     task_id="smoke_checkout",
-    operator="airflow.providers.ts.playwright.operators.test.PlaywrightTestOperator",
-    operator_kwargs={"test_dir": "e2e", "grep": "@checkout"},
     queue="typescript",
 )
 ```
