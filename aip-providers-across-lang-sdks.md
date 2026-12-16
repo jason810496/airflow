@@ -178,7 +178,7 @@ an environment variable, and tasks read it as usual.
 
 The [Provider Registry](https://airflow.apache.org/registry/) lists Python providers only today. With this AIP it
 lists every provider once, shows the language it is implemented in, and shows how to install and import it from each
-language. ADR-0026 has the data model and the steps to get there.
+language.
 
 The provider list gets a language filter, and each card shows the languages a provider can be used from:
 
@@ -239,6 +239,6 @@ Execution API run context gets one optional field that carries the operator's cl
 
 - [#79053](https://github.com/apache/airflow/pull/79053): ADRs for providers and hooks across Lang SDKs.
 - [Core ADR-0025: Python provider operators in Lang SDK Dags](https://github.com/jason810496/airflow/blob/feature/lang-sdk/providers-adr/airflow-core/adr/lang-sdk/0025-python-provider-operators-in-lang-sdk-dags.md)
-- [Core ADR-0026: Providers and hooks across Lang SDKs](https://github.com/jason810496/airflow/blob/feature/lang-sdk/providers-adr/airflow-core/adr/lang-sdk/0026-providers-and-hooks-across-lang-sdks.md)
+- [Core ADR-0026: Providers and hooks across Lang SDKs](https://github.com/jason810496/airflow/blob/feature/lang-sdk/providers-adr/airflow-core/adr/lang-sdk/0026-providers-and-hooks-across-lang-sdks.md): includes the Provider Registry data model and the steps to get there.
 - [TypeScript ADR-0011](https://github.com/jason810496/airflow/blob/feature/lang-sdk/providers-adr/ts-sdk/adr/0011-providers-and-hooks-interface.md), [Go ADR-0017](https://github.com/jason810496/airflow/blob/feature/lang-sdk/providers-adr/go-sdk/adr/0017-providers-and-hooks-interface.md) and [Java ADR-0011](https://github.com/jason810496/airflow/blob/feature/lang-sdk/providers-adr/java-sdk/adr/0011-providers-and-hooks-interface.md): each SDK's authoring API.
 - [Core ADR-0007: TaskFlow across the language boundary](https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0007-taskflow-across-language-boundary.md) and [Core ADR-0009: Provider operators as a generated DSL](https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0009-provider-operators-as-generated-dsl.md)
