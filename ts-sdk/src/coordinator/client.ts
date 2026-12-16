@@ -21,10 +21,14 @@ import type { CommChannel } from "./comm-channel.js";
 import type { LogChannel } from "./log-channel.js";
 import type { TaskContext } from "../sdk/task.js";
 import type { TaskClient, TaskStateStore } from "../sdk/client.js";
+import type { AssetLike } from "../sdk/assets.js";
 import type {
+  AssetEvent,
   ConnectionResult,
   GetXComOpts,
+  InletEventAccessor,
   JsonCompatible,
+  JsonObject,
   JsonValue,
   PreviousSuccessfulDagRun,
   SetXComOpts,
@@ -33,6 +37,11 @@ import type {
 import { NEVER_EXPIRE } from "../sdk/client-types.js";
 import { ConnectionNotFoundError, VariableNotFoundError } from "../sdk/client.js";
 import { decodeEnvelopes } from "../sdk/envelope.js";
+import {
+  InletEventsAccessor,
+  type InletEventRequest,
+  type InletTarget,
+} from "../sdk/inlet-events.js";
 import { holdsXComSequence, materializeXComSequences } from "./xcom-sequence.js";
 import type {
   GetVariable,
@@ -63,10 +72,14 @@ import type {
   SetTaskStateStore,
   ConnectionResult as WireConnectionResult,
   CreateHITLDetailPayload,
+  AssetEventResponse,
+  AssetEventsResult,
   AssetProfile,
   AssetResult,
   GetAssetByName,
   GetAssetByUri,
+  GetAssetEventByAsset,
+  GetAssetEventByAssetAlias,
   NormalizeAssetUris,
   ValidateInletsAndOutlets,
 } from "./protocol.js";
@@ -140,6 +153,36 @@ function fromWireDateTime(value: unknown, what: string): Date | null {
     throw new Error(`${what} is not a date-time: ${JSON.stringify(value)}`);
   }
   return date;
+}
+
+/** Internal: a date-time the wire always carries, as `fromWireDateTime` reads it, which throws on a null. */
+export function readWireTimestamp(value: unknown, what: string): Date {
+  const date = fromWireDateTime(value, what);
+  if (date === null) throw new Error(`${what} is missing`);
+  return date;
+}
+
+function readAssetEvents(body: Record<string, unknown> | null): AssetEvent[] {
+  return ((body as unknown as AssetEventsResult).asset_events ?? []).map(fromWireAssetEvent);
+}
+
+function fromWireAssetEvent(wire: AssetEventResponse): AssetEvent {
+  return {
+    id: wire.id,
+    timestamp: readWireTimestamp(wire.timestamp, "the timestamp of an asset event"),
+    extra: (wire.extra ?? null) as JsonObject | null,
+    asset: {
+      name: wire.asset.name,
+      uri: wire.asset.uri,
+      group: wire.asset.group,
+      extra: (wire.asset.extra ?? null) as JsonObject | null,
+    },
+    sourceDagId: wire.source_dag_id ?? null,
+    sourceTaskId: wire.source_task_id ?? null,
+    sourceRunId: wire.source_run_id ?? null,
+    sourceMapIndex: wire.source_map_index ?? null,
+    partitionKey: wire.partition_key ?? null,
+  };
 }
 
 /** A first run has no previous one, and the supervisor then leaves every field out. */
@@ -257,6 +300,13 @@ export interface CoordinatorClient extends TaskClient {
   getAssetByUri(uri: string): Promise<AssetResult | null>;
   /** The assets in the inlets and outlets of the running task that are no longer active. */
   validateInletsAndOutlets(): Promise<readonly AssetProfile[]>;
+  /** The events of the asset with this name and URI that match `request`. */
+  getAssetEventByAsset(
+    asset: { readonly name: string; readonly uri: string },
+    request: InletEventRequest,
+  ): Promise<AssetEvent[]>;
+  /** The events of the alias with this name that match `request`. */
+  getAssetEventByAssetAlias(aliasName: string, request: InletEventRequest): Promise<AssetEvent[]>;
 }
 
 const VARIABLE_ABSENT_POLICY: AbsentRowPolicy = {
@@ -365,6 +415,8 @@ export interface CoordinatorClientOptions {
    * sent when it started the task, so it holds for a stub TaskHandler, which has no Dag of its own.
    */
   readonly returnsDagResult?: boolean;
+  /** Tells which asset or alias an `inletEvents()` call is for. Without it, no asset is an inlet. */
+  readonly assets?: { inletTarget(asset: AssetLike): InletTarget };
 }
 
 export function createCoordinatorClient(
@@ -372,7 +424,7 @@ export function createCoordinatorClient(
   ctx: TaskContext,
   tiId: string,
   logs: LogChannel | null = null,
-  { returnsDagResult = false }: CoordinatorClientOptions = {},
+  { returnsDagResult = false, assets }: CoordinatorClientOptions = {},
 ): CoordinatorClient {
   async function rpc<T>(
     op: string,
@@ -834,6 +886,50 @@ export function createCoordinatorClient(
         "throw",
       );
       return inactive ?? [];
+    },
+
+    async getAssetEventByAsset(asset, request): Promise<AssetEvent[]> {
+      const msg: GetAssetEventByAsset = {
+        type: "GetAssetEventByAsset",
+        name: asset.name,
+        uri: asset.uri,
+        ...request,
+      };
+      const events = await rpc(
+        "GetAssetEventByAsset",
+        "AssetEventsResult",
+        msg,
+        readAssetEvents,
+        "throw",
+      );
+      return events!;
+    },
+
+    async getAssetEventByAssetAlias(aliasName, request): Promise<AssetEvent[]> {
+      const msg: GetAssetEventByAssetAlias = {
+        type: "GetAssetEventByAssetAlias",
+        alias_name: aliasName,
+        ...request,
+      };
+      const events = await rpc(
+        "GetAssetEventByAssetAlias",
+        "AssetEventsResult",
+        msg,
+        readAssetEvents,
+        "throw",
+      );
+      return events!;
+    },
+
+    inletEvents(asset: AssetLike): InletEventAccessor {
+      if (assets === undefined) {
+        throw new Error("No asset is an inlet of this task: the client was given no task assets");
+      }
+      return new InletEventsAccessor(assets.inletTarget(asset), (target, request) =>
+        target.kind === "alias"
+          ? client.getAssetEventByAssetAlias(target.name, request)
+          : client.getAssetEventByAsset(target, request),
+      );
     },
 
     // ---- Connections ----

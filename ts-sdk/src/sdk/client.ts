@@ -17,9 +17,11 @@
  * under the License.
  */
 
+import type { AssetLike } from "./assets.js";
 import type {
   ConnectionResult,
   GetXComOpts,
+  InletEventAccessor,
   JsonCompatible,
   JsonValue,
   PreviousSuccessfulDagRun,
@@ -155,6 +157,18 @@ export interface TaskClient {
    * @throws `RangeError` when `label` is an empty string.
    */
   setRenderedMapIndex(label: string): Promise<void>;
+
+  /**
+   * The events of an inlet of this task: an asset, a reference to one, or an alias. Reading them
+   * is a call to Airflow, so each method of the accessor returns a promise.
+   *
+   * ```ts
+   * const recent = await getClient().inletEvents(orders).query({ ascending: false, limit: 5 });
+   * ```
+   *
+   * @throws when `asset` is not among the task's `inlets`.
+   */
+  inletEvents(asset: AssetLike): InletEventAccessor;
 
   /**
    * Key/value state private to this task instance.

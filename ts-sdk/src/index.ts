@@ -105,13 +105,18 @@ export type {
 } from "./sdk/storage.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
+  AssetEvent,
   ConnectionResult,
   GetXComOpts,
+  InletEventAccessor,
+  InletEventFilter,
+  InletEventQueryParams,
   JsonObject,
   JsonValue,
   PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskStateStoreSetOpts,
+  TriggeringAssetEvent,
 } from "./sdk/client-types.js";
 export type { DagRun, DagRunType, TaskContext, TaskFunction, TaskInstance } from "./sdk/task.js";
 export type { OutletEventAccessor } from "./sdk/outlet-events.js";

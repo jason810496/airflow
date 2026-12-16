@@ -149,6 +149,108 @@ export interface PreviousSuccessfulDagRun {
   readonly endDate: Date | null;
 }
 
+/**
+ * What {@link TaskClient.inletEvents} filters an inlet's events by. Every field is optional, and
+ * an event has to match all that are set.
+ */
+export interface InletEventQueryParams {
+  /** Only events at or after this time: a `Date` or an ISO 8601 string with an offset. */
+  after?: Date | string;
+  /** Only events at or before this time: a `Date` or an ISO 8601 string with an offset. */
+  before?: Date | string;
+  /** Oldest first when `true`, newest first when `false`. Default: `true`. */
+  ascending?: boolean;
+  /** The most events to return, a whole number of at least 1. Default: all of them. */
+  limit?: number;
+  /** Only events with exactly this partition key. */
+  partitionKey?: string;
+  /**
+   * Only events whose partition key matches this regular expression. Airflow refuses the query
+   * unless `[api] regexp_query_timeout` is set to a positive number of seconds.
+   */
+  partitionKeyPattern?: string;
+  /**
+   * Only events whose `extra` holds every one of these keys with exactly this string. Airflow
+   * compares JSON values, so an event whose value is a number or another non-string never matches.
+   */
+  extra?: Readonly<Record<string, string>>;
+}
+
+/** What {@link InletEventAccessor.first} and {@link InletEventAccessor.last} filter by. */
+export type InletEventFilter = Omit<InletEventQueryParams, "ascending" | "limit">;
+
+/**
+ * The events of one inlet of the running task. Get it from {@link TaskClient.inletEvents}.
+ *
+ * ```ts
+ * const events = getClient().inletEvents(orders);
+ * const recent = await events.query({ ascending: false, limit: 5 });
+ * const oldest = await events.first({ partitionKey: "2026-12-01" });
+ * ```
+ */
+export interface InletEventAccessor {
+  /**
+   * The events that match `params`, oldest first unless `ascending` is `false`. Airflow runs the
+   * query each time it is called.
+   *
+   * @throws `TypeError` or `RangeError` when `params` holds a value of the wrong kind.
+   */
+  query(params?: InletEventQueryParams): Promise<AssetEvent[]>;
+  /** The oldest event that matches `filter`, or `null` when none does. */
+  first(filter?: InletEventFilter): Promise<AssetEvent | null>;
+  /** The newest event that matches `filter`, or `null` when none does. */
+  last(filter?: InletEventFilter): Promise<AssetEvent | null>;
+}
+
+/** An asset event that {@link InletEventAccessor} returns. */
+export interface AssetEvent {
+  readonly id: number;
+  /** When Airflow recorded the event. */
+  readonly timestamp: Date;
+  /** The `extra` of the event, or `null` when it has none. */
+  readonly extra: JsonObject | null;
+  /** The asset the event is for. */
+  readonly asset: {
+    readonly name: string;
+    readonly uri: string;
+    readonly group: string;
+    readonly extra: JsonObject | null;
+  };
+  /** The Dag, task, Dag run and map index of the task instance that emitted the event, when one did. */
+  readonly sourceDagId: string | null;
+  readonly sourceTaskId: string | null;
+  readonly sourceRunId: string | null;
+  readonly sourceMapIndex: number | null;
+  /** The partition key of the event, or `null` when it has none. */
+  readonly partitionKey: string | null;
+}
+
+/**
+ * An asset event that caused the running Dag run, as {@link TaskContext.triggeringAssetEvents}
+ * returns it. It has no `id` and no asset `group`, and names the aliases it came through.
+ */
+export interface TriggeringAssetEvent {
+  /** When Airflow recorded the event. */
+  readonly timestamp: Date;
+  /** The `extra` of the event. */
+  readonly extra: JsonObject;
+  /** The asset the event is for. */
+  readonly asset: {
+    readonly name: string;
+    readonly uri: string;
+    readonly extra: JsonObject;
+  };
+  /** The Dag, task, Dag run and map index of the task instance that emitted the event, when one did. */
+  readonly sourceDagId: string | null;
+  readonly sourceTaskId: string | null;
+  readonly sourceRunId: string | null;
+  readonly sourceMapIndex: number | null;
+  /** The names of the aliases the event was emitted through. */
+  readonly sourceAliases: readonly string[];
+  /** The partition key of the event, or `null` when it has none. */
+  readonly partitionKey: string | null;
+}
+
 /** Airflow Connection details returned by a task client. */
 export interface ConnectionResult {
   id: string;

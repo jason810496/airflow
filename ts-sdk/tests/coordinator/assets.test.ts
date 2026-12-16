@@ -33,13 +33,19 @@ const ORDERS = new Asset({ name: "orders", uri: "file:///data/orders", extra: { 
 const CUSTOMERS = new Asset({ name: "customers", uri: "file:///data/customers" });
 const EXPORTS = new AssetAlias({ name: "daily_exports" });
 
-function detailsWith(taskAssets?: {
-  inlets?: AssetProfile[];
-  outlets?: AssetProfile[];
-  schedule_assets?: AssetProfile[];
-}): StartupDetails {
+function detailsWith(
+  taskAssets?: {
+    inlets?: AssetProfile[];
+    outlets?: AssetProfile[];
+    schedule_assets?: AssetProfile[];
+  },
+  consumed: Record<string, unknown>[] = [],
+): StartupDetails {
   return {
-    ti_context: taskAssets === undefined ? {} : { task_assets: taskAssets },
+    ti_context: {
+      ...(taskAssets !== undefined && { task_assets: taskAssets }),
+      dag_run: { consumed_asset_events: consumed },
+    },
   } as unknown as StartupDetails;
 }
 
@@ -607,5 +613,279 @@ describe("a task of a Dag definition whose run context has no task_assets", () =
 
     expect(requests.normalizeAssetUris).not.toHaveBeenCalled();
     expect(() => state.outletEvents(ORDERS)).toThrow("is not an outlet of this task");
+  });
+});
+
+describe("inletTarget", () => {
+  const known = [
+    { name: "stored", uri: "file:///data/stored" },
+    { name: "raw", uri: "file:///data/raw" },
+  ];
+
+  async function prepared(inlets: AssetProfile[]) {
+    const state = createTaskAssets(detailsWith({ inlets }));
+    await connected(state, fakeRequests({ known })).prepare();
+    return state;
+  }
+
+  it("names an inlet asset by its name and URI", async () => {
+    const state = await prepared([profile("orders", "file:///data/orders")]);
+
+    expect(state.inletTarget(ORDERS)).toEqual({
+      kind: "asset",
+      name: "orders",
+      uri: "file:///data/orders",
+    });
+  });
+
+  it("takes the normalized URI of the inlet, not the one the author wrote", async () => {
+    const state = await prepared([profile("customers", "file:///data/customers")]);
+
+    expect(
+      state.inletTarget(new Asset({ name: "customers", uri: "FILE:///data/Customers/" })),
+    ).toEqual({ kind: "asset", name: "customers", uri: "file:///data/customers" });
+  });
+
+  it("names an inlet alias by its name", async () => {
+    const state = await prepared([{ name: "daily_exports", type: "AssetAlias" }]);
+
+    expect(state.inletTarget(EXPORTS)).toEqual({ kind: "alias", name: "daily_exports" });
+  });
+
+  it("finds the asset an inlet reference points at, whichever way it is asked for", async () => {
+    const state = await prepared([
+      { name: "stored", type: "AssetNameRef" },
+      { uri: "file:///data/raw", type: "AssetUriRef" },
+    ]);
+
+    const stored = { kind: "asset", name: "stored", uri: "file:///data/stored" };
+    const raw = { kind: "asset", name: "raw", uri: "file:///data/raw" };
+    expect(state.inletTarget(Asset.ref({ name: "stored" }))).toEqual(stored);
+    expect(state.inletTarget(Asset.ref({ uri: "file:///data/stored" }))).toEqual(stored);
+    expect(state.inletTarget(new Asset({ name: "stored", uri: "file:///data/stored" }))).toEqual(
+      stored,
+    );
+    expect(state.inletTarget(Asset.ref({ name: "raw" }))).toEqual(raw);
+  });
+
+  it("takes a reference to a declared asset without a request", () => {
+    const state = createTaskAssets(
+      detailsWith({ inlets: [profile("orders", "file:///data/orders")] }),
+    );
+
+    expect(state.inletTarget(Asset.ref({ uri: "file:///data/orders" }))).toEqual({
+      kind: "asset",
+      name: "orders",
+      uri: "file:///data/orders",
+    });
+  });
+
+  it.each([
+    ["an asset that is not an inlet", CUSTOMERS, 'The asset "customers" is not an inlet'],
+    ["an alias that is not an inlet", EXPORTS, 'The alias "daily_exports" is not an inlet'],
+    [
+      "a reference to an asset that is not an inlet",
+      Asset.ref({ name: "raw" }),
+      'The reference to the asset named "raw" is not an inlet',
+    ],
+    [
+      "a reference by URI to one that is not an inlet",
+      Asset.ref({ uri: "file:///data/raw" }),
+      "is not an inlet of this task",
+    ],
+  ])("throws for %s", async (_what, wanted, message) => {
+    const state = await prepared([profile("orders", "file:///data/orders")]);
+
+    expect(() => state.inletTarget(wanted)).toThrow(message);
+  });
+
+  it("does not take an outlet for an inlet", () => {
+    const state = createTaskAssets(
+      detailsWith({ outlets: [profile("orders", "file:///data/orders")] }),
+    );
+
+    expect(() => state.inletTarget(ORDERS)).toThrow("is not an inlet of this task");
+  });
+
+  it("does not take a condition or something that is not an asset", async () => {
+    const state = await prepared([profile("orders", "file:///data/orders")]);
+
+    expect(() => state.inletTarget(ORDERS.and(CUSTOMERS) as unknown as Asset)).toThrow(
+      "not a condition",
+    );
+    expect(() => state.inletTarget({} as Asset)).toThrow("must be an asset");
+  });
+
+  it("matches the declared inlets of a Dag definition once their URIs are normalized", async () => {
+    const state = createTaskAssets(detailsWith(), {
+      inlets: [new Asset({ name: "orders", uri: "FILE:///data/Orders/" })],
+      outlets: [],
+      schedule: "@daily",
+    });
+    await connected(state, fakeRequests()).prepare();
+
+    expect(state.inletTarget(new Asset({ name: "orders", uri: "FILE:///data/Orders/" }))).toEqual({
+      kind: "asset",
+      name: "orders",
+      uri: "file:///data/orders",
+    });
+  });
+});
+
+describe("triggeringAssetEvents", () => {
+  function consumed(
+    name: string,
+    uri: string,
+    options: {
+      extra?: object;
+      aliases?: string[];
+      partition?: string | null;
+      timestamp?: string;
+    } = {},
+  ) {
+    return {
+      asset: { name, uri, extra: { owner: "sales" } },
+      extra: options.extra ?? {},
+      source_task_id: "produce",
+      source_dag_id: "producer",
+      source_run_id: "r1",
+      source_map_index: -1,
+      source_aliases: (options.aliases ?? []).map((alias) => ({ name: alias })),
+      timestamp: options.timestamp ?? "2026-12-01T00:00:00Z",
+      partition_key: options.partition ?? null,
+    };
+  }
+
+  const EVENTS = [
+    consumed("orders", "file:///data/orders", { extra: { rows: 42 }, partition: "2026-12-01" }),
+    consumed("customers", "file:///data/customers"),
+    consumed("orders", "file:///data/orders", { extra: { rows: 7 }, aliases: ["daily_exports"] }),
+  ];
+
+  const stateOf = () => createTaskAssets(detailsWith({}, EVENTS));
+
+  it("reads an event as the task sees it", () => {
+    const [first] = stateOf().triggeringAssetEvents(ORDERS);
+
+    expect(first).toEqual({
+      timestamp: new Date("2026-12-01T00:00:00Z"),
+      extra: { rows: 42 },
+      asset: { name: "orders", uri: "file:///data/orders", extra: { owner: "sales" } },
+      sourceDagId: "producer",
+      sourceTaskId: "produce",
+      sourceRunId: "r1",
+      sourceMapIndex: -1,
+      sourceAliases: [],
+      partitionKey: "2026-12-01",
+    });
+  });
+
+  it("answers the events of an asset in the order the run context lists them", () => {
+    const events = stateOf().triggeringAssetEvents(ORDERS);
+
+    expect(events.map((event) => event.extra)).toEqual([{ rows: 42 }, { rows: 7 }]);
+  });
+
+  it("answers the events that came through an alias, and the aliases they came through", () => {
+    const events = stateOf().triggeringAssetEvents(EXPORTS);
+
+    expect(events.map((event) => event.extra)).toEqual([{ rows: 7 }]);
+    expect(events[0]!.sourceAliases).toEqual(["daily_exports"]);
+  });
+
+  it("answers an empty list for an asset or an alias with no events, and for a run with none", () => {
+    const state = stateOf();
+
+    expect(state.triggeringAssetEvents(new Asset({ name: "other", uri: "file:///x" }))).toEqual([]);
+    expect(state.triggeringAssetEvents(new AssetAlias({ name: "other_alias" }))).toEqual([]);
+
+    const manual = createTaskAssets(detailsWith({}));
+    expect(manual.triggeringAssetEvents(ORDERS)).toEqual([]);
+    expect(manual.triggeringAssetEvents(EXPORTS)).toEqual([]);
+  });
+
+  it("matches a reference with the asset of each event, by name or by URI", () => {
+    const state = stateOf();
+
+    expect(state.triggeringAssetEvents(Asset.ref({ name: "orders" }))).toHaveLength(2);
+    expect(state.triggeringAssetEvents(Asset.ref({ uri: "file:///data/customers" }))).toHaveLength(
+      1,
+    );
+    expect(state.triggeringAssetEvents(Asset.ref({ name: "unknown" }))).toEqual([]);
+  });
+
+  it("reads the events of an asset the task does not declare", () => {
+    const state = createTaskAssets(
+      detailsWith({ schedule_assets: [profile("customers", "file:///data/customers")] }, EVENTS),
+    );
+
+    expect(state.triggeringAssetEvents(CUSTOMERS)).toHaveLength(1);
+  });
+
+  it("matches an asset by the normalized URI of the declared one", async () => {
+    const state = createTaskAssets(
+      detailsWith(undefined, [consumed("customers", "file:///data/customers")]),
+      {
+        inlets: [],
+        outlets: [],
+        schedule: schedules.assetOrTime(
+          new Asset({ name: "customers", uri: "FILE:///data/Customers/" }),
+          schedules.cron("0 3 * * *", "UTC"),
+        ),
+      },
+    );
+    await connected(state, fakeRequests()).prepare();
+
+    expect(
+      state.triggeringAssetEvents(new Asset({ name: "customers", uri: "FILE:///data/Customers/" })),
+    ).toHaveLength(1);
+  });
+
+  it("does not match an asset of the same name at another URI", () => {
+    const state = stateOf();
+
+    expect(
+      state.triggeringAssetEvents(new Asset({ name: "orders", uri: "file:///data/other" })),
+    ).toEqual([]);
+  });
+
+  it("throws for a declared reference that points at no asset", async () => {
+    const state = createTaskAssets(
+      detailsWith({ outlets: [{ name: "gone", type: "AssetNameRef" }] }, EVENTS),
+    );
+    await connected(state, fakeRequests()).prepare();
+
+    expect(() => state.triggeringAssetEvents(Asset.ref({ name: "gone" }))).toThrow(
+      'The reference to the asset named "gone" points at no asset',
+    );
+  });
+
+  it("answers the same events on every call, and nothing can change them", () => {
+    const state = stateOf();
+
+    const [first] = state.triggeringAssetEvents(ORDERS);
+
+    expect(state.triggeringAssetEvents(ORDERS)[0]).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first!.sourceAliases)).toBe(true);
+  });
+
+  it("fails when the timestamp of an event cannot be read", () => {
+    const state = createTaskAssets(
+      detailsWith({}, [consumed("orders", "file:///data/orders", { timestamp: "yesterday" })]),
+    );
+
+    expect(() => state.triggeringAssetEvents(ORDERS)).toThrow(
+      "the timestamp of a triggering asset event is not a date-time",
+    );
+  });
+
+  it("does not take a condition or something that is not an asset", () => {
+    const state = stateOf();
+
+    expect(() => state.triggeringAssetEvents(ORDERS.or(CUSTOMERS) as unknown as Asset)).toThrow(
+      "not a condition",
+    );
+    expect(() => state.triggeringAssetEvents(undefined as never)).toThrow("must be an asset");
   });
 });

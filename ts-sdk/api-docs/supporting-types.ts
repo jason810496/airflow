@@ -20,11 +20,15 @@
 /** @module Types */
 
 export type {
+  AssetEvent,
   ConnectionResult,
   GetXComOpts,
+  InletEventFilter,
+  InletEventQueryParams,
   JsonObject,
   JsonValue,
   PreviousSuccessfulDagRun,
   SetXComOpts,
   TaskStateStoreSetOpts,
+  TriggeringAssetEvent,
 } from "../src/index.js";

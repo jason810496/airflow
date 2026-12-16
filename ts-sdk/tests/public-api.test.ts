@@ -26,6 +26,7 @@ import type {
   AccessControl,
   ArgNameMap,
   AssetCondition,
+  AssetEvent,
   AssetExpression,
   AssetExtra,
   AssetLike,
@@ -39,6 +40,10 @@ import type {
   FileSystem,
   GetXComOpts,
   HookClass,
+  InletEventAccessor,
+  InletEventFilter,
+  InletEventQueryParams,
+  JsonObject,
   JsonValue,
   LoopContext,
   LoopDecision,
@@ -88,6 +93,7 @@ import type {
   TaskStateStoreSetOpts,
   Timedelta,
   TimedeltaParts,
+  TriggeringAssetEvent,
   Timetable,
   TriggerRef,
   TriggerRule,
@@ -1020,6 +1026,7 @@ describe("public API", () => {
       readonly dagRun: DagRun;
       readonly signal: AbortSignal;
       outletEvents(asset: AssetLike): OutletEventAccessor;
+      triggeringAssetEvents(asset: AssetLike): readonly TriggeringAssetEvent[];
     }>();
     expectTypeOf<OutletEventAccessor>().toEqualTypeOf<{
       setExtra(extra: AssetExtra): void;
@@ -1119,6 +1126,57 @@ describe("public API", () => {
     expectTypeOf<TaskClient["setRenderedMapIndex"]>().toEqualTypeOf<
       (label: string) => Promise<void>
     >();
+    expectTypeOf<TaskClient["inletEvents"]>().toEqualTypeOf<
+      (asset: AssetLike) => InletEventAccessor
+    >();
+    expectTypeOf<InletEventQueryParams>().toEqualTypeOf<{
+      after?: Date | string;
+      before?: Date | string;
+      ascending?: boolean;
+      limit?: number;
+      partitionKey?: string;
+      partitionKeyPattern?: string;
+      extra?: Readonly<Record<string, string>>;
+    }>();
+    expectTypeOf<InletEventFilter>().toEqualTypeOf<
+      Omit<InletEventQueryParams, "ascending" | "limit">
+    >();
+    expectTypeOf<InletEventAccessor>().toEqualTypeOf<{
+      query(params?: InletEventQueryParams): Promise<AssetEvent[]>;
+      first(filter?: InletEventFilter): Promise<AssetEvent | null>;
+      last(filter?: InletEventFilter): Promise<AssetEvent | null>;
+    }>();
+    expectTypeOf<AssetEvent>().toEqualTypeOf<{
+      readonly id: number;
+      readonly timestamp: Date;
+      readonly extra: JsonObject | null;
+      readonly asset: {
+        readonly name: string;
+        readonly uri: string;
+        readonly group: string;
+        readonly extra: JsonObject | null;
+      };
+      readonly sourceDagId: string | null;
+      readonly sourceTaskId: string | null;
+      readonly sourceRunId: string | null;
+      readonly sourceMapIndex: number | null;
+      readonly partitionKey: string | null;
+    }>();
+    expectTypeOf<TriggeringAssetEvent>().toEqualTypeOf<{
+      readonly timestamp: Date;
+      readonly extra: JsonObject;
+      readonly asset: {
+        readonly name: string;
+        readonly uri: string;
+        readonly extra: JsonObject;
+      };
+      readonly sourceDagId: string | null;
+      readonly sourceTaskId: string | null;
+      readonly sourceRunId: string | null;
+      readonly sourceMapIndex: number | null;
+      readonly sourceAliases: readonly string[];
+      readonly partitionKey: string | null;
+    }>();
     expectTypeOf<TaskClient["taskStateStore"]>().toEqualTypeOf<TaskStateStore>();
     expectTypeOf<TaskStateStore["get"]>().toEqualTypeOf<
       <T = unknown>(key: string) => Promise<T | null>

@@ -26,7 +26,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { LogChannel } from "../coordinator/log-channel.js";
 import type { AssetLike } from "./assets.js";
-import type { JsonValue } from "./client-types.js";
+import type { JsonValue, TriggeringAssetEvent } from "./client-types.js";
 import type { TaskClient } from "./client.js";
 import type { LoopContext } from "./loop.js";
 import type { OutletEventAccessor } from "./outlet-events.js";
@@ -145,6 +145,18 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
    * @throws when `asset` is not among the task's `outlets`, or is a reference that points at no asset.
    */
   outletEvents(asset: AssetLike): OutletEventAccessor;
+  /**
+   * The asset events that caused this Dag run, for an asset, a reference to one, or an alias
+   * they came through. Any asset works, not only one of the task's `inlets`, so a task can read
+   * the events of an asset its Dag is scheduled on. An asset with no events gives `[]`.
+   *
+   * ```ts
+   * const why = getContext().triggeringAssetEvents(orders);
+   * ```
+   *
+   * @throws when `asset` is a reference that the task declares and that points at no asset.
+   */
+  triggeringAssetEvents(asset: AssetLike): readonly TriggeringAssetEvent[];
 }
 
 /**

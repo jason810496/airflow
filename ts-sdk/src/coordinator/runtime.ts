@@ -482,6 +482,7 @@ async function handleTask(
   }
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
     returnsDagResult: details.ti_context.returns_dag_result === true,
+    assets,
   });
   assets.connect(client);
   const loop = details.ti_context.loop;
@@ -793,6 +794,7 @@ export function buildContext(
     dagRun,
     signal,
     outletEvents: (asset) => assets.outletEvents(asset),
+    triggeringAssetEvents: (asset) => assets.triggeringAssetEvents(asset),
   };
   return Object.freeze(ctx);
 }

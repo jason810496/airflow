@@ -63,6 +63,7 @@ export type {
   FileInfo,
   FileSystem,
   HookClass,
+  InletEventAccessor,
   LoopContext,
   LoopDecision,
   LoopOptions,

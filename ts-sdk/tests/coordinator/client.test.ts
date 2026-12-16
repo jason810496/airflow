@@ -18,6 +18,8 @@
  */
 
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { Asset, AssetAlias, type AssetLike } from "../../src/sdk/assets.js";
+import type { InletTarget } from "../../src/sdk/inlet-events.js";
 import { ConnectionNotFoundError } from "../../src/sdk/client.js";
 import { NEVER_EXPIRE } from "../../src/sdk/client-types.js";
 import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
@@ -75,6 +77,9 @@ const FAKE_CTX: TaskContext = {
   signal: new AbortController().signal,
   outletEvents: () => {
     throw new Error("outletEvents is not under test here");
+  },
+  triggeringAssetEvents: () => {
+    throw new Error("triggeringAssetEvents is not under test here");
   },
 };
 
@@ -1387,6 +1392,230 @@ describe("the asset requests", () => {
       await expect(client.validateInletsAndOutlets()).rejects.toThrowError(
         "ValidateInletsAndOutlets failed: API_SERVER_ERROR",
       );
+    });
+  });
+});
+
+describe("the asset event requests", () => {
+  const WIRE_EVENT = {
+    id: 7,
+    timestamp: "2026-12-01T08:30:00Z",
+    extra: { rows: 42 },
+    asset: { name: "orders", uri: "file:///orders", group: "asset", extra: { owner: "ts" } },
+    created_dagruns: [{ run_id: "r2", dag_id: "consumer" }],
+    source_task_id: "produce",
+    source_dag_id: "producer",
+    source_run_id: "r1",
+    source_map_index: -1,
+    partition_key: "2026-12-01",
+  };
+
+  const ORDERS_KEY = { name: "orders", uri: "file:///orders" };
+
+  function asking(
+    frame: { body: unknown; error?: unknown },
+    options: CoordinatorClientOptions = {},
+  ) {
+    const requests: Record<string, unknown>[] = [];
+    const comm = {
+      request: async (body: Record<string, unknown>) => {
+        requests.push(body);
+        return frame;
+      },
+    } as unknown as CommChannel;
+    return { client: createCoordinatorClient(comm, FAKE_CTX, FAKE_TI_ID, null, options), requests };
+  }
+
+  describe("getAssetEventByAsset", () => {
+    it("sends the asset and the filters, and maps the events", async () => {
+      const { client, requests } = asking({
+        body: { type: "AssetEventsResult", asset_events: [WIRE_EVENT] },
+      });
+
+      const events = await client.getAssetEventByAsset(ORDERS_KEY, {
+        ascending: false,
+        limit: 5,
+        partition_key: "2026-12-01",
+        extra: { rows: "42" },
+      });
+
+      expect(requests).toEqual([
+        {
+          type: "GetAssetEventByAsset",
+          ...ORDERS_KEY,
+          ascending: false,
+          limit: 5,
+          partition_key: "2026-12-01",
+          extra: { rows: "42" },
+        },
+      ]);
+      expect(events).toEqual([
+        {
+          id: 7,
+          timestamp: new Date("2026-12-01T08:30:00Z"),
+          extra: { rows: 42 },
+          asset: { name: "orders", uri: "file:///orders", group: "asset", extra: { owner: "ts" } },
+          sourceDagId: "producer",
+          sourceTaskId: "produce",
+          sourceRunId: "r1",
+          sourceMapIndex: -1,
+          partitionKey: "2026-12-01",
+        },
+      ]);
+    });
+
+    it("answers null for what the event leaves out", async () => {
+      const { client } = asking({
+        body: {
+          type: "AssetEventsResult",
+          asset_events: [
+            {
+              id: 8,
+              timestamp: "2026-12-01T08:30:00Z",
+              asset: { name: "orders", uri: "file:///orders", group: "asset" },
+              created_dagruns: [],
+            },
+          ],
+        },
+      });
+
+      expect(await client.getAssetEventByAsset(ORDERS_KEY, { ascending: true })).toEqual([
+        {
+          id: 8,
+          timestamp: new Date("2026-12-01T08:30:00Z"),
+          extra: null,
+          asset: { name: "orders", uri: "file:///orders", group: "asset", extra: null },
+          sourceDagId: null,
+          sourceTaskId: null,
+          sourceRunId: null,
+          sourceMapIndex: null,
+          partitionKey: null,
+        },
+      ]);
+    });
+
+    it("reads a timestamp the supervisor sends as a Date", async () => {
+      const at = new Date("2026-12-01T08:30:00Z");
+      const { client } = asking({
+        body: { type: "AssetEventsResult", asset_events: [{ ...WIRE_EVENT, timestamp: at }] },
+      });
+
+      const [event] = await client.getAssetEventByAsset(ORDERS_KEY, { ascending: true });
+
+      expect(event!.timestamp).toEqual(at);
+    });
+
+    it("throws for a timestamp it cannot read", async () => {
+      const { client } = asking({
+        body: {
+          type: "AssetEventsResult",
+          asset_events: [{ ...WIRE_EVENT, timestamp: "yesterday" }],
+        },
+      });
+
+      await expect(client.getAssetEventByAsset(ORDERS_KEY, { ascending: true })).rejects.toThrow(
+        "the timestamp of an asset event is not a date-time",
+      );
+    });
+
+    it("throws on an error", async () => {
+      const { client } = asking({ body: null, error: { error: "API_SERVER_ERROR" } });
+
+      await expect(client.getAssetEventByAsset(ORDERS_KEY, { ascending: true })).rejects.toThrow(
+        "GetAssetEventByAsset failed: API_SERVER_ERROR",
+      );
+    });
+
+    it("throws on any other reply", async () => {
+      const { client } = asking({ body: { type: "OKResponse", ok: true } });
+
+      await expect(client.getAssetEventByAsset(ORDERS_KEY, { ascending: true })).rejects.toThrow(
+        'GetAssetEventByAsset: unexpected response type "OKResponse"',
+      );
+    });
+  });
+
+  describe("getAssetEventByAssetAlias", () => {
+    it("sends the alias name and the filters, and maps the events", async () => {
+      const { client, requests } = asking({
+        body: { type: "AssetEventsResult", asset_events: [WIRE_EVENT] },
+      });
+
+      const events = await client.getAssetEventByAssetAlias("daily_exports", {
+        ascending: true,
+        after: "2026-12-01T00:00:00Z",
+      });
+
+      expect(requests).toEqual([
+        {
+          type: "GetAssetEventByAssetAlias",
+          alias_name: "daily_exports",
+          ascending: true,
+          after: "2026-12-01T00:00:00Z",
+        },
+      ]);
+      expect(events.map((event) => event.id)).toEqual([7]);
+    });
+  });
+
+  describe("inletEvents", () => {
+    const reply = { body: { type: "AssetEventsResult", asset_events: [WIRE_EVENT] } };
+    const ORDERS = new Asset({ name: "orders", uri: "file:///orders" });
+    const EXPORTS = new AssetAlias({ name: "daily_exports" });
+
+    /** Resolves each asset in `known` to its target, as the task's assets do, and throws for any other. */
+    function inletsOf(...known: [AssetLike, InletTarget][]) {
+      return {
+        inletTarget: vi.fn((asset: AssetLike) => {
+          const found = known.find(([candidate]) => candidate === asset);
+          if (found === undefined) throw new Error("orders is not an inlet of this task");
+          return found[1];
+        }),
+      };
+    }
+
+    it("queries an asset inlet by its name and URI", async () => {
+      const assets = inletsOf([ORDERS, { kind: "asset", ...ORDERS_KEY }]);
+      const { client, requests } = asking(reply, { assets });
+
+      const recent = await client.inletEvents(ORDERS).query({ ascending: false, limit: 5 });
+
+      expect(assets.inletTarget).toHaveBeenCalledExactlyOnceWith(ORDERS);
+      expect(requests).toEqual([
+        { type: "GetAssetEventByAsset", ...ORDERS_KEY, ascending: false, limit: 5 },
+      ]);
+      expect(recent.map((event) => event.id)).toEqual([7]);
+    });
+
+    it("queries an alias inlet by its name", async () => {
+      const { client, requests } = asking(reply, {
+        assets: inletsOf([EXPORTS, { kind: "alias", name: "daily_exports" }]),
+      });
+
+      await client.inletEvents(EXPORTS).last({ partitionKey: "2026-12-01" });
+
+      expect(requests).toEqual([
+        {
+          type: "GetAssetEventByAssetAlias",
+          alias_name: "daily_exports",
+          ascending: false,
+          limit: 1,
+          partition_key: "2026-12-01",
+        },
+      ]);
+    });
+
+    it("throws at once for an asset that is not an inlet, and sends nothing", () => {
+      const { client, requests } = asking(reply, { assets: inletsOf() });
+
+      expect(() => client.inletEvents(ORDERS)).toThrow("orders is not an inlet of this task");
+      expect(requests).toEqual([]);
+    });
+
+    it("throws when the client was given no task assets", () => {
+      const { client } = asking(reply);
+
+      expect(() => client.inletEvents(ORDERS)).toThrow("No asset is an inlet of this task");
     });
   });
 });

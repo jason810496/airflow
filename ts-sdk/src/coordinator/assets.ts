@@ -24,13 +24,15 @@
 //
 //     prepare():  normalize the declared URIs (only when the run context has none), look up the
 //                 asset of each reference, then ask Airflow whether an asset is inactive
-//     handler:    outletEvents() records events on the accessors
+//     handler:    outletEvents() records events on the accessors, inletEvents() asks for the events
+//                 of an inlet, and triggeringAssetEvents() reads the events that caused the Dag run
 //     report():   task_outlets and outlet_events of the SucceedTask
 
-import type { CoordinatorClient } from "./client.js";
-import type { AssetProfile, StartupDetails } from "./protocol.js";
+import { readWireTimestamp, type CoordinatorClient } from "./client.js";
+import type { AssetEventDagRunReference, AssetProfile, StartupDetails } from "./protocol.js";
 import { readAssetExpression, type Asset, type AssetLike, type AssetRef } from "../sdk/assets.js";
-import type { JsonObject, JsonValue } from "../sdk/client-types.js";
+import type { JsonObject, JsonValue, TriggeringAssetEvent } from "../sdk/client-types.js";
+import type { InletTarget } from "../sdk/inlet-events.js";
 import {
   OutletEventRecorder,
   type OutletEventAccessor,
@@ -87,12 +89,14 @@ export function createTaskAssets(
   declared?: DeclaredAssets,
 ): TaskAssetsState {
   const wire = details.ti_context.task_assets;
+  const consumed = details.ti_context.dag_run?.consumed_asset_events ?? [];
   if (wire != null) {
     return new TaskAssetsState({
       inlets: (wire.inlets ?? []).map(profileOfWire),
       outlets: (wire.outlets ?? []).map(profileOfWire),
       scheduled: (wire.schedule_assets ?? []).map(profileOfWire),
       normalized: true,
+      consumed,
     });
   }
   return new TaskAssetsState({
@@ -100,6 +104,7 @@ export function createTaskAssets(
     outlets: (declared?.outlets ?? []).map((like) => readLike(like, "An outlet").profile),
     scheduled: scheduledAssets(declared?.schedule),
     normalized: false,
+    consumed,
   });
 }
 
@@ -109,6 +114,8 @@ interface TaskAssetsInit {
   readonly scheduled: readonly Profile[];
   /** Whether every URI is already in the form Airflow stores. */
   readonly normalized: boolean;
+  /** The asset events that caused the Dag run, as the run context lists them. */
+  readonly consumed: readonly AssetEventDagRunReference[];
 }
 
 export class TaskAssetsState {
@@ -116,6 +123,8 @@ export class TaskAssetsState {
   #outlets: readonly Profile[];
   #scheduled: readonly Profile[];
   #normalized: boolean;
+  readonly #consumed: readonly AssetEventDagRunReference[];
+  #triggering: readonly TriggeringAssetEvent[] | undefined;
   #requests: AssetRequests | undefined;
   // Keyed `name:<name>` and `uri:<uri>`; null for a reference that points at no asset.
   readonly #lookups = new Map<string, ResolvedAsset | null>();
@@ -127,6 +136,7 @@ export class TaskAssetsState {
     this.#outlets = init.outlets;
     this.#scheduled = init.scheduled;
     this.#normalized = init.normalized;
+    this.#consumed = init.consumed;
   }
 
   /** Give the state what it asks the supervisor with. It exists once the client does. */
@@ -167,6 +177,51 @@ export class TaskAssetsState {
       this.#recorders.set(key, recorder);
     }
     return recorder;
+  }
+
+  /**
+   * What an `inletEvents()` call for `asset` reads events of. A reference is matched with the
+   * assets of the inlets, which `prepare()` has looked up, so it needs no request. Throws for an
+   * asset that is not an inlet of the task.
+   */
+  inletTarget(asset: AssetLike): InletTarget {
+    const wanted = readLike(asset, "The argument of inletEvents()").profile;
+    if (wanted.type === "AssetAlias") {
+      if (this.#inlets.some((inlet) => inlet.type === "AssetAlias" && inlet.name === wanted.name)) {
+        return { kind: "alias", name: wanted.name };
+      }
+    } else {
+      const inlet = this.#assetsOf(this.#inlets).find((found) => matches(wanted, found));
+      if (inlet !== undefined) return { kind: "asset", name: inlet.name, uri: inlet.uri };
+    }
+    throw new Error(`${label(wanted)} is not an inlet of this task`);
+  }
+
+  /**
+   * The events that caused the Dag run, for `asset`: those of the asset itself, or those that came
+   * through the alias. A reference is matched with the asset of each event, which is the asset a
+   * lookup would find, so it needs no request. Throws for a declared reference that points at no
+   * asset, and answers `[]` for any other asset with no events.
+   */
+  triggeringAssetEvents(asset: AssetLike): readonly TriggeringAssetEvent[] {
+    const wanted = readLike(asset, "The argument of triggeringAssetEvents()").profile;
+    const events = (this.#triggering ??= this.#consumed.map(readConsumedEvent));
+    switch (wanted.type) {
+      case "AssetAlias":
+        return events.filter((event) => event.sourceAliases.includes(wanted.name));
+      case "Asset": {
+        const { name, uri } = this.#knownAsset(wanted.name) ?? {
+          name: wanted.name,
+          uri: this.#normalizedUris.get(wanted.uri) ?? wanted.uri,
+        };
+        return events.filter((event) => event.asset.name === name && event.asset.uri === uri);
+      }
+      default:
+        if (this.#lookups.get(refKey(wanted)) === null) {
+          throw new Error(`${label(wanted)} points at no asset`);
+        }
+        return events.filter((event) => matches(wanted, event.asset));
+    }
   }
 
   /** `task_outlets` and `outlet_events` of the `SucceedTask`, as Python's task runner builds them. */
@@ -253,13 +308,14 @@ export class TaskAssetsState {
     return found;
   }
 
-  /** The concrete assets the task lists as outlets, with each reference as the asset it points at. */
-  #outletAssets(): ResolvedAsset[] {
+  /** The concrete assets among `lets`, with each reference as the asset it points at. */
+  #assetsOf(lets: readonly Profile[]): ResolvedAsset[] {
     const assets: ResolvedAsset[] = [];
-    for (const outlet of this.#outlets) {
-      if (outlet.type === "Asset") assets.push({ name: outlet.name, uri: outlet.uri, extra: {} });
-      else if (isRef(outlet)) {
-        const found = this.#lookups.get(refKey(outlet));
+    for (const profile of lets) {
+      if (profile.type === "Asset")
+        assets.push({ name: profile.name, uri: profile.uri, extra: {} });
+      else if (isRef(profile)) {
+        const found = this.#lookups.get(refKey(profile));
         if (found) assets.push(found);
       }
     }
@@ -275,9 +331,7 @@ export class TaskAssetsState {
       }
       throw new Error(`${label(wanted)} is not an outlet of this task`);
     }
-    const outlet = this.#outletAssets().find((asset) =>
-      wanted.type === "AssetUriRef" ? asset.uri === wanted.uri : asset.name === wanted.name,
-    );
+    const outlet = this.#assetsOf(this.#outlets).find((asset) => matches(wanted, asset));
     if (outlet !== undefined) return { kind: "asset", name: outlet.name, uri: outlet.uri };
     const key = isRef(wanted) ? refKey(wanted) : undefined;
     if (key !== undefined && this.#lookups.get(key) === null) {
@@ -317,6 +371,33 @@ export class TaskAssetsState {
     if (cached !== undefined) return cached;
     return this.#remember(await this.#connected().normalizeAssetUris([raw]), raw);
   }
+}
+
+/** Whether `asset` is the one `wanted` names: by its URI for a URI reference, by its name otherwise. */
+function matches(
+  wanted: ConcreteProfile | RefProfile,
+  asset: { readonly name: string; readonly uri: string },
+): boolean {
+  return wanted.type === "AssetUriRef" ? asset.uri === wanted.uri : asset.name === wanted.name;
+}
+
+/** An event of `consumed_asset_events` as the task reads it. */
+function readConsumedEvent(wire: AssetEventDagRunReference): TriggeringAssetEvent {
+  return Object.freeze({
+    timestamp: readWireTimestamp(wire.timestamp, "the timestamp of a triggering asset event"),
+    extra: wire.extra as JsonObject,
+    asset: Object.freeze({
+      name: wire.asset.name,
+      uri: wire.asset.uri,
+      extra: wire.asset.extra as JsonObject,
+    }),
+    sourceDagId: wire.source_dag_id ?? null,
+    sourceTaskId: wire.source_task_id ?? null,
+    sourceRunId: wire.source_run_id ?? null,
+    sourceMapIndex: wire.source_map_index ?? null,
+    sourceAliases: Object.freeze(wire.source_aliases.map((alias) => alias.name)),
+    partitionKey: wire.partition_key ?? null,
+  });
 }
 
 function isRef(profile: Profile): profile is RefProfile {

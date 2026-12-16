@@ -4921,12 +4921,17 @@ describe("coordinator runtime integration", () => {
     interface AnswerOptions {
       readonly inactive?: unknown[];
       readonly assets?: Record<string, unknown>[];
+      /** The events of the asset event queries, oldest first, whatever the filter is. */
+      readonly events?: Record<string, unknown>[];
     }
 
     /** A supervisor that normalizes by lower-casing and knows the assets in `assets`. */
-    function answers({ inactive = [], assets = [] }: AnswerOptions = {}): Responder {
+    function answers({ inactive = [], assets = [], events = [] }: AnswerOptions = {}): Responder {
       return (msgType, body) => {
         switch (msgType) {
+          case "GetAssetEventByAsset":
+          case "GetAssetEventByAssetAlias":
+            return { body: { type: "AssetEventsResult", asset_events: events } };
           case "ValidateInletsAndOutlets":
             return { body: { type: "InactiveAssetsResult", inactive_assets: inactive } };
           case "NormalizeAssetUris":
@@ -5251,6 +5256,153 @@ describe("coordinator runtime integration", () => {
 
       expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
       expect(assetRequests(result)).toEqual([]);
+    });
+
+    describe("inlet events and triggering events", () => {
+      const wireEvent = (id: number, extra: object, partition: string | null = null) => ({
+        id,
+        timestamp: "2026-12-01T08:30:00Z",
+        extra,
+        asset: { ...ORDERS_KEY, group: "asset", extra: {} },
+        created_dagruns: [],
+        source_task_id: "produce",
+        source_dag_id: "producer",
+        source_run_id: "r1",
+        source_map_index: -1,
+        partition_key: partition,
+      });
+
+      const consumedEvent = (extra: object, aliases: string[] = []) => ({
+        asset: { ...ORDERS_KEY, extra: {} },
+        extra,
+        source_task_id: "produce",
+        source_dag_id: "producer",
+        source_run_id: "r1",
+        source_map_index: -1,
+        source_aliases: aliases.map((name) => ({ name })),
+        timestamp: "2026-12-01T08:30:00Z",
+        partition_key: null,
+      });
+
+      const sentOf = (result: MockResult) =>
+        requestsOf(result, "SetXCom").map((body) => body["value"]);
+
+      it("reads the events of an inlet and the events that triggered the run", async () => {
+        testDag.task(
+          async () => {
+            const why = getContext().triggeringAssetEvents(ORDERS);
+            const events = getClient().inletEvents(ORDERS);
+            const recent = await events.query({ ascending: false, limit: 5 });
+            const oldest = await events.first({ partitionKey: "2026-12-01" });
+            const newest = await events.last({ extra: { rows: "42" } });
+            return {
+              triggering: why.map((event) => event.extra),
+              recent: recent.length,
+              oldest: oldest?.partitionKey ?? null,
+              newest: newest?.id ?? null,
+            };
+          },
+          { taskId: "consume", inlets: [ORDERS] },
+        )();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("consume", "test_dag", "r1", {
+            task_assets: { inlets: [ORDERS_PROFILE] },
+            dag_run: { consumed_asset_events: [consumedEvent({ rows: 42 })] },
+          }),
+          answers({
+            events: [wireEvent(1, { rows: 42 }, "2026-12-01"), wireEvent(2, { rows: 7 })],
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(sentOf(result)).toEqual([
+          { triggering: [{ rows: 42 }], recent: 2, oldest: "2026-12-01", newest: 1 },
+        ]);
+        expect(requestsOf(result, "GetAssetEventByAsset")).toEqual([
+          { type: "GetAssetEventByAsset", ...ORDERS_KEY, ascending: false, limit: 5 },
+          {
+            type: "GetAssetEventByAsset",
+            ...ORDERS_KEY,
+            ascending: true,
+            limit: 1,
+            partition_key: "2026-12-01",
+          },
+          {
+            type: "GetAssetEventByAsset",
+            ...ORDERS_KEY,
+            ascending: false,
+            limit: 1,
+            extra: { rows: "42" },
+          },
+        ]);
+      });
+
+      it("reads an inlet declared as a reference by the asset it points at", async () => {
+        testDag.task(
+          async () => (await getClient().inletEvents(ORDERS).query()).map((event) => event.id),
+          { taskId: "consume", inlets: [Asset.ref({ name: "orders" })] },
+        )();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("consume", "test_dag", "r1", {
+            task_assets: { inlets: [{ name: "orders", type: "AssetNameRef" }] },
+          }),
+          answers({ assets: [ORDERS_KEY], events: [wireEvent(3, {})] }),
+        );
+
+        expect(sentOf(result)).toEqual([[3]]);
+        expect(requestsOf(result, "GetAssetEventByAsset")).toEqual([
+          { type: "GetAssetEventByAsset", ...ORDERS_KEY, ascending: true },
+        ]);
+      });
+
+      it("gives a stub TaskHandler the events of the assets of its run context", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "consume_stub", async () => ({
+            triggering: getContext()
+              .triggeringAssetEvents(Asset.ref({ name: "orders" }))
+              .map((event) => event.extra),
+            recent: (
+              await getClient()
+                .inletEvents(Asset.ref({ name: "orders" }))
+                .query()
+            ).length,
+          })),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("consume_stub", "py_dag", "r1", {
+            task_assets: { inlets: [ORDERS_PROFILE] },
+            dag_run: { consumed_asset_events: [consumedEvent({ via: "stub" })] },
+          }),
+          answers({ events: [wireEvent(5, { via: "stub" })] }),
+        );
+
+        expect(sentOf(result)).toEqual([{ triggering: [{ via: "stub" }], recent: 1 }]);
+      });
+
+      it("gives a stub TaskHandler without task_assets no inlets, and still its triggering events", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "consume_stub", async () => {
+            const triggering = getContext().triggeringAssetEvents(ORDERS).length;
+            getClient().inletEvents(ORDERS);
+            return triggering;
+          }),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("consume_stub", "py_dag", "r1", {
+            dag_run: { consumed_asset_events: [consumedEvent({})] },
+          }),
+          answers(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(
+          result.logRecords.some((r) => JSON.stringify(r).includes("is not an inlet of this task")),
+        ).toBe(true);
+      });
     });
 
     it("sends the outlets for each instance of a mapped task", async () => {
