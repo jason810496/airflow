@@ -27,6 +27,7 @@ import { brand } from "../../src/sdk/brand.js";
 import {
   checkImportPath,
   encodePythonKwargs,
+  parseOffsetDateTime,
   Timedelta,
   timedelta,
   type PythonKwargs,
@@ -321,5 +322,27 @@ describe("checkImportPath", () => {
     expect(() => checkImportPath("ref()", path)).toThrow(
       `ref() needs the import path of a Python class, such as "my_plugin.timetables.Workday", not ${found}`,
     );
+  });
+});
+
+describe("parseOffsetDateTime", () => {
+  it.each([
+    ["a Z offset", "2026-12-01T08:30:00Z", Date.UTC(2026, 11, 1, 8, 30)],
+    ["a positive offset", "2026-12-01T08:30:00+01:00", Date.UTC(2026, 11, 1, 7, 30)],
+    ["a negative offset", "2026-12-01T08:30:00-05:30", Date.UTC(2026, 11, 1, 14, 0)],
+    ["no seconds", "2026-12-01T08:30Z", Date.UTC(2026, 11, 1, 8, 30)],
+    ["a fraction", "2026-12-01T08:30:00.123456Z", Date.UTC(2026, 11, 1, 8, 30, 0, 123)],
+  ])("reads %s", (_what, text, instant) => {
+    expect(parseOffsetDateTime(text)).toBe(instant);
+  });
+
+  it.each([
+    ["no offset", "2026-12-01T08:30:00"],
+    ["no time", "2026-12-01"],
+    ["a day that does not exist", "2026-02-30T00:00:00Z"],
+    ["an offset of 24 hours", "2026-12-01T08:30:00+24:00"],
+    ["a year Python cannot hold", "0000-01-01T00:00:00Z"],
+  ])("answers undefined for %s", (_what, text) => {
+    expect(parseOffsetDateTime(text)).toBeUndefined();
   });
 });

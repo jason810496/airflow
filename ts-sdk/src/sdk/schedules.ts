@@ -35,7 +35,7 @@ import {
   readPartitionMapper,
 } from "./partition-mapper.js";
 import { describeType } from "./plain-json.js";
-import { isPythonDatetimeInstant } from "./python-kwargs.js";
+import { isPythonDatetimeInstant, parseOffsetDateTime } from "./python-kwargs.js";
 import { hasTimetableBrand, Timetable, timetableParseForm } from "./timetable.js";
 
 const CRON_TRIGGER = "airflow.timetables.trigger.CronTriggerTimetable";
@@ -448,11 +448,6 @@ function describeValue(value: unknown): string {
   return typeof value === "number" ? String(value) : describeType(value);
 }
 
-// An ISO 8601 date and time with an offset: a `Z` or `+hh:mm`. `Date.parse` reads one without as
-// local time, which Python's `datetime` would hold as naive.
-const OFFSET_DATE_TIME =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})$/;
-
 interface EventDate {
   readonly instant: number;
   readonly text: string;
@@ -482,26 +477,6 @@ function readEventDate(label: string, value: unknown, index: number): EventDate 
     );
   }
   return { instant, text: value };
-}
-
-function parseOffsetDateTime(text: string): number | undefined {
-  const parts = OFFSET_DATE_TIME.exec(text);
-  if (parts === null) return undefined;
-  const [, year, month, day, hour, minute, second = "00", fraction = "", offset] = parts;
-  const local = `${year}-${month}-${day}T${hour}:${minute}:${second}`;
-  const millis = fraction.padEnd(3, "0").slice(0, 3);
-  const utc = Date.parse(`${local}.${millis}Z`);
-  // A date that does not exist, such as February 30, rolls over in `Date`, so compare it back.
-  if (Number.isNaN(utc) || new Date(utc).toISOString().slice(0, 19) !== local) return undefined;
-  let offsetMs = 0;
-  if (offset !== "Z") {
-    const hours = Number(offset!.slice(1, 3));
-    const minutes = Number(offset!.slice(4, 6));
-    if (hours > 23 || minutes > 59) return undefined;
-    offsetMs = (offset!.startsWith("-") ? -1 : 1) * (hours * 60 + minutes) * 60_000;
-  }
-  const instant = utc - offsetMs;
-  return isPythonDatetimeInstant(instant) ? instant : undefined;
 }
 
 function readMapperPairs(label: string, value: unknown): [JsonObject, PartitionMapperParseForm][] {
