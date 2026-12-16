@@ -20,6 +20,7 @@ import time
 from datetime import UTC, datetime
 from functools import cached_property
 from http import HTTPStatus
+from json import loads
 
 import boto3
 import requests
@@ -30,6 +31,7 @@ from airflow_e2e_tests.constants import (
     AIRFLOW_WWW_USER_PASSWORD,
     AIRFLOW_WWW_USER_USERNAME,
     DOCKER_COMPOSE_HOST_PORT,
+    MOTO_ENDPOINT_URL,
 )
 
 
@@ -38,6 +40,17 @@ def get_s3_client():
     return boto3.client(
         "s3",
         endpoint_url="http://localhost:4566",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+        region_name="us-east-1",
+    )
+
+
+def get_moto_s3_client():
+    """Return a boto3 S3 client configured to use the moto server of the ts_sdk stack."""
+    return boto3.client(
+        "s3",
+        endpoint_url=MOTO_ENDPOINT_URL,
         aws_access_key_id="test",
         aws_secret_access_key="test",
         region_name="us-east-1",
@@ -229,6 +242,36 @@ class AirflowClient:
     def get_dag_run(self, dag_id: str, run_id: str):
         """Get a Dag run, with its state, run type and conf."""
         return self._make_request(method="GET", endpoint=f"dags/{dag_id}/dagRuns/{run_id}")
+
+    def get_dag_run_result(self, dag_id: str, run_id: str, timeout: float = 600) -> dict:
+        """
+        Wait for a Dag run to end and return the last line the ``wait`` endpoint streams.
+
+        The line holds the run's ``state`` and, when a task is marked as the Dag result, ``results``, which
+        maps each result task's id to its return value.
+        """
+        base_url = f"http://{DOCKER_COMPOSE_HOST_PORT}/api/v2"
+        response = requests.get(
+            f"{base_url}/dags/{dag_id}/dagRuns/{run_id}/wait",
+            headers={"Authorization": f"Bearer {self.token}"},
+            params={"interval": 1},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        lines = [line for line in response.text.splitlines() if line.strip()]
+        return loads(lines[-1])
+
+    def list_import_errors(self) -> list[dict]:
+        """List the Dag import errors, each with the file name and the stack trace."""
+        errors: list[dict] = []
+        limit = 100
+        while True:
+            resp = self._make_request(
+                method="GET", endpoint="importErrors", params={"limit": limit, "offset": len(errors)}
+            )
+            errors.extend(resp["import_errors"])
+            if not resp["import_errors"] or len(errors) >= resp["total_entries"]:
+                return errors
 
     def trigger_dag_and_wait(self, dag_id: str, json=None):
         """Trigger a DAG and wait for it to complete."""

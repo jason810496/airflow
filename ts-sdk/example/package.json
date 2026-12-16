@@ -17,7 +17,8 @@
     "@apache-airflow/providers-python-amazon": "file:../providers/python/amazon",
     "@apache-airflow/providers-python-common-ai": "file:../providers/python/common-ai",
     "@apache-airflow/ts-sdk": "file:..",
-    "@apache-airflow/ts-sdk-storage": "file:../storage"
+    "@apache-airflow/ts-sdk-storage": "file:../storage",
+    "opendal": "0.49.13"
   },
   "devDependencies": {
     "@aws-sdk/client-glue": "^3.1181.0",

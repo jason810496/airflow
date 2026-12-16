@@ -25,6 +25,11 @@
 # A native TypeScript Dag has no Python Dag file: the Dag processor runs node on
 # the bundle itself to parse it, so it gets the same bundle mount and node binary.
 # The API server reads Dag source from the database and needs neither.
+#
+# The example's node_modules is mounted at /opt/airflow/node_modules, where node finds it from the
+# Dags folder and from ts-bundles. It holds the opendal module the bundles load, and it is the
+# node_modules_path of the provider runner. Its packages are symlinks into the workspace's
+# node_modules (../../node_modules), so that one is mounted at /opt/node_modules.
 ---
 services:
   node-provider:
@@ -43,6 +48,8 @@ services:
     volumes:
       - ./ts-bundles:/opt/airflow/ts-bundles:ro
       - nodejs-bin:/opt/nodejs:ro
+      - ${TS_EXAMPLE_NODE_MODULES_PATH:-./node_modules}:/opt/airflow/node_modules:ro
+      - ${TS_WORKSPACE_NODE_MODULES_PATH:-./node_modules}:/opt/node_modules:ro
     depends_on:
       node-provider:
         condition: service_completed_successfully
@@ -51,6 +58,8 @@ services:
     volumes:
       - ./ts-bundles:/opt/airflow/ts-bundles:ro
       - nodejs-bin:/opt/nodejs:ro
+      - ${TS_EXAMPLE_NODE_MODULES_PATH:-./node_modules}:/opt/airflow/node_modules:ro
+      - ${TS_WORKSPACE_NODE_MODULES_PATH:-./node_modules}:/opt/node_modules:ro
     command: celery worker -q typescript,default
     depends_on:
       node-provider:

@@ -67,6 +67,7 @@ from airflow_e2e_tests.constants import (
     LANG_SDK_XCOM_OBJECT_STORAGE_COMPOSE_PATH,
     LOCALSTACK_PATH,
     LOGS_FOLDER,
+    MOTO_COMPOSE_PATH,
     NODE_IMAGE,
     OPENLINEAGE_COMPAT_DB_COMPOSE_PATH,
     OPENLINEAGE_COMPOSE_PATH,
@@ -77,13 +78,18 @@ from airflow_e2e_tests.constants import (
     SCALA_SPARK_EXAMPLE_LIBS_PATH,
     TEST_REPORT_FILE,
     TS_COMPOSE_PATH,
+    TS_NODE_MODULES_CONTAINER_PATH,
     TS_SDK_BUILD_HOME_PATH,
+    TS_SDK_EXAMPLE_NODE_MODULES_PATH,
     TS_SDK_EXAMPLE_PATH,
+    TS_SDK_NODE_MODULES_PATH,
+    TS_SDK_PROVIDERS,
     TS_SDK_ROOT_PATH,
     XCOM_BUCKET,
     YAML_DAG_COMPOSE_PATH,
     YAML_DAGS_PATH,
 )
+from airflow_e2e_tests.e2e_test_utils.ts_sdk_example import stage_example_files
 
 from tests_common.test_utils.fernet import generate_fernet_key_string
 
@@ -879,11 +885,26 @@ def _setup_openlineage_integration(dot_env_file, tmp_dir, compose_file_names):
         compose_file_names.append("openlineage-compat-db.yml")
 
 
-def _build_ts_sdk_example_bundle(*, native=False):
-    build_commands = (
-        "pnpm install --frozen-lockfile && pnpm run build && cd example && pnpm install"
-        " && pnpm run build && pnpm run build:ai-approval"
-    )
+_TS_NODE_MODULES_ENV = (
+    f"TS_EXAMPLE_NODE_MODULES_PATH={TS_SDK_EXAMPLE_NODE_MODULES_PATH}\n"
+    f"TS_WORKSPACE_NODE_MODULES_PATH={TS_SDK_NODE_MODULES_PATH}\n"
+)
+
+
+def _build_ts_sdk_example_bundle(*, native=False, all_bundles=False):
+    """Build the example into ``ts-sdk/example/dist``: the main bundle, or every bundle with *all_bundles*."""
+    if all_bundles:
+        # The example imports the storage and provider packages, which it installs as copies of their builds.
+        # Every bundle in dist is deployed, so a bundle an earlier build left there must not stay.
+        build_commands = (
+            "pnpm install --frozen-lockfile && pnpm run build && pnpm run build:packages && cd example"
+            " && rm -rf dist && pnpm install && pnpm run build:all"
+        )
+    else:
+        build_commands = (
+            "pnpm install --frozen-lockfile && pnpm run build && cd example && pnpm install"
+            " && pnpm run build && pnpm run build:ai-approval"
+        )
     if native:
         console.print("[yellow]Building TypeScript SDK example bundle (host toolchain)...")
         subprocess.run(["bash", "-c", build_commands], cwd=TS_SDK_ROOT_PATH, check=True)
@@ -926,29 +947,23 @@ def _build_ts_sdk_example_bundle(*, native=False):
 
 
 def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
-    """Set up the ts_sdk E2E test mode."""
-    _build_ts_sdk_example_bundle(native=LANG_SDK_NATIVE_TOOLCHAIN)
+    """
+    Set up the ts_sdk E2E test mode.
+
+    Builds the TypeScript SDK example and puts every bundle, Python Dag and plugin into the stack.
+    ``aws_default`` points at the moto server of ``moto.yml``. The NodeCoordinator runs the operators that no
+    bundle declares, such as those of ``apache-airflow-providers-ts-amazon``, in the provider runner it
+    finds in the example's ``node_modules``.
+    """
+    _build_ts_sdk_example_bundle(native=LANG_SDK_NATIVE_TOOLCHAIN, all_bundles=True)
 
     copyfile(TS_COMPOSE_PATH, tmp_dir / "ts.yml")
+    copyfile(MOTO_COMPOSE_PATH, tmp_dir / "moto.yml")
 
     # Deliberately no metadata sidecar: the coordinator must resolve the schema
     # version from the metadata airflow-ts-pack embedded in the bundle.
-    ts_bundles_dir = tmp_dir / "ts-bundles"
-    ts_bundles_dir.mkdir()
-    # Deliberately renamed: the coordinator routes on embedded metadata, not on a fixed name.
-    copyfile(TS_SDK_EXAMPLE_PATH / "dist" / "bundle.min.mjs", ts_bundles_dir / "example.min.mjs")
-    # A native Dag: the Dag processor parses it, so `ts_hitl_ai_approval` has no Python Dag file.
-    copyfile(TS_SDK_EXAMPLE_PATH / "dist" / "ai-approval.min.mjs", ts_bundles_dir / "ai-approval.min.mjs")
-    # The same artifact inside the Dag bundle, where the Dag processor finds its native Dag.
-    (tmp_dir / "dags" / "typescript").mkdir()
-    copyfile(
-        TS_SDK_EXAMPLE_PATH / "dist" / "bundle.min.mjs", tmp_dir / "dags" / "typescript" / "example.min.mjs"
-    )
-
-    # Both of the example bundle's Dags: one bundle.mjs provides for two dag_ids,
-    # and the tests check that dispatch tells their same-named tasks apart.
-    for dag_file in ("typescript_example.py", "typescript_taskflow_example.py"):
-        copyfile(TS_SDK_EXAMPLE_PATH / "dags" / dag_file, tmp_dir / "dags" / dag_file)
+    stage_example_files(TS_SDK_EXAMPLE_PATH, tmp_dir)
+    provider_paths = _write_providers_mount_override(tmp_dir, TS_SDK_PROVIDERS)
 
     dag_bundle_config = _build_dag_bundle_config({"ts-task-handlers": "/opt/airflow/ts-bundles"})
     # "ts" is the only NodeCoordinator, so it parses the native Dag in every Dag bundle
@@ -961,19 +976,34 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
                 "kwargs": {
                     "task_handler_bundle_name": "ts-task-handlers",
                     "node_executable": "/opt/nodejs/node",
+                    "node_modules_path": TS_NODE_MODULES_CONTAINER_PATH,
                 },
             },
         }
     )
     queue_to_coordinator = json.dumps({"typescript": "ts"})
+    aws_default_conn = json.dumps(
+        {
+            "conn_type": "aws",
+            "login": "test",
+            "password": "test",
+            "extra": {"endpoint_url": "http://moto:5000", "region_name": "us-east-1"},
+        }
+    )
 
     dot_env_file.write_text(
         f"AIRFLOW_UID={os.getuid()}\n"
         f"NODE_IMAGE={NODE_IMAGE}\n"
+        f"{_TS_NODE_MODULES_ENV}"
+        f"_PIP_ADDITIONAL_REQUIREMENTS={' '.join(provider_paths)}\n"
         # single-quoted so Docker Compose reads the JSON literally
         f"AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST='{dag_bundle_config}'\n"
         f"AIRFLOW__SDK__COORDINATORS='{coordinator_config}'\n"
         f"AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{queue_to_coordinator}'\n"
+        f"AIRFLOW_CONN_AWS_DEFAULT='{aws_default_conn}'\n"
+        # The coordinator gives the runtime this as the timeout of a sensor that sets none, so a stuck sensor
+        # fails the run instead of waiting for the seven days of the default.
+        "AIRFLOW__SENSORS__DEFAULT_TIMEOUT=300\n"
         "AIRFLOW_CONN_TYPESCRIPT_EXAMPLE_HTTP=http://user:pass@example.com/\n"
         "AIRFLOW_VAR_TYPESCRIPT_EXAMPLE_GREETING=greetings from e2e\n"
     )
@@ -1050,6 +1080,7 @@ def _setup_lang_sdk_xcom_object_storage_integration(dot_env_file, tmp_dir):
     dot_env_file.write_text(
         f"AIRFLOW_UID={os.getuid()}\n"
         f"NODE_IMAGE={NODE_IMAGE}\n"
+        f"{_TS_NODE_MODULES_ENV}"
         f"{_XCOM_OBJECT_STORAGE_ENV}"
         # Single-quote the JSON values so Docker Compose reads them literally.
         f"AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST='{dag_bundle_config}'\n"
@@ -1119,7 +1150,7 @@ def spin_up_airflow_environment(tmp_path_factory: pytest.TempPathFactory):
         compose_file_names.append("openlineage.yml")
         _setup_openlineage_integration(dot_env_file, tmp_dir, compose_file_names)
     elif E2E_TEST_MODE == "ts_sdk":
-        compose_file_names.append("ts.yml")
+        compose_file_names.extend(["ts.yml", "moto.yml", "providers-mount.yml"])
         _setup_ts_sdk_integration(dot_env_file, tmp_dir)
     elif E2E_TEST_MODE == "yaml_dag":
         compose_file_names.extend(["localstack.yml", "yaml-dag.yml"])

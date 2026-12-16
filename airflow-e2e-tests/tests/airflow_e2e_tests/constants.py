@@ -126,6 +126,18 @@ TS_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "ts.yml"
 NODE_IMAGE = os.environ.get("NODE_IMAGE", "node:22-slim")
 # Writable HOME for the containerized pnpm build; gitignored, caches persist.
 TS_SDK_BUILD_HOME_PATH = AIRFLOW_ROOT_PATH / "files" / "pnpm-home"
+# The example's node_modules holds the SDK and providers the provider runner loads, and the native opendal
+# module the bundles load. Its packages are symlinks into the workspace's node_modules, so ts.yml mounts
+# both with the same layout as on the host.
+TS_SDK_NODE_MODULES_PATH = TS_SDK_ROOT_PATH / "node_modules"
+TS_SDK_EXAMPLE_NODE_MODULES_PATH = TS_SDK_EXAMPLE_PATH / "node_modules"
+TS_NODE_MODULES_CONTAINER_PATH = "/opt/airflow/node_modules"
+# Python providers the example Dags import that the PROD image does not ship; installed from the tree.
+TS_SDK_PROVIDERS = ["ts.amazon", "common.ai"]
+
+# An in-memory AWS API server in the stack. ``aws_default`` points at it, and the host reaches it on a published port.
+MOTO_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "moto.yml"
+MOTO_ENDPOINT_URL = os.environ.get("MOTO_ENDPOINT_URL", "http://localhost:5555")
 
 # YAML Dag E2E test paths
 YAML_DAGS_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "yaml-dags"

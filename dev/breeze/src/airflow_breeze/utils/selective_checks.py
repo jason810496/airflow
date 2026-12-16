@@ -368,7 +368,9 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             # API documentation entry points and Markdown do not affect runtime e2e tests.
             r"^ts-sdk/(?!api-docs/)(?!.*\.md$).*",
             r"^airflow-e2e-tests/tests/airflow_e2e_tests/ts_sdk_tests/.*",
+            r"^airflow-e2e-tests/tests/airflow_e2e_tests/e2e_test_utils/ts_sdk_example\.py$",
             r"^airflow-e2e-tests/docker/ts\.yml$",
+            r"^airflow-e2e-tests/docker/moto\.yml$",
             r"^task-sdk/src/airflow/sdk/coordinators/_subprocess\.py$",
             r"^task-sdk/src/airflow/sdk/coordinators/node/.*",
             *LANG_SDK_NATIVE_DAG_PARSING_FILES,
