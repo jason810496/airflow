@@ -65,6 +65,18 @@ function requireId(label: string, value: string): string {
  * it, including any TaskGroup prefix. Both are written out: nothing is derived
  * from the handler's function name, which the build step is free to rename.
  *
+ * The assets of the task are the `inlets` and `outlets` of its `@task.stub`, mapped or not. A
+ * handler names one with an asset or a reference, by name or by URI, and uses `outletEvents`,
+ * `inletEvents`, `triggeringAssetEvents` and `assetStateStore` as the task of a Dag definition does.
+ *
+ * ```ts
+ * bundle.register(
+ *   new TaskHandler("etl", "load", async () => {
+ *     getContext().outletEvents(Asset.ref({ name: "orders" })).setExtra({ rows: 42 });
+ *   }),
+ * );
+ * ```
+ *
  * Identity and a body, and no more. A handler has no factory to call, so wiring
  * one the way a natively declared task is wired is a compile error rather than
  * a runtime throw. For a native Dag, use {@link Dag} instead.

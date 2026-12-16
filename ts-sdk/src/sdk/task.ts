@@ -142,6 +142,8 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
    * getContext().outletEvents(orders).setExtra({ rows: 42 });
    * ```
    *
+   * In a stub TaskHandler the outlets are those of the `@task.stub` in the Python Dag.
+   *
    * @throws when `asset` is not among the task's `outlets`, or is a reference that points at no asset.
    */
   outletEvents(asset: AssetLike): OutletEventAccessor;

@@ -5557,5 +5557,182 @@ describe("coordinator runtime integration", () => {
         outlet_events: [{ dest_asset_key: ORDERS_KEY, extra: { n: 2 } }],
       });
     });
+
+    describe("a stub TaskHandler's outlets", () => {
+      const messageOf = (result: MockResult, text: string) =>
+        result.logRecords.some((r) => JSON.stringify(r).includes(text));
+
+      it("records the event of an outlet it names by reference, under the asset of the run context", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "by_name", async () => {
+            getContext()
+              .outletEvents(Asset.ref({ name: "orders" }))
+              .setExtra({ via: "stub" });
+          }),
+          new TaskHandler("py_dag", "by_uri", async () => {
+            getContext()
+              .outletEvents(Asset.ref({ uri: ORDERS_KEY.uri }))
+              .setExtra({ via: "uri" });
+          }),
+        );
+
+        for (const [taskId, extra] of [
+          ["by_name", { via: "stub" }],
+          ["by_uri", { via: "uri" }],
+        ] as const) {
+          const result = await driveSupervisor(
+            makeStartupDetails(taskId, "py_dag", "r1", {
+              task_assets: { outlets: [ORDERS_PROFILE] },
+            }),
+            answers(),
+          );
+
+          expect(result.firstResponse!.body).toMatchObject({
+            type: "SucceedTask",
+            task_outlets: [ORDERS_PROFILE],
+            outlet_events: [{ dest_asset_key: ORDERS_KEY, extra }],
+          });
+          // The run context holds the asset, so a reference to it needs no lookup.
+          expect(assetRequests(result)).toEqual(["ValidateInletsAndOutlets"]);
+        }
+      });
+
+      it("looks up an outlet the Python task declared as a reference, before the handler runs", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "by_ref", async () => {
+            getContext().outletEvents(ORDERS).setExtra({ via: "ref" });
+          }),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("by_ref", "py_dag", "r1", {
+            task_assets: { outlets: [{ name: "orders", type: "AssetNameRef" }] },
+          }),
+          answers({ assets: [ORDERS_KEY] }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "SucceedTask",
+          task_outlets: [{ name: "orders", type: "AssetNameRef" }],
+          outlet_events: [{ dest_asset_key: ORDERS_KEY, extra: { via: "ref" } }],
+        });
+        expect(assetRequests(result)).toEqual(["GetAssetByName", "ValidateInletsAndOutlets"]);
+      });
+
+      it("reports the outlets of a stub that records no event, so Airflow adds the default one", async () => {
+        bundle.register(new TaskHandler("py_dag", "quiet", async () => "quiet"));
+
+        const result = await driveSupervisor(
+          makeStartupDetails("quiet", "py_dag", "r1", {
+            task_assets: { outlets: [ORDERS_PROFILE, EXPORTS_PROFILE] },
+          }),
+          answers(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "SucceedTask",
+          task_outlets: [ORDERS_PROFILE, EXPORTS_PROFILE],
+          outlet_events: [],
+        });
+      });
+
+      it("adds an event through an alias the Python task declares", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "export", async () => {
+            await getContext()
+              .outletEvents(EXPORTS)
+              .add(new Asset({ name: "export_1", uri: "FILE:///data/Exports/1" }), { rows: 7 });
+          }),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("export", "py_dag", "r1", {
+            task_assets: { outlets: [EXPORTS_PROFILE] },
+          }),
+          answers(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "SucceedTask",
+          task_outlets: [EXPORTS_PROFILE],
+          outlet_events: [
+            {
+              source_alias_name: "daily_exports",
+              dest_asset_key: { name: "export_1", uri: "file:///data/exports/1" },
+              extra: { rows: 7 },
+            },
+          ],
+        });
+      });
+
+      it("fails when the handler names an asset the Python task does not declare", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "stray", async () => {
+            getContext().outletEvents(CUSTOMERS);
+          }),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("stray", "py_dag", "r1", {
+            task_assets: { outlets: [ORDERS_PROFILE] },
+          }),
+          answers(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(messageOf(result, 'The asset \\"customers\\" is not an outlet of this task')).toBe(
+          true,
+        );
+      });
+
+      it("does not take an inlet for an outlet", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "read_only", async () => {
+            getContext().outletEvents(Asset.ref({ name: "orders" }));
+          }),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("read_only", "py_dag", "r1", {
+            task_assets: { inlets: [ORDERS_PROFILE] },
+          }),
+          answers(),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(
+          messageOf(
+            result,
+            'The reference to the asset named \\"orders\\" is not an outlet of this task',
+          ),
+        ).toBe(true);
+      });
+
+      it("sends a mapped stub's outlets for each instance, whatever name the handler uses", async () => {
+        bundle.register(
+          new TaskHandler("py_dag", "fan", async ({ n }: { n: number }) => {
+            getContext()
+              .outletEvents(Asset.ref({ name: "orders" }))
+              .setExtra({ n });
+          }),
+        );
+
+        for (const n of [1, 2, 3]) {
+          const details = makeStartupDetails("fan", "py_dag", "r1", {
+            arg_bindings: [{ name: "n", kind: "literal", value: n }],
+            task_assets: { outlets: [ORDERS_PROFILE] },
+          }) as { ti: { map_index: number } };
+          details.ti.map_index = n - 1;
+
+          const result = await driveSupervisor(details, answers());
+
+          expect(result.firstResponse!.body).toMatchObject({
+            type: "SucceedTask",
+            task_outlets: [ORDERS_PROFILE],
+            outlet_events: [{ dest_asset_key: ORDERS_KEY, extra: { n } }],
+          });
+        }
+      });
+    });
   });
 });
