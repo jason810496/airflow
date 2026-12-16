@@ -88,15 +88,55 @@ PlaywrightTestOperator(
 
 The Python class only serializes its arguments. The TypeScript coordinator runs the operator with Playwright.
 
+### Escape hatch: any operator by its class path
+
+Bindings cover the operators of released providers. For an operator without a binding, such as one from a newer
+provider version or a custom operator in the worker image, each SDK can name the operator by its Python class path:
+
+| Dag in | Escape hatch |
+| --- | --- |
+| TypeScript | `python.useOperator(classpath, kwargs)` from `@apache-airflow/ts-sdk/python` |
+| Go | `python.UseOperator(classpath, kwargs)` from `github.com/apache/airflow/go-sdk/python` |
+| Java | `Python.useOperator(classpath, kwargs)` from `org.apache.airflow.sdk.python` |
+| Python | `LangSdkOperator(operator=classpath, operator_kwargs=kwargs, ...)` from `airflow.sdk`, for an operator implemented in a Lang SDK |
+
+```ts
+import * as python from "@apache-airflow/ts-sdk/python";
+
+dag.task(
+  "write_report",
+  python.useOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator", {
+    s3_bucket: "reports",
+    s3_key: "runs/{{ run_id }}.json",
+    data: report,
+  }),
+);
+```
+
+```python
+from airflow.sdk import LangSdkOperator
+
+LangSdkOperator(
+    task_id="smoke_checkout",
+    operator="airflow.providers.ts.playwright.operators.test.PlaywrightTestOperator",
+    operator_kwargs={"test_dir": "e2e", "grep": "@checkout"},
+    queue="typescript",
+)
+```
+
+The escape hatch writes the same task as a binding, so switching to a binding later changes only the Dag code.
+Arguments take their Python names, and nothing checks them before the task runs: a wrong class path, argument name or
+value type fails the task when it starts. The task's queue must be one that the implementing runtime serves.
+
 ### Candidate providers
 
 A provider implemented in a Lang SDK is worth adding only when that language's library gives users something the
-Python provider cannot. Airflow does not re-implement its Python providers in other languages. Candidates:
+Python provider cannot. Airflow does not re-implement its Python providers in other languages.
 
 | SDK | Provider (library) | Why users care |
 | --- | --- | --- |
 | TypeScript | Playwright | Reuse existing browser test suites and page objects for scraping, synthetic checks or deploy gates |
-| TypeScript | AI agents (Vercel AI SDK) | Schedule the agents and tools an app team already wrote in TypeScript, with no re-implementation in Python |
+| TypeScript | Vercel AI SDK | Schedule the agents and tools an app team already wrote in TypeScript, with no re-implementation in Python |
 | Java | JDBC (vendor drivers) | Oracle, DB2 on z/OS, Teradata and SAP HANA with the vendor driver jar, and no Python-to-JVM bridge |
 | Java | Kafka (kafka-clients, Schema Registry serdes) | Typed, schema-checked, exactly-once produce with built-in Avro and Protobuf serdes |
 | Go | Helm (Helm SDK) | Install, upgrade, test and roll back releases in process, with no `helm` CLI in the image |
@@ -170,7 +210,7 @@ provider release waves:
   native packages on their own cadence, such as every two or three provider waves, or when needed.
 
 Either option also decides who maintains providers implemented in a Lang SDK in the community. Option B amends
-decision 8 of ADR-0009.
+decision 8 of ADR-0009. The escape hatch works with any provider version, so a Dag never waits for a binding release.
 
 ## Considerations
 
