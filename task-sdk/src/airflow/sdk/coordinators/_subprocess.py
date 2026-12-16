@@ -135,7 +135,7 @@ from airflow.sdk.execution_time.context import (
     _unwrap_external_ref,
     _validate_state_store_value,
 )
-from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
+from airflow.sdk.execution_time.coordinator import BaseCoordinator, CallbackLaunchError, TaskLaunchError
 from airflow.sdk.execution_time.request_handlers import (
     handle_delete_xcom,
     handle_get_xcom,
@@ -171,6 +171,7 @@ if TYPE_CHECKING:
     from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
     from airflow.sdk.bases.xcom import _OwnTaskInstance
     from airflow.sdk.execution_time.comms import LangSdkError, SetTaskStateStore
+    from airflow.sdk.execution_time.coordinator import CallbackRequestLike
     from airflow.sdk.execution_time.supervisor import RequestResult
 
     Tracked = TypeVar("Tracked", socket.socket, subprocess.Popen)
@@ -185,6 +186,8 @@ _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
 # Seconds before the next signal of ``execution_timeout`` at which a pending retry policy call is cut short,
 # so that the runtime can still send its final state.
 _RETRY_CAP_MARGIN = 3.0
+# The first supervisor schema version whose runtime knows the messages that start a callback.
+_CALLBACK_SCHEMA_VERSION = "2027-02-28"
 
 _GetAssetState = GetAssetStateStoreByName | GetAssetStateStoreByUri
 _SetAssetState = SetAssetStateStoreByName | SetAssetStateStoreByUri
@@ -544,6 +547,85 @@ class _ResourceTracker:
         return objects
 
 
+@attrs.frozen(kw_only=True)
+class _LaunchedRuntime:
+    """A runtime that has connected to both of its servers. The tracker that launched it still owns it."""
+
+    proc: subprocess.Popen
+    comm_server: socket.socket
+    logs_server: socket.socket
+    stdout_r: socket.socket
+    stderr_r: socket.socket
+    comm: socket.socket
+    logs: socket.socket
+    drained: dict[socket.socket, bytes]
+
+    def hand_over(self, tracker: _ResourceTracker) -> None:
+        """Stop tracking everything, once the subprocess object of the runtime owns it."""
+        tracker.untrack(
+            self.stdout_r, self.stderr_r, self.comm, self.logs, self.comm_server, self.logs_server
+        )
+        tracker.untrack(self.proc)
+
+
+def _launch_runtime(
+    tracker: _ResourceTracker,
+    command: Sequence[str],
+    *,
+    target_loggers: tuple[FilteringBoundLogger, ...],
+    startup_timeout: float,
+) -> _LaunchedRuntime:
+    """
+    Start *command* with the ``--comm`` and ``--logs`` flags appended, and block until it connects to both.
+
+    *tracker* releases everything that was set up if this fails or the caller fails later.
+
+    :raises TaskLaunchError: when the runtime exits or does not connect within *startup_timeout*.
+    """
+    comm_server, logs_server = tracker.track(_start_server(), _start_server())
+    stdout_r, stdout_w = tracker.track(*socket.socketpair())
+    stderr_r, stderr_w = tracker.track(*socket.socketpair())
+
+    proc = subprocess.Popen(
+        [
+            *command,
+            "--comm={0[0]}:{0[1]}".format(comm_server.getsockname()),
+            "--logs={0[0]}:{0[1]}".format(logs_server.getsockname()),
+        ],
+        stdout=stdout_w.fileno(),
+        stderr=stderr_w.fileno(),
+        env=_build_runtime_env(),
+        # Own process group, so the supervisor can signal everything the runtime
+        # spawned with os.killpg, as the Python task runner has done since #65505.
+        # Popen returns after exec, so the group exists before kill().
+        # The supervisor object must be built with new_process_group=True to agree.
+        process_group=0,
+    )
+    tracker.track(proc)
+    for soc in tracker.untrack(stdout_w, stderr_w):
+        soc.close()
+    log.info("Starting subprocess", pid=proc.pid)
+
+    socks, drained = _accept_connections(
+        {"comm": comm_server, "logs": logs_server},
+        {"stdout": stdout_r, "stderr": stderr_r},
+        proc,
+        target_loggers=target_loggers,
+        max_wait=startup_timeout,
+    )
+    tracker.track(*socks.values())
+    return _LaunchedRuntime(
+        proc=proc,
+        comm_server=comm_server,
+        logs_server=logs_server,
+        stdout_r=stdout_r,
+        stderr_r=stderr_r,
+        comm=socks[comm_server],
+        logs=socks[logs_server],
+        drained=drained,
+    )
+
+
 def _create_sidecar_client(proc: _PopenActivitySubprocess) -> SidecarClient:
     return SidecarClient(
         id=proc.id,
@@ -597,58 +679,28 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         target_loggers = cls._default_target_loggers(process_log, subprocess_logs_to_stdout)
         with _ResourceTracker(timeout=startup_timeout) as tracker:
             with _raise_as_launch_error("The runtime cannot start"):
-                comm_server, logs_server = tracker.track(_start_server(), _start_server())
-                stdout_r, stdout_w = tracker.track(*socket.socketpair())
-                stderr_r, stderr_w = tracker.track(*socket.socketpair())
-
-                proc = subprocess.Popen(
-                    [
-                        *command,
-                        "--comm={0[0]}:{0[1]}".format(comm_server.getsockname()),
-                        "--logs={0[0]}:{0[1]}".format(logs_server.getsockname()),
-                    ],
-                    stdout=stdout_w.fileno(),
-                    stderr=stderr_w.fileno(),
-                    env=_build_runtime_env(),
-                    # Own process group, so the supervisor can signal everything the runtime
-                    # spawned with os.killpg, as the Python task runner has done since #65505.
-                    # Popen returns after exec, so the group exists before kill().
-                    # Must agree with new_process_group=True below.
-                    process_group=0,
+                launched = _launch_runtime(
+                    tracker, command, target_loggers=target_loggers, startup_timeout=startup_timeout
                 )
-                tracker.track(proc)
-                for soc in tracker.untrack(stdout_w, stderr_w):
-                    soc.close()
-                log.info("Starting subprocess", pid=proc.pid)
-
-                socks, drained = _accept_connections(
-                    {"comm": comm_server, "logs": logs_server},
-                    {"stdout": stdout_r, "stderr": stderr_r},
-                    proc,
-                    target_loggers=target_loggers,
-                    max_wait=startup_timeout,
-                )
-                tracker.track(*socks.values())
-
                 self = cls(
                     id=what.id,
-                    pid=proc.pid,
-                    process=PopenTracker(proc),
+                    pid=launched.proc.pid,
+                    process=PopenTracker(launched.proc),
                     process_log=process_log,
                     start_time=time.monotonic(),
-                    stdin=socks[comm_server],
+                    stdin=launched.comm,
                     subprocess_schema_version=subprocess_schema_version,
                     subprocess_logs_to_stdout=subprocess_logs_to_stdout,
                     default_execution_timeout=default_execution_timeout,
                     is_dag_definition=is_dag_definition,
                     # The supervisor signals the group; must agree with process_group=0 above.
                     new_process_group=True,
-                    comm_server=comm_server,
-                    logs_server=logs_server,
+                    comm_server=launched.comm_server,
+                    logs_server=launched.logs_server,
                     **kwargs,
                 )
                 self._register_pipe_readers(
-                    stdout_r, stderr_r, socks[comm_server], socks[logs_server], data=drained
+                    launched.stdout_r, launched.stderr_r, launched.comm, launched.logs, data=launched.drained
                 )
             self._on_child_started(
                 ti=what,
@@ -660,15 +712,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             # 'self' owns everything from here: it closes the pipes and the servers when the
             # subprocess exits in 'wait'. Until this point the tracker still owns them, so a
             # failure registering the pipes or starting the task instance releases them.
-            tracker.untrack(
-                stdout_r,
-                stderr_r,
-                socks[comm_server],
-                socks[logs_server],
-                comm_server,
-                logs_server,
-                proc,
-            )
+            launched.hand_over(tracker)
 
         return self
 
@@ -1582,6 +1626,20 @@ def _require_supported_schema_version(version: str) -> None:
         ) from e
 
 
+def _require_callback_schema_version(version: str) -> None:
+    """
+    Check that a runtime at supervisor schema *version* knows the messages that start a callback.
+
+    :raises TaskLaunchError: when it does not. Retrying cannot fix it, so this does not retry.
+    """
+    if version < _CALLBACK_SCHEMA_VERSION:
+        raise TaskLaunchError(
+            f"The runtime uses supervisor schema version {version!r}, which cannot run callbacks. "
+            f"It needs version {_CALLBACK_SCHEMA_VERSION} or later; upgrade its SDK",
+            retryable=False,
+        )
+
+
 @attrs.define(kw_only=True)
 class SubprocessCoordinator(BaseCoordinator):
     """
@@ -1677,6 +1735,16 @@ class SubprocessCoordinator(BaseCoordinator):
         """
         raise NotImplementedError
 
+    def _build_callback_command(self, *, path: pathlib.Path) -> tuple[list[str], str | None]:
+        """
+        Build the command that runs the callbacks of the native Dag file at *path*.
+
+        The contract is that of :meth:`_build_execute_task_command`. By default it is the command that
+        parses the file, because one runtime serves both. Subclasses can retrieve the root of the Dag
+        bundle holding *path* with :meth:`_get_scan_roots`.
+        """
+        return self._build_parse_dag_command(path=path)
+
     def parse_dag(
         self,
         *,
@@ -1771,6 +1839,24 @@ class SubprocessCoordinator(BaseCoordinator):
 
         :raises TaskLaunchError: when the file is missing or cannot be read, or cannot run *what*.
         """
+        return self._build_native_command(
+            bundle=bundle,
+            rel_path=rel_path,
+            build=lambda path: self._build_dag_file_command(what=what, path=path),
+        )
+
+    def _build_native_command(
+        self,
+        *,
+        bundle: BaseDagBundle,
+        rel_path: str,
+        build: Callable[[pathlib.Path], tuple[list[str], str | None]],
+    ) -> tuple[list[str], str | None]:
+        """
+        Check that *rel_path* is a file of *bundle*, and return the command that *build* makes for it.
+
+        :raises TaskLaunchError: when the file is missing or cannot be read, or *build* fails.
+        """
         version = f" at version {bundle.version!r}" if bundle.version is not None else ""
         try:
             is_file = _is_file_in_bundle(bundle, rel_path)
@@ -1785,7 +1871,7 @@ class SubprocessCoordinator(BaseCoordinator):
         with _raise_as_launch_error(
             f"Dag file {rel_path!r} in Dag bundle {bundle.name!r}{version} cannot run"
         ):
-            command, schema_version = self._build_dag_file_command(what=what, path=bundle.path / rel_path)
+            command, schema_version = build(bundle.path / rel_path)
         return command, schema_version
 
     def execute_task(
@@ -1854,3 +1940,68 @@ class SubprocessCoordinator(BaseCoordinator):
             )
             exit_code = process.wait()
             return self.ExecutionResult(exit_code, process.final_state)
+
+    def execute_callback(
+        self,
+        *,
+        request: CallbackRequestLike,
+        client: Client,
+        logger: FilteringBoundLogger | None = None,
+        subprocess_logs_to_stdout: bool,
+        **kwargs,
+    ) -> BaseCoordinator.CallbackResult:
+        """
+        Run *request* in the runtime of its native Dag file.
+
+        The runtime runs the Dag file *request* names, at the version of the run in its Dag bundle, as
+        :meth:`execute_task` does for a task of a native Dag. It gets *request* as its first message.
+
+        :raises CallbackLaunchError: when the file is not a native Dag file that this coordinator runs,
+            cannot be read or run, the runtime needs a supervisor schema version that this worker's Task
+            SDK does not support or is too old to run callbacks, or the runtime exits or times out before
+            it connects.
+        """
+        # circular: the host builds on the launch helpers of this module
+        from airflow.sdk.coordinators._callback_host import _PopenCallbackSubprocess
+
+        task_logger = logger or log
+        rel_path = request.dag_rel_path
+        bundle_info = request.bundle_info
+        with contextlib.ExitStack() as stack:
+            try:
+                with _raise_as_launch_error(
+                    f"Cannot prepare the runtime of the callbacks of Dag {request.dag_id!r}"
+                ):
+                    if not self._is_native_dag_file(rel_path, bundle_info.name):
+                        raise TaskLaunchError(
+                            f"{rel_path!r} is not a native Dag file, so no runtime runs its callbacks",
+                            retryable=False,
+                        )
+                    bundle = _resolve_bundle(bundle_info, task_logger)
+                    stack.enter_context(
+                        BundleVersionLock(bundle_name=bundle.name, bundle_version=bundle.version)
+                    )
+                    stack.enter_context(self._set_scan_roots([bundle.path]))
+                    command, subprocess_schema_version = self._build_native_command(
+                        bundle=bundle,
+                        rel_path=rel_path,
+                        build=lambda path: self._build_callback_command(path=path),
+                    )
+                    if subprocess_schema_version is not None:
+                        _require_supported_schema_version(subprocess_schema_version)
+                        _require_callback_schema_version(subprocess_schema_version)
+                process = _PopenCallbackSubprocess.start(
+                    request=request,
+                    client=client,
+                    logger=logger,
+                    subprocess_logs_to_stdout=subprocess_logs_to_stdout,
+                    command=command,
+                    subprocess_schema_version=subprocess_schema_version,
+                    startup_timeout=self.task_startup_timeout,
+                )
+            except TaskLaunchError as e:
+                raise CallbackLaunchError(str(e)) from e
+            exit_code = process.wait()
+        if exit_code == 0:
+            return self.CallbackResult(exit_code, "success")
+        return self.CallbackResult(exit_code, "failed", f"The runtime exited with code {exit_code}")

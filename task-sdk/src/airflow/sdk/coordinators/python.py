@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 import attrs
 import structlog
 
-from airflow.sdk.execution_time.coordinator import BaseCoordinator
+from airflow.sdk.execution_time.coordinator import BaseCoordinator, CallbackLaunchError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance
     from airflow.sdk.definitions.task_handlers import TaskHandlerDeclaration
+    from airflow.sdk.execution_time.coordinator import CallbackRequestLike
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.python")
 
@@ -145,6 +146,20 @@ class PythonCoordinator(BaseCoordinator):
             )
             exit_code = process.wait()
             return self.ExecutionResult(exit_code, process.final_state)
+
+    def execute_callback(
+        self,
+        *,
+        request: CallbackRequestLike,
+        client: Client,
+        logger: FilteringBoundLogger | None = None,
+        subprocess_logs_to_stdout: bool,
+        **kwargs: Any,
+    ) -> BaseCoordinator.CallbackResult:
+        raise CallbackLaunchError(
+            "The Python coordinator cannot run the callbacks of a Lang SDK Dag. "
+            "Map the queue to the coordinator of the Dag's runtime in [sdk] queue_to_coordinator."
+        )
 
     def parse_task_handler(
         self,

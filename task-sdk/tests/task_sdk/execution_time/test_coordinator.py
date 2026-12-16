@@ -26,10 +26,13 @@ from unittest import mock
 import pytest
 
 from airflow.sdk._shared.module_loading import import_string
+from airflow.sdk.api.client import Client
 from airflow.sdk.configuration import conf, retrieve_configuration_description
 from airflow.sdk.coordinators.python import PythonCoordinator, _warm_shutdown_signals
+from airflow.sdk.execution_time.comms import DagCallbackStartupDetails
 from airflow.sdk.execution_time.coordinator import (
     BaseCoordinator,
+    CallbackLaunchError,
     CoordinatorManager,
     InvalidCoordinatorError,
     get_coordinator_manager,
@@ -797,3 +800,27 @@ class TestPythonCoordinatorWarmShutdown:
         assert captured["start"] is captured["wait"]
         # ...and the original disposition is restored once execute_task returns.
         assert signal.getsignal(signal.SIGTERM) is original_term
+
+
+class TestExecuteCallback:
+    @pytest.mark.parametrize(
+        ("coordinator", "error", "message"),
+        [
+            pytest.param(BaseCoordinator(), NotImplementedError, None, id="base"),
+            pytest.param(
+                PythonCoordinator(),
+                CallbackLaunchError,
+                "Map the queue to the coordinator of the Dag's runtime in \\[sdk\\] queue_to_coordinator",
+                id="python",
+            ),
+        ],
+    )
+    def test_a_coordinator_that_has_no_runtime_for_callbacks_cannot_run_them(
+        self, coordinator, error, message
+    ):
+        with pytest.raises(error, match=message):
+            coordinator.execute_callback(
+                request=mock.MagicMock(spec=DagCallbackStartupDetails),
+                client=mock.MagicMock(spec=Client),
+                subprocess_logs_to_stdout=False,
+            )

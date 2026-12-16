@@ -23,7 +23,9 @@ that run an external-SDK runtime (Java, Go, TypeScript, etc.) for the Airflow
 supervisor, and :class:`CoordinatorManager`, the registry that loads coordinator
 instances from the ``[sdk] coordinators`` configuration.
 
-A coordinator executes a task through :meth:`~BaseCoordinator.execute_task`.
+A coordinator executes a task through :meth:`~BaseCoordinator.execute_task`, and the
+callbacks of a native Dag outside a task's own run through
+:meth:`~BaseCoordinator.execute_callback`.
 :meth:`CoordinatorManager.get_dag_parsing_coordinator_key` picks the coordinator
 that parses the native Dag files of a Dag bundle.
 """
@@ -32,7 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import attrs
 import pydantic
@@ -46,7 +48,7 @@ from airflow.sdk.exceptions import AirflowConfigException
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from os import PathLike
-    from typing import Self
+    from typing import Self, TypeAlias
 
     from structlog.typing import FilteringBoundLogger
 
@@ -54,9 +56,19 @@ if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance
     from airflow.sdk.definitions.task_handlers import TaskHandlerDeclaration
+    from airflow.sdk.execution_time.comms import (
+        DagCallbackStartupDetails,
+        DeadlineCallbackStartupDetails,
+        TaskCallbackStartupDetails,
+    )
+
+    CallbackRequestLike: TypeAlias = (
+        TaskCallbackStartupDetails | DagCallbackStartupDetails | DeadlineCallbackStartupDetails
+    )
 
 __all__ = [
     "BaseCoordinator",
+    "CallbackLaunchError",
     "CoordinatorManager",
     "TaskLaunchError",
     "get_coordinator_manager",
@@ -82,6 +94,15 @@ class TaskLaunchError(Exception):
         self.retryable = retryable
 
 
+class CallbackLaunchError(Exception):
+    """
+    A coordinator cannot launch the runtime that runs a callback.
+
+    A coordinator raises this from :meth:`BaseCoordinator.execute_callback`. The caller logs the message
+    and fails the callback, which is not retried.
+    """
+
+
 class BaseCoordinator:
     """
     Base coordinator for runtime-specific Dag processing and execution.
@@ -98,6 +119,15 @@ class BaseCoordinator:
 
         exit_code: Any
         final_state: str
+
+    @attrs.define(slots=True)
+    class CallbackResult:
+        """Return value for :meth:`BaseCoordinator.execute_callback`."""
+
+        exit_code: int | None
+        final_state: Literal["success", "failed"]
+        error: str | None = None
+        """Why the callbacks failed, when they did."""
 
     def execute_task(
         self,
@@ -119,6 +149,27 @@ class BaseCoordinator:
         :raises TaskLaunchError: when the runtime cannot be launched. Raise it only before the task
             instance is started, so the supervisor can start it, fail it, and put the message in its
             task log. The runtime itself may already have been spawned.
+        """
+        raise NotImplementedError
+
+    def execute_callback(
+        self,
+        *,
+        request: CallbackRequestLike,
+        client: Client,
+        logger: FilteringBoundLogger | None = None,
+        subprocess_logs_to_stdout: bool,
+        **kwargs,
+    ) -> CallbackResult:
+        """
+        Run the callbacks of *request* in the runtime of its Dag file, and return how they ended.
+
+        *request* is the first message the runtime gets. It names the Dag file and the Dag bundle,
+        and carries SDK-function callbacks only. The runtime can read Connections, Variables, XCom values
+        and the Dag run through *client*. Task-scoped calls, such as an XCom write, are rejected. The
+        callbacks fail when the runtime exits with a non-zero code.
+
+        :raises CallbackLaunchError: when the runtime cannot be launched, or is too old to run *request*.
         """
         raise NotImplementedError
 
