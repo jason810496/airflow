@@ -19,5 +19,17 @@
 
 /** @module Python */
 
-export { partitionMapperRef, retryPolicyRef, timetableRef, triggerRef } from "../src/sdk/python.js";
-export type { TriggerRefOptions } from "../src/sdk/python.js";
+export {
+  asyncCallbackRef,
+  callbackRef,
+  deadlineReferenceRef,
+  partitionMapperRef,
+  retryPolicyRef,
+  timetableRef,
+  triggerRef,
+} from "../src/sdk/python.js";
+export type {
+  AsyncCallbackRefOptions,
+  CallbackRefOptions,
+  TriggerRefOptions,
+} from "../src/sdk/python.js";

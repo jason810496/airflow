@@ -32,6 +32,9 @@ export default defineConfig({
       "@apache-airflow/ts-sdk/coordinator": fileURLToPath(
         new URL("./src/coordinator/index.ts", import.meta.url),
       ),
+      "@apache-airflow/ts-sdk/deadlines": fileURLToPath(
+        new URL("./src/sdk/deadlines.ts", import.meta.url),
+      ),
       "@apache-airflow/ts-sdk/hitl": fileURLToPath(new URL("./src/hitl/index.ts", import.meta.url)),
       "@apache-airflow/ts-sdk/mappers": fileURLToPath(
         new URL("./src/sdk/mappers.ts", import.meta.url),

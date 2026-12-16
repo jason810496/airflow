@@ -131,6 +131,16 @@ export type {
   RulesPolicy,
 } from "./sdk/retry.js";
 export type { PythonRetryPolicyRef } from "./sdk/retry-policy-ref.js";
+export type {
+  Callback,
+  CallbackContext,
+  CallbackFn,
+  Callbacks,
+  CallbackTaskInstance,
+  DeadlineInfo,
+} from "./sdk/callbacks.js";
+export type { PythonAsyncCallbackRef, PythonCallbackRef } from "./sdk/callback-refs.js";
+export type { DeadlineAlert, DeadlineReference } from "./sdk/deadlines.js";
 export type { Timetable } from "./sdk/timetable.js";
 export type {
   AssetAccessControl,

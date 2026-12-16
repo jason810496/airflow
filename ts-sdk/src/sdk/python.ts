@@ -23,17 +23,33 @@
 // Dag, in a Python process of its own. A timetable or a partition mapper reference takes only a
 // class a plugin registers, because Airflow reads the arguments of its own classes in a plainer
 // form, which the builders of this SDK write. A trigger reference takes a `BaseEventTrigger`. A
-// retry policy reference names a Python policy that runs when a task fails.
+// retry policy reference names a Python policy that runs when a task fails. A callback reference
+// names a Python function or class that Airflow calls, and a deadline reference names a class that
+// a plugin registers.
 
 import { checkOptions } from "./assets.js";
-import type { JsonObject } from "./client-types.js";
+import { PythonAsyncCallbackRef, PythonCallbackRef } from "./callback-refs.js";
+import type { JsonObject, JsonValue } from "./client-types.js";
 import { isPlainRecord } from "./dag.js";
+import { DeadlineReference } from "./deadline-reference.js";
 import { PartitionMapper } from "./partition-mapper.js";
 import { describeType, toPlainJson } from "./plain-json.js";
 import { checkImportPath, encodePythonKwargs, type PythonKwargs } from "./python-kwargs.js";
 import { PythonRetryPolicyRef } from "./retry-policy-ref.js";
 import { Timetable } from "./timetable.js";
 import { TriggerRef } from "./trigger-ref.js";
+
+/** What {@link callbackRef} takes besides the path and its arguments. */
+export interface CallbackRefOptions {
+  /** The executor the callback of a deadline alert runs on. Default: the team's default executor. */
+  readonly executor?: string;
+}
+
+/** What {@link asyncCallbackRef} takes besides the path and its arguments. */
+export interface AsyncCallbackRefOptions {
+  /** The triggerer queue the callback runs on. Default: the default queue. */
+  readonly queue?: string;
+}
 
 /** What {@link triggerRef} takes besides the class and its arguments. */
 export interface TriggerRefOptions {
@@ -128,5 +144,84 @@ export function retryPolicyRef(path: string, kwargs: JsonObject = {}): PythonRet
   return new PythonRetryPolicyRef({
     path: checked,
     kwargs: toPlainJson(kwargs, `${label} arguments`) as JsonObject,
+  });
+}
+
+function checkNonBlank(label: string, name: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${label} ${name} must be a non-blank string, not ${describeType(value)}`);
+  }
+  return value;
+}
+
+// Python's `Callback` reserves `context`, the keyword it passes the callback's context in.
+function callbackKwargs(label: string, kwargs: unknown): { [name: string]: JsonValue } {
+  if (isPlainRecord(kwargs) && Object.hasOwn(kwargs, "context")) {
+    throw new Error(
+      `${label} arguments cannot use the name "context", which Airflow passes the context in`,
+    );
+  }
+  return encodePythonKwargs(kwargs, label);
+}
+
+/**
+ * A Python function or class that Airflow runs as a callback, outside the SDK runtime. Airflow
+ * calls a function as `path(**kwargs, context=context)`, with `context` only when it takes one, and
+ * a class as `path(**kwargs)(context)`, such as a notifier. The Python context has no `task`, `dag`
+ * or `params`. `kwargs` cannot hold `context`.
+ *
+ * `executor` is only for the callback of a deadline alert, which runs on a worker.
+ *
+ * ```ts
+ * onFailureCallback: callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", {
+ *   to: "oncall@example.com",
+ * });
+ * ```
+ */
+export function callbackRef(
+  path: string,
+  kwargs?: PythonKwargs,
+  options: CallbackRefOptions = {},
+): PythonCallbackRef {
+  const label = "callbackRef()";
+  const { executor } = checkOptions(label, options, ["executor"]);
+  return new PythonCallbackRef({
+    path: checkImportPath(label, path, "a Python callback", "my_plugin.alerts.notify"),
+    kwargs: callbackKwargs(label, kwargs),
+    ...(executor !== undefined && { executor: checkNonBlank(label, "executor", executor) }),
+  });
+}
+
+/**
+ * A Python callback that runs in the triggerer, for the `callback` of a deadline alert. `path`
+ * names a top-level awaitable callable of a module the triggerer has. `kwargs` cannot hold
+ * `context`.
+ */
+export function asyncCallbackRef(
+  path: string,
+  kwargs?: PythonKwargs,
+  options: AsyncCallbackRefOptions = {},
+): PythonAsyncCallbackRef {
+  const label = "asyncCallbackRef()";
+  const { queue } = checkOptions(label, options, ["queue"]);
+  return new PythonAsyncCallbackRef({
+    path: checkImportPath(label, path, "a Python callback", "my_plugin.alerts.slack"),
+    kwargs: callbackKwargs(label, kwargs),
+    ...(queue !== undefined && { queue: checkNonBlank(label, "queue", queue) }),
+  });
+}
+
+/**
+ * A deadline reference class that a plugin registers in `deadline_references`, with the arguments
+ * of its constructor, for the `reference` of a deadline alert. The built-in references are in the
+ * `deadlines` module. An unregistered class is an import error for the Dag.
+ */
+export function deadlineReferenceRef(path: string, kwargs?: PythonKwargs): DeadlineReference {
+  const label = "deadlineReferenceRef()";
+  return new DeadlineReference({
+    kind: "python",
+    path: checkImportPath(label, path, "a deadline reference class", "my_plugin.deadlines.Landed"),
+    kwargs: encodePythonKwargs(kwargs, label),
   });
 }

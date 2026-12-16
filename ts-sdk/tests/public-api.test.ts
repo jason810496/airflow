@@ -725,6 +725,9 @@ describe("public API", () => {
   it("exports AssetWatcher and timedelta, and leaves the Python references to the python subpath", async () => {
     const python = await import("../src/sdk/python.js");
     expect(Object.keys(python).sort()).toEqual([
+      "asyncCallbackRef",
+      "callbackRef",
+      "deadlineReferenceRef",
       "partitionMapperRef",
       "retryPolicyRef",
       "timetableRef",

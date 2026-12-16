@@ -34,6 +34,10 @@
       "types": "./dist/coordinator/index.d.ts",
       "default": "./dist/coordinator/index.js"
     },
+    "./deadlines": {
+      "types": "./dist/sdk/deadlines.d.ts",
+      "default": "./dist/sdk/deadlines.js"
+    },
     "./mappers": {
       "types": "./dist/sdk/mappers.d.ts",
       "default": "./dist/sdk/mappers.js"
