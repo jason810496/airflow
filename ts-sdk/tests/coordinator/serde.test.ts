@@ -26,6 +26,7 @@ import {
   serializeValue,
   unwrapTypeEncoding,
 } from "../../src/coordinator/serde.js";
+import { SERIALIZATION_VERSION } from "../../src/generated/dag-schema-fields.js";
 import { ObjectStoragePath } from "../../src/sdk/object-storage-path.js";
 import { Timetable } from "../../src/sdk/timetable.js";
 import {
@@ -1348,15 +1349,17 @@ describe("serializeDag", () => {
 });
 
 describe("serializeDagForSupervisor", () => {
-  it("writes the Dag as the Dag processor receives it, located by the relative path", () => {
+  it("writes the Dag document as the Dag processor receives it, located by the relative path", () => {
     const dag = new Dag("d");
     const files = dag.task("files", async (): Promise<string[]> => ["a"])();
     dag
       .task("measure", async (_args: { path: string }) => 1)
       .expand({ path: files.map((path) => path.trim()) });
 
-    const sent = serializeDagForSupervisor(dag, "dags/bundle.mjs") as Json;
+    const document = serializeDagForSupervisor(dag, "dags/bundle.mjs") as Json;
+    const sent = document["dag"] as Json;
 
+    expect(document["__version"]).toBe(SERIALIZATION_VERSION);
     expect(sent).toEqual(serializeDag(dag, "dags/bundle.mjs", "dags/bundle.mjs"));
     expect(sent["fileloc"]).toBe("dags/bundle.mjs");
     expect([...taskMap(sent).keys()]).toEqual(["files", "measure"]);

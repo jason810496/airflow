@@ -63,6 +63,7 @@ import { RescheduleSignal, SensorTimeoutError } from "../../src/sdk/signals.js";
 import { SkipError } from "../../src/sdk/skip.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
+import { SERIALIZATION_VERSION } from "../../src/generated/dag-schema-fields.js";
 
 /** The arguments `py_dag.bound`'s Python call site passes, as its handler
  *  spells them. Folding absorbs the snake_case on the wire. */
@@ -4572,11 +4573,16 @@ describe("coordinator runtime integration", () => {
 
       const result = await driveSupervisor(mappedDetails("measure", 1, PARAMS), responder);
 
-      const dag = requestsOf(result, "ResolveArgBindings")[0]!["dag"] as {
-        dag_id: string;
-        tasks: { __var: { task_id: string; _arg_bindings?: unknown; _is_mapped?: boolean } }[];
-        task_group: { children: Record<string, unknown> };
+      const document = requestsOf(result, "ResolveArgBindings")[0]!["dag"] as {
+        __version: number;
+        dag: {
+          dag_id: string;
+          tasks: { __var: { task_id: string; _arg_bindings?: unknown; _is_mapped?: boolean } }[];
+          task_group: { children: Record<string, unknown> };
+        };
       };
+      const dag = document.dag;
+      expect(document.__version).toBe(SERIALIZATION_VERSION);
       const measure = dag.tasks.find(({ __var }) => __var.task_id === "measure")!.__var;
       expect(dag.dag_id).toBe("test_dag");
       expect(dag.tasks.map(({ __var }) => __var.task_id)).toEqual(["src", "measure"]);

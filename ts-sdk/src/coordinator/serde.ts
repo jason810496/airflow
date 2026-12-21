@@ -36,6 +36,7 @@ import { relative as relativePath } from "node:path";
 
 import {
   DAG_SCHEMA_FIELDS,
+  SERIALIZATION_VERSION,
   TASK_SCHEMA_FIELDS,
   type SchemaField,
 } from "../generated/dag-schema-fields.js";
@@ -262,14 +263,17 @@ function applyDagCallbacks(data: Record<string, SerializedValue>, dag: Dag): voi
 
 /**
  * The Dag as the supervisor's Python sidecar reads it to resolve a mapped task's arguments: the
- * `dag` object the Dag processor receives. The sidecar reads only the tasks and task groups, so the
- * file location is the bundle-relative path the task was started with.
+ * document the Dag processor receives, `{ __version, dag }`. The sidecar reads only the tasks and
+ * task groups, so the file location is the bundle-relative path the task was started with.
  */
 export function serializeDagForSupervisor(
   dag: Dag,
   relativeFileloc: string,
 ): Record<string, SerializedValue> {
-  return serializeDag(dag, relativeFileloc, relativeFileloc);
+  return {
+    __version: SERIALIZATION_VERSION,
+    dag: serializeDag(dag, relativeFileloc, relativeFileloc),
+  };
 }
 
 /**
