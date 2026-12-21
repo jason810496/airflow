@@ -118,7 +118,7 @@ def _resolve(make_ti_context, map_index: int, bindings: list[dict], dag: dict, t
             "expanded_ti_count": 2,
         }
     )
-    return resolve_dag_definition_bindings(_ti(map_index, task_id), ti_context, dag)
+    return resolve_dag_definition_bindings(_ti(map_index, task_id), ti_context, {"__version": 3, "dag": dag})
 
 
 def test_a_kwargs_entry_spreads_this_indexs_dict(rows, make_ti_context):
@@ -348,6 +348,16 @@ def test_a_task_group_member_takes_a_key_of_the_dict_that_map_builds(rows, make_
         },
         _SCALE,
     ]
+
+
+def test_a_serialized_dag_without_its_document_is_a_mismatch(rows, make_ti_context):
+    bindings = [{"name": "path", "kind": "param"}]
+    ti_context = make_ti_context(dag_id="d", run_id="r").model_copy(
+        update={"arg_bindings": [TaskArgBinding.model_validate(b) for b in bindings]}
+    )
+
+    with pytest.raises(BindingsMismatchError, match="no serialized Dag document"):
+        resolve_dag_definition_bindings(_ti(0), ti_context, _dag(_dict_of_lists(path=ROWS), bindings))
 
 
 def test_bindings_the_serialized_task_does_not_declare_are_a_mismatch(rows, make_ti_context):

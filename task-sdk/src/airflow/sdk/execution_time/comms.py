@@ -1240,7 +1240,9 @@ class ResolveArgBindings(BaseModel):
     type: Literal["ResolveArgBindings"] = "ResolveArgBindings"
 
     dag: dict[str, JsonValue]
-    """The serialized Dag, as the runtime writes it for the Dag processor."""
+    """
+    The serialized Dag document as the runtime writes it for the Dag processor: ``{"__version": ..., "dag": {...}}``.
+    """
 
 
 class RenderTemplateFields(BaseModel):

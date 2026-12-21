@@ -435,14 +435,16 @@ _DAG: dict[str, Any] = {
 
 def _dag_definition_request(make_ti_context, entries: list[dict], map_index: int = 0) -> ResolveTaskArgs:
     request = _request(make_ti_context, entries, map_index)
-    return ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context, dag=copy.deepcopy(_DAG))
+    return ResolveTaskArgs(
+        ti=request.ti, ti_context=request.ti_context, dag={"__version": 3, "dag": copy.deepcopy(_DAG)}
+    )
 
 
 class TestResolveTaskArgsOfADagDefinition:
     def test_comes_from_the_dag_or_from_the_dag_file(self, make_ti_context):
         request = _request(make_ti_context, [_PARAM])
 
-        assert _dag_definition_request(make_ti_context, [_PARAM]).dag == _DAG
+        assert _dag_definition_request(make_ti_context, [_PARAM]).dag == {"__version": 3, "dag": _DAG}
         with pytest.raises(ValueError, match="either the Dag file"):
             ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context)
         with pytest.raises(ValueError, match="either the Dag file"):
@@ -489,9 +491,9 @@ class TestResolveTaskArgsOfADagDefinition:
 
     def test_fails_with_its_retries_when_an_argument_has_no_value(self, make_ti_context):
         request = _dag_definition_request(make_ti_context, [_PARAM])
-        request.dag["tasks"][1]["__var"]["op_kwargs_expand_input"]["value"]["__var"]["path"]["__var"] = {
-            "task_id": "gone"
-        }
+        request.dag["dag"]["tasks"][1]["__var"]["op_kwargs_expand_input"]["value"]["__var"]["path"][
+            "__var"
+        ] = {"task_id": "gone"}
 
         reply = resolve_task_args(request)
 

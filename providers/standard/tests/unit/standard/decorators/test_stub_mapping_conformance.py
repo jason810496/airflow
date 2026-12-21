@@ -443,8 +443,8 @@ class _Case:
         dag, self.task_id, xcoms, self.counts = scenario()
         self.op = dag.task_dict[self.task_id]
         # A Dag definition's runtime sends the same JSON Python serializes for the Dag processor.
-        self.dag_data = DagSerialization.to_dict(dag)["dag"]
-        encoded = _get_encoded_task(self.dag_data, self.task_id)
+        self.dag_data = DagSerialization.to_dict(dag)
+        encoded = _get_encoded_task(self.dag_data["dag"], self.task_id)
         if spread:
             encoded["_arg_bindings"] = _build_spread_bindings(self.op)
         self.arg_bindings = [TaskArgBinding.model_validate(entry) for entry in encoded["_arg_bindings"]]
