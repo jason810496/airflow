@@ -3284,7 +3284,7 @@ class TestPopenActivitySubprocessMappedArguments:
             make_ti_context, _PATH_PARAM, {"name": "minimum", "kind": "param", "default": None}
         )
         proc._prepare_ti_context(proc.ti, ti_context)
-        dag = {"tasks": [], "task_group": {"_group_id": None, "children": {}}}
+        dag = {"__version": 3, "dag": {"tasks": [], "task_group": {"_group_id": None, "children": {}}}}
 
         proc._handle_request(ResolveArgBindings(dag=dag), log, 7)
 

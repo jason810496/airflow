@@ -35,6 +35,7 @@ from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     SPREAD_NAME,
     ArgResolutionError,
+    BindingsMismatchError,
     build_literal,
     build_resolution_context,
     build_value_binding,
@@ -79,14 +80,21 @@ class _StubPlaceholderOperator(DecoratedOperator):
 
 
 def resolve_dag_definition_bindings(
-    ti: TaskInstance, ti_context: TIRunContext, dag_data: Mapping[str, Any]
+    ti: TaskInstance, ti_context: TIRunContext, document: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
     """
-    Resolve the bindings in *ti_context* at this map index, from *dag_data*, the runtime's serialized Dag.
+    Resolve the bindings in *ti_context* at this map index, from *document*, the runtime's serialized Dag.
 
-    :raises BindingsMismatchError: if the stored bindings are not the ones the serialized task declares.
+    *document* is what the runtime writes for the Dag processor: ``{"__version": ..., "dag": {...}}``.
+
+    :raises BindingsMismatchError: if the stored bindings are not the ones the serialized task declares, or
+        the runtime sent no serialized Dag document.
     :raises ArgResolutionError: if an argument has no value at this map index.
     """
+    if not isinstance(dag_data := document.get("dag"), Mapping):
+        raise BindingsMismatchError(
+            'The runtime sent no serialized Dag document; it must send {"__version": ..., "dag": {...}}'
+        )
     entries = dump_entries(ti_context)
     placeholder = _PlaceholderDag(ti.dag_id, dag_data)
     check_bindings_match(
