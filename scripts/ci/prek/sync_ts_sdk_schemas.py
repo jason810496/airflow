@@ -20,7 +20,7 @@ Refresh the TypeScript SDK's vendored copies of the schemas Python owns.
 
 ``ts-sdk`` generates its Dag field interfaces from ``airflow-core``'s Dag serialization
 schema and its supervisor wire types from the snapshot the Python Task SDK owns. It also
-checks its timetable builders against the snapshot of their parameters
+checks its timetable and partition mapper builders against the snapshot of their parameters
 that ``airflow-core`` generates. It vendors all three under ``ts-sdk/schema/`` so a published
 npm package can be built without the monorepo, the way ``go-sdk`` and ``java-sdk`` already
 vendor theirs.

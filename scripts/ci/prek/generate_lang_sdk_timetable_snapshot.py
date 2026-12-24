@@ -16,17 +16,25 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Regenerate the snapshot of the parameters that a language SDK can send for a built-in timetable.
+Regenerate the snapshot of the parameters that a language SDK can send for a built-in timetable or partition mapper.
 
-A language SDK writes a built-in timetable as ``{"__type": <import path>, "__kwargs": {...}}``, and the Dag
-processor constructs the Python class from it. The snapshot at
-``airflow-core/src/airflow/serialization/lang_sdk_timetable_params.json`` lists, for each built-in class, the keys
-its ``__kwargs`` may hold. Each SDK vendors the snapshot and checks that its builders cover every key.
+A language SDK writes a built-in timetable, partition mapper, window or wait policy as
+``{"__type": <import path>, "__kwargs": {...}}``, and the Dag processor constructs the Python class
+from it. The snapshot at ``airflow-core/src/airflow/serialization/lang_sdk_timetable_params.json`` lists,
+for each built-in class, the keys its ``__kwargs`` may hold. Each SDK vendors the snapshot and checks that
+its builders cover every key.
 
-The keys are the constructor parameters of the SDK class. Positional varargs are sent as a list under the name of
-the ``*args`` parameter, which is ``crons`` for ``MultipleCronTriggerTimetable``. A parameter that an SDK must not
-send, such as ``presorted`` of ``EventsTimetable``, is marked ``"sent": false``. The timetables that take assets
-are left out, because the Dag processor does not build them yet.
+The keys are the constructor parameters of the SDK class, with two exceptions that follow the form an SDK
+writes:
+
+* positional varargs are sent as a list under the name of the ``*args`` parameter: ``mappers`` for
+  ``ChainMapper`` and ``ProductMapper``, which fold their two leading positional-only parameters into it, and
+  ``crons`` for ``MultipleCronTriggerTimetable``;
+* ``PartitionedAssetTimetable`` takes ``default_mapper`` and ``mappers`` for ``default_partition_mapper``
+  and ``partition_mapper_config``.
+
+A parameter that an SDK must not send, such as ``presorted`` of ``EventsTimetable``, is marked
+``"sent": false``.
 
 Run it with the airflow-core environment, from the repo root:
 
@@ -46,6 +54,7 @@ from typing import Any
 
 os.environ["_AIRFLOW__AS_LIBRARY"] = "1"
 
+from airflow.sdk.definitions.timetables.assets import PartitionedAssetTimetable
 from airflow.sdk.definitions.timetables.events import EventsTimetable
 from airflow.serialization.encoders import _Serializer
 
@@ -55,6 +64,12 @@ SNAPSHOT_PATH = (
     .joinpath("airflow-core", "src", "airflow", "serialization", "lang_sdk_timetable_params.json")
 )
 
+RENAMED: dict[type, dict[str, str]] = {
+    PartitionedAssetTimetable: {
+        "default_partition_mapper": "default_mapper",
+        "partition_mapper_config": "mappers",
+    },
+}
 NOT_SENT: dict[type, frozenset[str]] = {
     EventsTimetable: frozenset({"presorted"}),
 }
@@ -62,19 +77,23 @@ NOT_SENT: dict[type, frozenset[str]] = {
 
 def describe(cls: type) -> dict[str, Any]:
     """Return the parameters of *cls* as an SDK writes them."""
+    renamed = RENAMED.get(cls, {})
     not_sent = NOT_SENT.get(cls, frozenset())
     parameters = list(inspect.signature(cls).parameters.values())
+    has_varargs = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters)
     params: list[dict[str, Any]] = []
     description: dict[str, Any] = {"params": params}
     for param in parameters:
         if param.kind is inspect.Parameter.VAR_KEYWORD:
             raise ValueError(f"{cls.__qualname__} takes **{param.name}, which an SDK cannot send")
+        if param.kind is inspect.Parameter.POSITIONAL_ONLY and has_varargs:
+            continue
         if param.kind is inspect.Parameter.VAR_POSITIONAL:
             description["varargsKey"] = param.name
             params.append({"name": param.name, "kind": "varargs", "required": True})
             continue
         entry: dict[str, Any] = {
-            "name": param.name,
+            "name": renamed.get(param.name, param.name),
             "kind": "keyword" if param.kind is inspect.Parameter.KEYWORD_ONLY else "positional",
             "required": param.default is inspect.Parameter.empty,
         }
@@ -85,11 +104,16 @@ def describe(cls: type) -> dict[str, Any]:
 
 
 def build_snapshot() -> dict[str, Any]:
-    """Return the parameters of every built-in timetable that takes no assets."""
+    """Return the parameters of every built-in timetable, partition mapper, window and wait policy."""
     classes = {
         path: cls
-        for cls, path in _Serializer.BUILTIN_TIMETABLES.items()
-        if "assets" not in inspect.signature(cls).parameters
+        for table in (
+            _Serializer.BUILTIN_TIMETABLES,
+            _Serializer.BUILTIN_PARTITION_MAPPERS,
+            _Serializer.BUILTIN_WINDOWS,
+            _Serializer.BUILTIN_WAIT_POLICIES,
+        )
+        for cls, path in table.items()
     }
     return {path: describe(cls) for path, cls in sorted(classes.items())}
 
